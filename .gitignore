@@ -1,0 +1,28 @@
+# 依赖与构建产物
+node_modules/
+dist/
+
+# 运行时诊断与日志（`.runtime.log` 由插件 apply() 写入，是临时产物，不发布）
+.runtime.log
+*.log
+
+# 临时文件
+*.tmp
+*.temp
+*.swp
+*~
+
+# 缓存目录
+.cache/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+coverage/
+.nyc_output/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

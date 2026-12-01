@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "需求全流程",
+    "description": "把一条需求从澄清、两阶段设计、评审、开发、测试推进到 GA，并沉淀与项目无关的通用改进项。共 11 个角色 Agent preset，门禁确定性执行：不能跳阶段、评审意见必须闭环、交付件与代码指纹可比对。新建会话后选择 Requirement 角色 preset（主控负责调度），用 /req-new <需求描述> 启动；主控用 subagent 逐阶段调起其他角色，/req-status、/req-next、/req-answer、/req-pause、/req-resume、/req-cr、/req-improvements 控制流程。评审 preset 做能力隔离：没有文件、搜索、命令、提问工具，唯一材料来源是 req_review_input（只交付该阶段指定的本地来源，分页返回），没取完或材料过期的评审会被拒绝，因此评审与执行双方完全独立。交付件、证据日志与状态机写在会话工作目录的 .requirements/<id>/ 下；门禁里配置的构建/测试命令会真实执行并记录退出码，不采信自述。其他 preset 的会话不受影响；停用本插件后工具与命令消失，.requirements 数据仍可读。"
+  }
+}

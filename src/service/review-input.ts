@@ -1,0 +1,482 @@
+/**
+ * Review inputs: the only material a reviewer is allowed to see.
+ *
+ * Review roles are capability-isolated — their preset has no file, search or shell tools — so this
+ * module is their single information channel. It assembles the designated local sources for one
+ * review stage, paginates them, records what was delivered, and lets the submission gate prove the
+ * reviewer read the complete material that matches the current artifact.
+ */
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import type {
+  ArtifactKind,
+  RequirementState,
+  ReviewInputDelivery,
+  Role,
+  Stage,
+} from "../types.js";
+import { ARTIFACT_FILE, ROLE_LABEL, STAGE_META } from "../constants.js";
+import {
+  appendEvent,
+  artifactFile,
+  loadState,
+  readArtifact,
+  requirementFile,
+  resolveRequirementId,
+  saveState,
+  withLock,
+} from "../store.js";
+import { artifactHash, currentReviewHash } from "../gates.js";
+import { changedFiles, git, isGitRepo } from "../git.js";
+import { nowIso, sha256, truncate } from "../util.js";
+import { assertRole, isArtifactInScope, reviewerBaseline } from "./common.js";
+
+/** Review stages whose reviewers consume plugin-delivered material. */
+export const INPUT_STAGES: Stage[] = [
+  "clarification_review",
+  "simple_review",
+  "design_p1_review",
+  "design_p2_review",
+  "code_review",
+  "test_code_review",
+];
+
+/** Stage whose analyst reads a lifecycle digest instead of artifacts. */
+export const ANALYSIS_STAGE: Stage = "ga_analysis";
+
+/** Default page size; each page stays below the requirement presets' tool-result pruner threshold. */
+export const DEFAULT_PAGE_CHARS = 6000;
+
+/** Files each review stage may consume, in display order. */
+const STAGE_SOURCES: Record<string, Array<{ kind: ArtifactKind; title: string }>> = {
+  clarification_review: [
+    { kind: "clarification", title: "澄清件" },
+    { kind: "feasibility", title: "可行性评估" },
+  ],
+  simple_review: [
+    { kind: "simple-design", title: "简易设计（澄清+设计合并）" },
+  ],
+  design_p1_review: [
+    { kind: "clarification", title: "澄清件（上游冻结件）" },
+    { kind: "design-p1", title: "一阶段设计" },
+  ],
+  design_p2_review: [
+    { kind: "design-p1", title: "一阶段设计（上游冻结件）" },
+    { kind: "design-p2", title: "二阶段设计" },
+  ],
+  code_review: [
+    { kind: "design-p2", title: "二阶段设计（实现依据）" },
+    { kind: "dev-report", title: "开发报告" },
+  ],
+  test_code_review: [
+    { kind: "test-plan", title: "测试计划" },
+    { kind: "design-p2", title: "二阶段设计（DTC 依据）" },
+  ],
+};
+
+/** Test-path test used to scope the test-code review diff, mirroring `git.ts`. */
+function isTestPath(file: string): boolean {
+  const normalized = file.replace(/\\/g, "/");
+  return (
+    /(^|\/)(tests?|__tests__|spec)\//.test(normalized) ||
+    /\.(test|spec)\.[a-zA-Z0-9]+$/.test(normalized)
+  );
+}
+
+/** Read a file, reporting absence instead of throwing. */
+function readText(file: string): string | undefined {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/** Render one labelled source section, marking absence explicitly instead of omitting it. */
+function section(title: string, body: string | undefined): string {
+  if (body === undefined) {
+    return `## ${title}\n\n（该来源不存在：缺失本身可以作为评审依据，不要假设其内容。）\n`;
+  }
+  return `## ${title}\n\n${body.trim()}\n`;
+}
+
+/** Archive status for the designated sources only, so later-stage file names never leak. */
+function archiveSection(state: RequirementState, files: string[]): string {
+  const dir = path.join(state.controlDir, "docs", state.id);
+  if (!existsSync(dir)) return "（归档目录不存在）";
+  const archived = new Set(readdirSync(dir).filter((name) => !name.startsWith(".")));
+  return [
+    `归档目录：docs/${state.id}/`,
+    ...files.map((file) => `- ${file}：${archived.has(file) ? "已归档" : "未归档"}`),
+    "",
+    "（只报告本阶段及之前阶段的指定交付件；后续阶段产物不在评审范围内，插件不列出。）",
+  ].join("\n");
+}
+
+/** Compact evidence table plus bounded log tails. */
+function evidenceSection(state: RequirementState): string {
+  if (state.evidence.length === 0) return "（尚无验证证据）";
+  const rows = state.evidence.map(
+    (item) =>
+      `- ${item.id} ${item.kind} exit=${item.exitCode} ${item.durationMs}ms${item.baseline ? "（基线）" : ""} fingerprint=${item.fingerprint.slice(0, 12)}`,
+  );
+  const tails = state.evidence
+    .filter((item) => !item.baseline)
+    .slice(-4)
+    .map((item) => {
+      const tail = readText(item.logPath) ?? "（日志不可读）";
+      return `### ${item.id} ${item.kind} 日志尾部（${item.command}）\n\n\`\`\`\n${truncate(tail, 1200)}\n\`\`\``;
+    });
+  return [...rows, "", ...tails].join("\n");
+}
+
+/** Unified diff of the requirement branch against its base commit. */
+function codeDiff(state: RequirementState, onlyTestFiles: boolean): string {
+  if (!state.baseCommit) return "（缺少 base commit：开发入口未记录基线，无法生成改动差异。）";
+  if (!isGitRepo(state.codeDir)) return `（代码目录不是 git 仓库：${state.codeDir}）`;
+  const files = changedFiles(state.codeDir, state.baseCommit);
+  const selected = onlyTestFiles ? files.filter(isTestPath) : files;
+  if (selected.length === 0) {
+    return onlyTestFiles ? "（本次改动不涉及测试代码）" : "（base commit 之后没有文件改动）";
+  }
+  const diff = git(
+    state.codeDir,
+    ["diff", "--no-color", "--unified=3", `${state.baseCommit}..HEAD`, "--", ...selected],
+    true,
+  ).stdout;
+  return [
+    `改动文件（${selected.length}）：`,
+    ...selected.map((file) => `- ${file}`),
+    "",
+    "```diff",
+    diff.trim(),
+    "```",
+  ].join("\n");
+}
+
+/** The delivered AGENTS.md, or absence reported explicitly. */
+function agentsGuide(state: RequirementState): string | undefined {
+  const artifact = readArtifact(state.controlDir, state.id, "agents-guide");
+  if (artifact) return artifact;
+  return readText(path.join(state.codeDir, "AGENTS.md"));
+}
+
+/** Lifecycle digest for the GA analyst: patterns only, no paths, code, or names. */
+function analysisDigest(state: RequirementState): string {
+  const byStage = new Map<
+    string,
+    { rounds: number; findings: number; severities: Record<string, number>; categories: Record<string, number> }
+  >();
+  for (const review of state.reviews) {
+    const entry =
+      byStage.get(review.stage) ?? { rounds: 0, findings: 0, severities: {}, categories: {} };
+    entry.rounds = Math.max(entry.rounds, review.round);
+    for (const finding of review.findings) {
+      entry.findings += 1;
+      entry.severities[finding.severity] = (entry.severities[finding.severity] ?? 0) + 1;
+      entry.categories[finding.category] = (entry.categories[finding.category] ?? 0) + 1;
+    }
+    byStage.set(review.stage, entry);
+  }
+  const reviewLines = [...byStage.entries()].map(
+    ([stage, entry]) =>
+      `- ${STAGE_META[stage as Stage]?.label ?? stage}：评审轮次 ${entry.rounds}，意见 ${entry.findings}，` +
+      `严重级别 ${JSON.stringify(entry.severities)}，类别 ${JSON.stringify(entry.categories)}`,
+  );
+  const defectLines = state.defects.map(
+    (defect) => `- 缺陷：severity=${defect.severity} status=${defect.status}`,
+  );
+  const evidenceLines = state.evidence.map(
+    (item) => `- 验证命令：kind=${item.kind} exit=${item.exitCode} baseline=${item.baseline}`,
+  );
+  const historyLines = state.history.map(
+    (entry) => `- 阶段流转：${entry.from || "(起点)"} → ${entry.to}（${entry.reason}）`,
+  );
+  return [
+    "本摘要由插件从需求状态生成，已去掉文件名、路径、代码与人员信息。",
+    "",
+    "### 阶段流转",
+    ...(historyLines.length ? historyLines : ["- （无）"]),
+    "",
+    "### 评审轮次与意见分布",
+    ...(reviewLines.length ? reviewLines : ["- （无评审）"]),
+    "",
+    "### 变更请求",
+    ...(state.changes.length
+      ? state.changes.map((change) => `- 变更：impact=${change.impact} status=${change.status}`)
+      : ["- （无）"]),
+    "",
+    "### 缺陷分布",
+    ...(defectLines.length ? defectLines : ["- （无缺陷）"]),
+    "",
+    "### 验证证据",
+    ...(evidenceLines.length ? evidenceLines : ["- （无证据）"]),
+    "",
+    "### 澄清规模",
+    `- 问题 ${state.questions.length} 个，其中阻塞 ${state.questions.filter((question) => question.blocking).length} 个`,
+  ].join("\n");
+}
+
+/** Assemble the complete designated material for one review stage. */
+export function buildReviewMaterial(
+  state: RequirementState,
+  stage: Stage,
+  reviewer: Role,
+): { text: string; sources: string[]; reviewHash: string } {
+  if (stage === ANALYSIS_STAGE) {
+    const digest = analysisDigest(state);
+    const text = [
+      "# 需求全流程生命周期摘要（唯一材料来源）",
+      "",
+      `- 你的角色：${ROLE_LABEL["req-improvement-analyst"]}（req-improvement-analyst）`,
+      "- 规则：只能使用本摘要；不要假设摘要之外的事实。输出必须与项目无关：不写项目名、需求/评审/缺陷 ID、功能名、路径、代码、人员姓名。",
+      "",
+      digest,
+    ].join("\n");
+    return { text, sources: ["state.json（聚合摘要）"], reviewHash: sha256(digest) };
+  }
+
+  const meta = STAGE_META[stage];
+  const designated = (STAGE_SOURCES[stage] ?? []).filter((source) => {
+    const file = ARTIFACT_FILE[source.kind];
+    // Defence in depth: nothing from a later stage can ever enter a review delivery.
+    return file === undefined || isArtifactInScope(file, stage);
+  });
+  const sources: string[] = ["state.json", "requirement.md", "qa.md"];
+  const blocks: string[] = [];
+  const archivedFiles = ["requirement.md", "qa.md", ...designated.map((source) => ARTIFACT_FILE[source.kind])];
+
+  const reviewedFile = meta?.artifact
+    ? path.basename(artifactFile(state.controlDir, state.id, meta.artifact))
+    : "-";
+  const reviewedHash = meta?.artifact
+    ? (artifactHash(state, meta.artifact) ?? "").slice(0, 16)
+    : "";
+
+  blocks.push(
+    [
+      "# 评审输入（插件提供的唯一材料来源）",
+      "",
+      `- 需求：${state.id} ${state.title}`,
+      `- 需求类型：${state.type}`,
+      `- 评审阶段：${stage}（${meta?.label ?? stage}）`,
+      `- 你的角色：${ROLE_LABEL[reviewer] ?? reviewer}（${reviewer}）`,
+      `- 被评审交付件：${reviewedFile} sha256=${reviewedHash}`,
+      `- 材料清单：原始需求、澄清问答、${designated.map((item) => item.title).join("、")}${
+        stage === "code_review" ? "、代码改动 diff、AGENTS.md、验证证据" : ""
+      }${stage === "test_code_review" ? "、测试代码 diff、全量改动文件路径" : ""}、归档状态`,
+      "- 阶段边界：材料只包含本阶段及之前阶段的产物；后续阶段的设计、开发与测试产物不在评审范围内。",
+      "",
+      "## 评审纪律",
+      "",
+      "- 你没有任何文件、搜索或命令工具：本材料就是你拥有的全部信息。",
+      "- 不要假设材料之外的事实；材料缺失、被截断或自相矛盾，本身就是评审意见。",
+      "- 不要向人询问：需要澄清的地方按 `ambiguity` 提 finding。",
+      "- `req_review_input` 有分页；取完全部页面之前 `req_review_submit` 会被拒绝。",
+      "- 交付件或代码在取材料之后发生变化时，材料失效，需要重新取。",
+      "",
+    ].join("\n"),
+  );
+
+  const baseline = reviewerBaseline(state, reviewer);
+  if (baseline) {
+    blocks.push(
+      [
+        "## 你的上游基线（你自己上一阶段的冻结产出）",
+        "",
+        `你是「${STAGE_META[baseline.stage]?.label ?? baseline.stage}」的作者。本次评审以这份冻结产出为准：`,
+        ...baseline.files.map((file) => `- ${file}`),
+        "",
+        "规则：",
+        "- 只判断被评审交付件是否忠实还原了上述冻结件（覆盖、追踪、语义一致）。",
+        "- 不要引用、也不要假设任何后续阶段的设计/开发/测试产物——它们既不在本材料里，也不属于本次评审范围。",
+        "- 冻结件本身的问题不是本次评审对象；若确有阻塞问题，另提 `escalation` 由主控处理。",
+        "",
+      ].join("\n"),
+    );
+  }
+
+  blocks.push(section("原始需求（requirement.md）", readText(requirementFile(state.controlDir, state.id, "requirement.md"))));
+  blocks.push(section("澄清问答（qa.md）", readText(requirementFile(state.controlDir, state.id, "qa.md"))));
+
+  for (const source of designated) {
+    const file = path.basename(artifactFile(state.controlDir, state.id, source.kind));
+    sources.push(file);
+    blocks.push(section(`${source.title}（${file}）`, readArtifact(state.controlDir, state.id, source.kind)));
+  }
+
+  if (stage === "code_review") {
+    sources.push("git diff(base..HEAD)", "AGENTS.md", "evidence/*.log");
+    blocks.push(section("代码改动（base..HEAD，统一 diff）", codeDiff(state, false)));
+    blocks.push(section("AGENTS.md", agentsGuide(state)));
+    blocks.push(section("验证证据（req_verify 记录）", evidenceSection(state)));
+  }
+  if (stage === "test_code_review") {
+    sources.push("git diff(base..HEAD) -- 测试文件", "git diff --name-only");
+    blocks.push(section("测试代码改动（仅测试文件）", codeDiff(state, true)));
+    // TR-03 asks whether product code was touched during the test phase; answering it needs the
+    // file list, not the product diff itself.
+    const allFiles =
+      state.baseCommit && isGitRepo(state.codeDir)
+        ? changedFiles(state.codeDir, state.baseCommit)
+        : [];
+    blocks.push(
+      section(
+        "全部改动文件（仅路径，用于核对是否改动了产品代码）",
+        allFiles.length ? allFiles.map((file) => `- ${file}`).join("\n") : "（base commit 之后没有文件改动）",
+      ),
+    );
+  }
+
+  sources.push("docs/<需求ID>/");
+  blocks.push(section("归档状态（控制目录 docs/<需求ID>/，仅本阶段及之前）", archiveSection(state, archivedFiles)));
+
+  return {
+    text: blocks.join("\n"),
+    sources,
+    reviewHash: currentReviewHash(state, stage, meta?.artifact ?? "clarification") ?? "",
+  };
+}
+
+/** Record one page delivery and return the merged record. */
+async function recordDelivery(
+  controlDir: string,
+  id: string,
+  delivery: Omit<ReviewInputDelivery, "partsRead" | "firstDeliveredAt" | "lastDeliveredAt">,
+  part: number,
+): Promise<ReviewInputDelivery> {
+  return withLock(`${controlDir}:${id}`, async () => {
+    const state = loadState(controlDir, id);
+    state.reviewInputs = state.reviewInputs ?? [];
+    const index = state.reviewInputs.findIndex(
+      (record) => record.stage === delivery.stage && record.reviewer === delivery.reviewer,
+    );
+    const existing = index >= 0 ? state.reviewInputs[index] : undefined;
+    const fresh =
+      !existing || existing.artifactHash !== delivery.artifactHash || existing.digest !== delivery.digest;
+    const record: ReviewInputDelivery = fresh
+      ? { ...delivery, partsRead: [part], firstDeliveredAt: nowIso(), lastDeliveredAt: nowIso() }
+      : {
+          ...existing,
+          totalParts: delivery.totalParts,
+          partsRead: [...new Set([...existing.partsRead, part])].sort((a, b) => a - b),
+          lastDeliveredAt: nowIso(),
+        };
+    if (index >= 0) state.reviewInputs[index] = record;
+    else state.reviewInputs.push(record);
+    saveState(state);
+    appendEvent(controlDir, id, {
+      at: nowIso(),
+      actor: delivery.reviewer,
+      action: fresh ? "review.input.opened" : "review.input.page",
+      stage: delivery.stage,
+      revision: state.revision,
+      detail: {
+        part,
+        totalParts: delivery.totalParts,
+        digest: delivery.digest,
+        artifactHash: delivery.artifactHash,
+      },
+    });
+    return record;
+  });
+}
+
+/**
+ * Fetch review material for the calling reviewer.
+ * @param controlDir - project control directory.
+ * @param context - calling actor and session.
+ * @param input - optional requirement id, 0-based page, and page size in characters.
+ * @returns one page of the designated material plus delivery progress.
+ */
+export async function reviewInput(
+  controlDir: string,
+  context: { agent: string; sessionID: string },
+  input: { requirementId?: string; part?: number; pageChars?: number },
+): Promise<string> {
+  const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
+  const state = loadState(controlDir, id);
+  const stage = state.stage;
+  const reviewer = context.agent as Role;
+
+  if (stage === ANALYSIS_STAGE) {
+    assertRole(context, ["req-improvement-analyst"]);
+  } else if (INPUT_STAGES.includes(stage)) {
+    assertRole(context, STAGE_META[stage].reviewers ?? []);
+  } else {
+    throw new Error(
+      `当前阶段 ${stage}（${STAGE_META[stage]?.label ?? stage}）没有评审输入。只有评审阶段与 GA 分析阶段可以取材料。`,
+    );
+  }
+
+  const material = buildReviewMaterial(state, stage, reviewer);
+  const pageChars = Math.max(2000, Math.min(20000, Number(input.pageChars) || DEFAULT_PAGE_CHARS));
+  const parts: string[] = [];
+  for (let offset = 0; offset < material.text.length; offset += pageChars) {
+    parts.push(material.text.slice(offset, offset + pageChars));
+  }
+  if (parts.length === 0) parts.push("");
+  const partIndex = Math.max(0, Math.min(parts.length - 1, Number(input.part) || 0));
+
+  const record = await recordDelivery(
+    controlDir,
+    id,
+    {
+      stage,
+      reviewer,
+      artifactHash: material.reviewHash,
+      digest: sha256(material.text),
+      sources: material.sources,
+      totalParts: parts.length,
+    },
+    partIndex,
+  );
+
+  const next = partIndex + 1;
+  const header = [
+    stage === ANALYSIS_STAGE
+      ? `[评审输入] 生命周期摘要 · ${stage}（${STAGE_META[stage]?.label ?? stage}）`
+      : `[评审输入] ${state.id} · ${stage}（${STAGE_META[stage]?.label ?? stage}）`,
+    `- 第 ${partIndex + 1}/${parts.length} 页，每页约 ${pageChars} 字符，全文 ${material.text.length} 字符`,
+    `- 材料摘要 sha256=${record.digest.slice(0, 16)}`,
+    `- 已取页：${record.partsRead.map((page) => page + 1).join("、") || "-"}`,
+    parts.length > 1 && next < parts.length
+      ? `- 继续取：req_review_input({"part": ${next}})`
+      : "- 材料已取完，可以开始评审",
+    "",
+    "",
+  ].join("\n");
+
+  return `${header}${parts[partIndex]}`;
+}
+
+/** Find the delivery that satisfies one submission attempt, or explain why it does not. */
+export function assertReviewInput(
+  state: RequirementState,
+  stage: Stage,
+  reviewer: Role,
+  currentHash: string,
+): ReviewInputDelivery {
+  const record = (state.reviewInputs ?? []).find(
+    (entry) => entry.stage === stage && entry.reviewer === reviewer,
+  );
+  if (!record) {
+    throw new Error(
+      "评审人必须先调用 req_review_input 取得评审材料。评审 preset 没有任何文件或命令工具，材料只能由插件提供，因此现在提交会被拒绝。",
+    );
+  }
+  if (stage !== ANALYSIS_STAGE && record.artifactHash !== currentHash) {
+    throw new Error(
+      "被评审内容在你取材料之后发生了变化（交付件或代码指纹），手上的材料已失效：请重新调用 req_review_input 取最新材料后再提交。",
+    );
+  }
+  const missing = Array.from({ length: record.totalParts }, (_, index) => index).filter(
+    (index) => !record.partsRead.includes(index),
+  );
+  if (missing.length > 0) {
+    throw new Error(
+      `评审材料没有取完（共 ${record.totalParts} 页，缺第 ${missing.map((index) => index + 1).join("、")} 页）。请继续用 req_review_input 取完再提交。`,
+    );
+  }
+  return record;
+}

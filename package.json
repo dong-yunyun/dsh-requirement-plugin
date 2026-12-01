@@ -1,0 +1,43 @@
+{
+  "name": "dsh-requirement",
+  "version": "1.0.0",
+  "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "description": "需求全流程：澄清、两阶段设计、评审、开发、测试、GA 与通用改进项，11 个角色 preset + 确定性门禁。",
+  "exports": {
+    ".": "./index.js",
+    "./roles": "./roles.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "roles.js",
+    "cordis.patch.yml",
+    "lib",
+    "src",
+    "scripts",
+    "test",
+    "locale/*.json",
+    "icon.svg",
+    "improvements",
+    "README.md",
+    "LICENSE",
+    "docs"
+  ],
+  "scripts": {
+    "build": "node scripts/build-lib.mjs",
+    "gen:patch": "node scripts/gen-patch.mjs",
+    "test": "node --test \"test/*.test.mjs\"",
+    "check": "node scripts/build-lib.mjs && node scripts/gen-patch.mjs && node --test \"test/*.test.mjs\""
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

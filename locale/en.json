@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Requirement lifecycle",
+    "description": "Runs one requirement through clarification, two design stages, reviews, development, testing and GA with eleven role Agent presets and deterministic gates. Create a new session on a Requirement preset (the lead is the dispatcher) and run /req-new <description>; the lead delegates each stage with subagent and /req-status, /req-next, /req-answer, /req-pause, /req-resume, /req-cr and /req-improvements control the run. Review presets are capability-isolated: they have no file, search, shell or question tools, so req_review_input is their only material, paginated and limited to the designated local sources for that stage, and a review that did not read the complete, still-current material is rejected. Artifacts, evidence logs and the state machine are written to .requirements/<id>/ in the session working directory, and every gate runs the configured build/test commands for real instead of trusting a self-report. Sessions on other presets are untouched, and turning the bundle off removes the tools and commands but leaves the .requirements data readable."
+  }
+}

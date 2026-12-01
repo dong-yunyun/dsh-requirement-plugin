@@ -1,0 +1,664 @@
+import path from "node:path";
+import type { RequirementState, Role, Stage } from "../types.js";
+import type { ChecklistItem } from "../constants.js";
+import {
+  ARTIFACT_FILE,
+  CHECKLISTS,
+  checklistKeyForStage,
+  ROLE,
+  ROLE_TOOLCHAIN,
+  TOOLCHAIN_FALLBACK,
+  ROLE_LABEL,
+  STAGE_BRIEFS,
+  STAGE_META,
+  TEMPLATES,
+} from "../constants.js";
+import { canAdvance, nextStage } from "../gates.js";
+import {
+  artifactFile,
+  openFindings,
+  readArtifact,
+  requirementFile,
+} from "../store.js";
+import {
+  extractIds,
+  normalizeTitle,
+  tableRows,
+} from "../util.js";
+import {
+  validateClarification,
+  validateP1,
+  validateP2,
+  validateTestPlan,
+} from "../validation.js";
+
+export interface ActorContext {
+  agent: string;
+  sessionID: string;
+}
+
+export function assertRole(context: ActorContext, allowed: Role[]): void {
+  if (!allowed.includes(context.agent as Role)) {
+    throw new Error(
+      `当前 Agent 是 ${context.agent}，此操作只允许：${allowed.join("、")}。请让全流程主控调用对应角色。`,
+    );
+  }
+}
+
+export function assertStage(state: RequirementState, stages: Stage[]): void {
+  if (!stages.includes(state.stage)) {
+    throw new Error(
+      `当前阶段是 ${state.stage}（${STAGE_META[state.stage].label}），此操作要求阶段：${stages.join("、")}。`,
+    );
+  }
+}
+
+export function assertLeadSession(
+  state: RequirementState,
+  context: ActorContext,
+): void {
+  if (
+    context.agent === ROLE.lead &&
+    state.leadSessionID &&
+    state.leadSessionID !== context.sessionID
+  ) {
+    throw new Error(
+      `需求 ${state.id} 已绑定到另一个主控会话（${state.leadSessionID}）。如要在当前会话接管，请先执行 /req-resume，或在新会话执行 /req-next。`,
+    );
+  }
+}
+
+export function assertStageAuthor(state: RequirementState, role: Role): void {
+  const author = STAGE_META[state.stage].author;
+  if (author !== role) {
+    throw new Error(
+      `当前阶段 ${state.stage} 的作者角色是 ${author ?? "(无)"}，${role} 不能提交该阶段交付件。`,
+    );
+  }
+}
+
+export function statusText(state: RequirementState): string {
+  let checkText = "";
+  try {
+    const check = canAdvance(state);
+    checkText = check.ok
+      ? `门禁：通过，可推进到 ${check.to ?? "(终态)"}`
+      : `门禁阻塞：\n${check.blockers.map((item) => `- ${item}`).join("\n")}`;
+  } catch (error) {
+    checkText = `门禁检查失败：${(error as Error).message}`;
+  }
+  const openQuestions = state.questions.filter(
+    (question) => question.blocking && question.status === "open",
+  );
+  const findings = openFindings(state);
+  const defects = state.defects.filter(
+    (defect) => defect.status !== "verified" && defect.status !== "rejected",
+  );
+  const artifacts = Object.values(state.artifacts)
+    .filter(Boolean)
+    .map((artifact) => `- ${artifact!.kind}: ${artifact!.path} (${artifact!.sha256.slice(0, 12)})`)
+    .join("\n");
+  const nextRole = STAGE_META[state.stage].author;
+  return [
+    `# 需求状态 ${state.id}`,
+    "",
+    `- 标题：${state.title}`,
+    `- 类型：${state.type}`,
+    `- 执行模式：${state.mode === "simple" ? "简易（澄清+设计合并，统一评审）" : "标准（完整澄清+两阶段设计+双评审）"}（${state.mode ?? "standard"}）`,
+    `- 阶段：${state.stage}（${STAGE_META[state.stage].label}）`,
+    `- 状态：${state.status}`,
+    `- 分支：${state.branch || "(未创建)"}`,
+    `- 控制目录：${state.controlDir}`,
+    `- 代码目录：${state.codeDir}`,
+    `- 设计归档：${state.controlDir}/docs/${state.id}`,
+    `- 当前角色：${nextRole ? `${nextRole}（${ROLE_LABEL[nextRole]}）` : "(无)"}`,
+    `- 下一阶段：${nextStage(state) ?? "(无)"}`,
+    state.blockedOn ? `- 等待真人：${state.blockedOn}` : "",
+    "",
+    "## 门禁",
+    checkText,
+    "",
+    "## 未决事项",
+    `- 未回答澄清问题：${openQuestions.length}`,
+    `- 未闭环评审意见：${findings.length}`,
+    `- 未关闭缺陷：${defects.length}`,
+    `- 未关闭变更：${state.changes.filter((change) => change.status === "open").length}`,
+    "",
+    "## 交付件",
+    artifacts || "- 暂无",
+    "",
+    "## 证据",
+    state.evidence.length
+      ? state.evidence
+          .slice(-8)
+          .map(
+            (item) =>
+              `- ${item.id} ${item.kind} exit=${item.exitCode} baseline=${item.baseline} fingerprint=${item.fingerprint.slice(0, 10)}`,
+          )
+          .join("\n")
+      : "- 暂无",
+    "",
+    "## 下一步",
+    nextRole
+      ? `调用 req_brief 获取 ${nextRole} 的角色简报；完成后由主控调用 req_advance。`
+      : "需求已结束。",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function stageChecklist(stage: Stage): ChecklistItem[] {
+  const key = checklistKeyForStage(stage);
+  return key ? CHECKLISTS[key] ?? [] : [];
+}
+
+function artifactTemplate(stage: Stage): string | undefined {
+  if (stage === "development") {
+    return [TEMPLATES["dev-report"], TEMPLATES["agents-guide"]]
+      .filter(Boolean)
+      .join("\n\n---\n\n");
+  }
+  const meta = STAGE_META[stage];
+  if (!meta.artifact) return undefined;
+  return TEMPLATES[meta.artifact];
+}
+
+/** Workflow order used to keep a reviewer's view inside the current stage. */
+const STAGE_ORDER: Stage[] = [
+  "clarifying",
+  "clarification_review",
+  "simple_design",
+  "simple_review",
+  "design_p1",
+  "design_p1_review",
+  "design_p2",
+  "design_p2_review",
+  "development",
+  "code_review",
+  "test_design",
+  "test_code_review",
+  "testing",
+  "ga_analysis",
+  "ga",
+];
+
+/** The stage that produces each deliverable file. */
+const ARTIFACT_STAGE: Record<string, Stage> = {
+  "clarification.md": "clarifying",
+  "feasibility.md": "clarifying",
+  "design-simple.md": "simple_design",
+  "design-p1.md": "design_p1",
+  "design-p2.md": "design_p2",
+  "dev-report.md": "development",
+  "agents-guide.md": "development",
+  "test-plan.md": "test_design",
+  "test-report.md": "testing",
+  "traceability.md": "testing",
+};
+
+/** Whether one deliverable belongs to the current stage or an earlier one. */
+export function isArtifactInScope(file: string, stage: Stage): boolean {
+  const produced = ARTIFACT_STAGE[file];
+  if (produced === undefined) return true;
+  return STAGE_ORDER.indexOf(produced) <= STAGE_ORDER.indexOf(stage);
+}
+
+/**
+ * The upstream artifact a reviewer authored itself before the stage under review.
+ *
+ * Two review stages pair an independent reviewer with the author of the previous stage. That author
+ * reviews *against its own frozen deliverable*; it must not be shown, or reason from, any later
+ * design product.
+ */
+export function reviewerBaseline(
+  state: RequirementState,
+  role: Role,
+): { files: string[]; stage: Stage } | undefined {
+  if (state.stage === "design_p1_review" && role === "req-clarifier") {
+    return { files: ["clarification.md", "feasibility.md"], stage: "clarifying" };
+  }
+  if (state.stage === "design_p2_review" && role === "req-designer-p1") {
+    return { files: ["design-p1.md"], stage: "design_p1" };
+  }
+  return undefined;
+}
+
+function relevantArtifacts(state: RequirementState, role: Role): string[] {
+  if (role === "req-improvement-analyst") {
+    return ["- 无文件输入：材料由 req_review_input 交付（生命周期摘要，不含路径与代码）"];
+  }
+  const all: Array<[string, string]> = [
+    ["requirement.md", "原始需求"],
+    ["qa.md", "澄清问答"],
+    ["clarification.md", "澄清件"],
+    ["feasibility.md", "可行性"],
+    ["design-simple.md", "简易设计（澄清+设计合并）"],
+    ["design-p1.md", "一阶段设计"],
+    ["design-p2.md", "二阶段设计"],
+    ["dev-report.md", "开发报告"],
+    ["agents-guide.md", "AI 编码参考（AGENTS.md）"],
+    ["test-plan.md", "测试计划"],
+    ["test-report.md", "测试报告"],
+    ["traceability.md", "追踪矩阵"],
+    ["state.json", "状态快照"],
+    ["events.jsonl", "审计日志"],
+  ];
+  const includeAll = role === "req-lead";
+  const roleFiles: Record<string, string[]> = {
+    "req-clarifier": ["requirement.md", "qa.md", "clarification.md", "feasibility.md"],
+    "req-quality-reviewer": ["requirement.md", "clarification.md", "feasibility.md", "qa.md", "design-simple.md"],
+    "req-designer-p1": ["clarification.md", "feasibility.md", "design-p1.md"],
+    "req-reviewer-p1": ["clarification.md", "feasibility.md", "design-p1.md"],
+    "req-designer-p2": ["clarification.md", "design-simple.md", "design-p1.md", "design-p2.md"],
+    "req-reviewer-p2": ["design-p1.md", "design-p2.md"],
+    "req-developer": [
+      "clarification.md",
+      "design-simple.md",
+      "design-p1.md",
+      "design-p2.md",
+      "dev-report.md",
+      "agents-guide.md",
+    ],
+    "req-code-reviewer": ["design-simple.md", "design-p2.md", "dev-report.md", "agents-guide.md", "test-plan.md"],
+    "req-tester": [
+      "clarification.md",
+      "design-simple.md",
+      "design-p1.md",
+      "design-p2.md",
+      "test-plan.md",
+      "test-report.md",
+    ],
+    "req-lead": all.map(([file]) => file),
+  };
+  const chosen = new Set(includeAll ? all.map(([file]) => file) : roleFiles[role] ?? all.map(([file]) => file));
+  // A reviewer always needs the deliverable under review, whatever role it plays elsewhere.
+  if ((STAGE_META[state.stage].reviewers ?? []).includes(role)) {
+    const reviewed = STAGE_META[state.stage].artifact;
+    const reviewedFile = reviewed ? ARTIFACT_FILE[reviewed] : undefined;
+    if (reviewedFile) chosen.add(reviewedFile);
+  }
+  return all
+    .filter(([file]) => chosen.has(file) && isArtifactInScope(file, state.stage))
+    .map(([file, label]) => {
+      const full = requirementFile(state.controlDir, state.id, file);
+      return `- ${label}：${full}`;
+    });
+}
+
+export function briefText(state: RequirementState, role: Role): string {
+  const stage = state.stage;
+  const meta = STAGE_META[stage];
+  const isReviewer = (meta.reviewers ?? []).includes(role);
+  const template = isReviewer ? undefined : artifactTemplate(stage);
+  const checklist = stageChecklist(stage);
+  let checkText = "";
+  try {
+    const check = canAdvance(state);
+    checkText = check.ok
+      ? "当前门禁已满足。"
+      : `当前门禁阻塞：\n${check.blockers.map((item) => `- ${item}`).join("\n")}`;
+  } catch (error) {
+    checkText = `门禁检查失败：${(error as Error).message}`;
+  }
+  const instructions: string[] = [];
+  if (role === "req-lead") {
+    instructions.push(
+      "你是主控，不写交付件。先调用 req_status，再按当前阶段调起对应角色。",
+      "评审阶段先收集全部评审人意见，再让作者一次性闭环。",
+      "只有澄清提问、范围确认、评审争议、可行性不可行、热修改授权需要找真人。",
+      "每次推进前调用 req_advance；被阻塞时按阻塞项处理。",
+    );
+  } else if (isReviewer) {
+    const baseline = reviewerBaseline(state, role);
+    instructions.push(
+      "你是评审人。先调用 req_review_input 取完整材料（分页要取完），再按检查清单逐项评审；材料之外的事实一律不得假设。",
+      "使用 req_review_submit 提交结论与结构化意见。",
+      "minor 只能用于格式/表达问题；blocker/major 不能豁免。",
+      "批准前必须确认所有意见已闭环，且交付件哈希未变化。",
+    );
+    if (baseline) {
+      instructions.push(
+        `你是「${STAGE_META[baseline.stage].label}」的作者：本次评审以上一阶段你自己的冻结产出（${baseline.files.join("、")}）为准。`,
+        "只判断被评审交付件是否忠实还原你的冻结件；不要引用、也不要假设任何后续阶段的设计产物。",
+      );
+    }
+    if (role === "req-code-reviewer") {
+      instructions.push("代码评审还要确认代码目录根 AGENTS.md 已提交且与项目一致（CR-10）。");
+    }
+  } else if (role === "req-developer") {
+    instructions.push(
+      "先调用 req_dev_start 建/切分支并记录基线。",
+      "按二阶段设计实现；编写开发视角单测与功能测试。",
+      "源码完成后用 req_artifact(kind=agents-guide) 交付代码目录根 AGENTS.md。",
+      "提交所有代码（含 AGENTS.md），确保工作区干净。",
+      "调用 req_verify 跑 build/unit/functional，必须全部通过。",
+      "用 req_artifact 提交 dev-report，变更文件包含 AGENTS.md。",
+      "实质偏差回改二阶段设计并重审；细节偏差写入开发报告。",
+    );
+  } else if (role === "req-tester") {
+    instructions.push(
+      "从测试视角独立设计用例；可以先看全部材料，但必须先独立设计，再与 P2 用例对照。",
+      "用 req_artifact 提交 test-plan，写清独立设计、NFR 验证方案、与 P2 差异。",
+      "新增自动化测试代码放在测试目录；测试代码评审通过后再执行。",
+      "调用 req_verify 执行功能回归；用 req_defect 提缺陷/验证缺陷。",
+      "所有缺陷闭环、NFR 有证据后，用 req_artifact 提交 test-report。",
+    );
+  } else if (role === "req-improvement-analyst") {
+    instructions.push(
+      "只提取与项目无关的通用改进项；项目内不写复盘。",
+      "读完整素材后调用 req_improvement 提交 0..10 条。",
+      "禁止项目名、客户名、需求/评审/缺陷 ID、功能名、路径、代码、URL、人员姓名。",
+      "每条必须有 genericPattern、rootCause、recommendation、target。",
+    );
+  } else {
+    instructions.push(
+      "只做本角色产出，不越权修改其他交付件，不推进阶段。",
+      "使用 req_artifact 提交交付件；校验失败按错误修正后重试。",
+    );
+    if (stage === "simple_design") {
+      instructions.push(
+        "简易模式：用 req_artifact(kind=simple-design) 提交一份轻量合并设计（design-simple.md，8 节、建议 ≤200 行、NFR ≥4 类），不要另行提交澄清件/可行性/design-p1/design-p2，也不要做标准模式的完整 DFX/WB/DTC/逐接口错误码。",
+      );
+    }
+  }
+
+  const roleFiles = relevantArtifacts(state, role);
+  return [
+    `# 角色简报：${ROLE_LABEL[role]}（${role}）`,
+    "",
+    `- 需求：${state.id} ${state.title}`,
+    `- 当前阶段：${stage}（${meta.label}）`,
+    `- 执行模式：${state.mode === "simple" ? "简易（simple）" : "标准（standard）"}`,
+    `- 阶段任务：${STAGE_BRIEFS[stage]}`,
+    `- 代码目录：${state.codeDir}`,
+    `- 设计归档：${state.controlDir}/docs/${state.id}`,
+    `- 控制目录：${state.controlDir}`,
+    `- 分支：${state.branch || "(未创建)"}`,
+    "",
+    "## 输入文件",
+    ...roleFiles,
+    "",
+    "## 本角色动作",
+    ...instructions.map((item) => `- ${item}`),
+    "",
+    "## 推荐工具链",
+    ...(ROLE_TOOLCHAIN[role] ?? []).map((item) => `- ${item}`),
+    `- ${TOOLCHAIN_FALLBACK}`,
+    "",
+    "## 检查清单",
+    ...checklist.map((item, index) => `${index + 1}. [${item.id}] ${item.item}`),
+    "",
+    "## 当前门禁",
+    checkText,
+    "",
+    template ? "## 交付件模板" : "",
+    template ?? "",
+    "",
+    "## 禁止事项",
+    "- 不要新增未在澄清件中的功能。",
+    "- 不要绕过评审或门禁。",
+    "- 不要在澄清件中做技术栈选型。",
+    "- 不要把项目细节写入通用改进项。",
+  ]
+    .filter((line) => line !== "")
+    .join("\n");
+}
+
+function escapeCell(value: string): string {
+  return value.replace(/\|/g, "\\|").replace(/\n+/g, " ").trim();
+}
+
+export function qaMarkdown(state: RequirementState): string {
+  const lines = [
+    "# 澄清问答",
+    "",
+    "| ID | 问题 | 为什么 | 是否阻塞 | 状态 | 回答 |",
+    "|---|---|---|---|---|---|",
+  ];
+  for (const question of state.questions) {
+    lines.push(
+      `| ${question.id} | ${escapeCell(question.text)} | ${escapeCell(question.why ?? "")} | ${question.blocking ? "是" : "否"} | ${question.status === "open" ? "未回答" : "已回答"} | ${escapeCell(question.answer ?? "")} |`,
+    );
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+export function reviewMarkdown(
+  state: RequirementState,
+  review: RequirementState["reviews"][number],
+): string {
+  const lines = [
+    `# ${STAGE_META[review.stage].label} 评审 r${review.round}`,
+    "",
+    `- 需求：${state.id}`,
+    `- 被评审交付件：${review.artifactKind}`,
+    `- 交付件哈希：${review.artifactHash}`,
+    `- 必需评审人：${review.requiredReviewers.join("、")}`,
+    `- 状态：${review.status}`,
+    `- 更新时间：${review.updatedAt}`,
+    "",
+    "## 评审结论",
+    "",
+    "| 评审人 | 结论 | 摘要 | 时间 |",
+    "|---|---|---|---|",
+  ];
+  for (const submission of review.submissions) {
+    lines.push(
+      `| ${submission.reviewer} | ${submission.decision} | ${escapeCell(submission.summary)} | ${submission.submittedAt} |`,
+    );
+  }
+  lines.push("", "## 评审依据（插件提供的材料摘要）", "");
+  const evidenceRows = review.submissions.map((submission) => ({
+    reviewer: submission.reviewer,
+    digest: submission.inputDigest ?? "(历史评审未记录)",
+  }));
+  if (evidenceRows.length === 0) {
+    lines.push("无。");
+  } else {
+    lines.push("| 评审人 | 材料摘要 sha256 |", "|---|---|");
+    for (const row of evidenceRows) lines.push(`| ${row.reviewer} | ${row.digest} |`);
+  }
+  lines.push("", "## 检查清单证据", "");
+  const checklistRows = review.submissions.flatMap((submission) =>
+    (submission.checklist ?? []).map((item) => ({
+      reviewer: submission.reviewer,
+      ...item,
+    })),
+  );
+  if (checklistRows.length === 0) {
+    lines.push("无（历史评审未记录检查清单）。");
+  } else {
+    lines.push(
+      "| 评审人 | 检查项 | 结果 | 证据 |",
+      "|---|---|---|---|",
+    );
+    for (const item of checklistRows) {
+      lines.push(
+        `| ${item.reviewer} | ${item.id} ${escapeCell(item.item)} | ${item.result} | ${escapeCell(item.evidence)} |`,
+      );
+    }
+  }
+  lines.push("", "## 评审意见", "");
+  if (review.findings.length === 0) {
+    lines.push("无。");
+  } else {
+    lines.push(
+      "| ID | 级别 | 类别 | 位置 | 描述 | 建议 | 负责人 | 状态 | 闭环说明 |",
+      "|---|---|---|---|---|---|---|---|---|",
+    );
+    for (const finding of review.findings) {
+      lines.push(
+        `| ${finding.id} | ${finding.severity} | ${finding.category} | ${escapeCell(finding.location)} | ${escapeCell(finding.description)} | ${escapeCell(finding.suggestion)} | ${finding.ownerRole} | ${finding.status} | ${escapeCell(finding.closureNote ?? finding.waivedReason ?? "")} |`,
+      );
+    }
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+function rowCell(row: Record<string, string>, name: string): string {
+  const key = Object.keys(row).find(
+    (header) => normalizeTitle(header).includes(normalizeTitle(name)),
+  );
+  return key ? row[key].trim() : "";
+}
+
+export function traceabilityMarkdown(state: RequirementState): string {
+  const clarification = readArtifact(state.controlDir, state.id, "clarification") ?? "";
+  const p1 = readArtifact(state.controlDir, state.id, "design-p1") ?? "";
+  const p2 = readArtifact(state.controlDir, state.id, "design-p2") ?? "";
+  const testPlan = readArtifact(state.controlDir, state.id, "test-plan") ?? "";
+
+  const reqs = (validateClarification(clarification).data?.requirements as string[] | undefined) ?? [];
+  const p1Data = validateP1(p1, clarification);
+  const fps = (p1Data.data?.fps as string[] | undefined) ?? [];
+  const tps = (p1Data.data?.tps as string[] | undefined) ?? [];
+  const p2Data = validateP2(p2, p1, clarification);
+  const mods = (p2Data.data?.mods as string[] | undefined) ?? [];
+  const wbs = (p2Data.data?.wbs as string[] | undefined) ?? [];
+  const dtcs = (p2Data.data?.dtcs as string[] | undefined) ?? [];
+  const tpData = validateTestPlan(testPlan, clarification, p1);
+  const tcs = (tpData.data?.tcs as string[] | undefined) ?? [];
+
+  const fpRows = tableRows(p1, ["功能点分解"]);
+  const tpRows = tableRows(p1, ["功能测试点"]);
+  const modRows = tableRows(p2, ["模块与文件清单"]);
+  const wbRows = tableRows(p2, ["白盒测试设计"]);
+  const dtcRows = tableRows(p2, ["功能测试设计", "功能测试设计（开发视角）"]);
+  const tcRows = tableRows(testPlan, ["测试用例"]);
+
+  const reqToFps = new Map<string, string[]>();
+  for (const row of fpRows) {
+    const fp = rowCell(row, "ID");
+    for (const req of extractIds(rowCell(row, "对应REQ"), "REQ")) {
+      reqToFps.set(req, [...(reqToFps.get(req) ?? []), fp]);
+    }
+  }
+  const fpToTps = new Map<string, string[]>();
+  for (const row of tpRows) {
+    const tp = rowCell(row, "ID");
+    for (const fp of extractIds(rowCell(row, "对应FP"), "FP")) {
+      fpToTps.set(fp, [...(fpToTps.get(fp) ?? []), tp]);
+    }
+  }
+  const tpToTcs = new Map<string, string[]>();
+  for (const row of tcRows) {
+    const tc = rowCell(row, "ID");
+    for (const tp of extractIds(rowCell(row, "对应TP/REQ"), "TP")) {
+      tpToTcs.set(tp, [...(tpToTcs.get(tp) ?? []), tc]);
+    }
+  }
+  const fpToMods = new Map<string, string[]>();
+  for (const row of modRows) {
+    const mod = rowCell(row, "ID");
+    for (const fp of extractIds(rowCell(row, "对应FP"), "FP")) {
+      fpToMods.set(fp, [...(fpToMods.get(fp) ?? []), mod]);
+    }
+  }
+  const modToWbs = new Map<string, string[]>();
+  for (const row of wbRows) {
+    const wb = rowCell(row, "ID");
+    for (const mod of extractIds(rowCell(row, "模块"), "MOD")) {
+      modToWbs.set(mod, [...(modToWbs.get(mod) ?? []), wb]);
+    }
+  }
+  const tpToDtcs = new Map<string, string[]>();
+  for (const row of dtcRows) {
+    const dtc = rowCell(row, "ID");
+    for (const tp of extractIds(rowCell(row, "对应TP"), "TP")) {
+      tpToDtcs.set(tp, [...(tpToDtcs.get(tp) ?? []), dtc]);
+    }
+  }
+
+  const lines = [
+    "# 追踪矩阵",
+    "",
+    `生成时间：${new Date().toISOString()}`,
+    "",
+    "## REQ → FP → TP → TC",
+    "",
+    "| REQ | FP | TP | 测试用例 |",
+    "|---|---|---|---|",
+  ];
+  for (const req of reqs) {
+    const fpsForReq = reqToFps.get(req) ?? [];
+    if (fpsForReq.length === 0) {
+      lines.push(`| ${req} | (缺口) | | |`);
+      continue;
+    }
+    for (const fp of fpsForReq) {
+      const tpsForFp = fpToTps.get(fp) ?? [];
+      if (tpsForFp.length === 0) {
+        lines.push(`| ${req} | ${fp} | (缺口) | |`);
+        continue;
+      }
+      for (const tp of tpsForFp) {
+        lines.push(`| ${req} | ${fp} | ${tp} | ${(tpToTcs.get(tp) ?? []).join("、") || "(缺口)"} |`);
+      }
+    }
+  }
+  lines.push(
+    "",
+    "## FP → MOD → WB",
+    "",
+    "| FP | MOD | 白盒用例 |",
+    "|---|---|---|",
+  );
+  for (const fp of fps) {
+    const modsForFp = fpToMods.get(fp) ?? [];
+    if (modsForFp.length === 0) {
+      lines.push(`| ${fp} | (缺口) | |`);
+      continue;
+    }
+    for (const mod of modsForFp) {
+      lines.push(`| ${fp} | ${mod} | ${(modToWbs.get(mod) ?? []).join("、") || "(缺口)"} |`);
+    }
+  }
+  lines.push(
+    "",
+    "## TP → DTC / 测试用例",
+    "",
+    "| TP | 开发视角用例 | 测试视角用例 |",
+    "|---|---|---|",
+  );
+  for (const tp of tps) {
+    lines.push(
+      `| ${tp} | ${(tpToDtcs.get(tp) ?? []).join("、") || "(缺口)"} | ${(tpToTcs.get(tp) ?? []).join("、") || "(缺口)"} |`,
+    );
+  }
+  const nfrIndicators =
+    (validateClarification(clarification).data?.nfrIndicators as string[] | undefined) ?? [];
+  lines.push(
+    "",
+    "## NFR / DFX → 实现 → 验证",
+    "",
+    "| NFR 指标 | 一阶段 DFX | 二阶段实现 | 测试计划验证 | 状态 |",
+    "|---|---|---|---|---|",
+  );
+  for (const indicator of nfrIndicators) {
+    const inP1 = p1.includes(indicator);
+    const inP2 = p2.includes(indicator);
+    const inTest = testPlan.includes(indicator);
+    lines.push(
+      `| ${indicator} | ${inP1 ? "有" : "缺口"} | ${inP2 ? "有" : "缺口"} | ${inTest ? "有" : "缺口"} | ${inP1 && inP2 && inTest ? "闭合" : "缺口"} |`,
+    );
+  }
+  lines.push(
+    "",
+    "## 统计",
+    "",
+    `- REQ：${reqs.length} / FP：${fps.length} / TP：${tps.length} / NFR：${nfrIndicators.length}`,
+    `- MOD：${mods.length} / WB：${wbs.length} / DTC：${dtcs.length} / TC：${tcs.length}`,
+  );
+  lines.push("");
+  return lines.join("\n");
+}
+
+export function artifactPathFor(state: RequirementState, kind: Parameters<typeof artifactFile>[2]): string {
+  return artifactFile(state.controlDir, state.id, kind);
+}
+
+export function requirementRoot(state: RequirementState): string {
+  return path.dirname(state.controlDir);
+}

@@ -1,0 +1,255 @@
+# dsh-requirement · 需求全流程
+
+把一条需求从澄清、两阶段设计、评审、开发、测试推进到 GA，并在 GA 时沉淀与项目无关的通用改进项。
+DeepSeek Harness 插件（Host bundle），由 opencode 版 `opencode-requirement-plugin` 改造而来；
+改造映射与取舍见 [docs/MIGRATION.md](docs/MIGRATION.md)，**当前行为规格**见 [docs/SPEC.md](docs/SPEC.md)。
+
+## 它做了什么
+
+- **11 个角色 Agent preset**：主控、澄清人、质量评审人、一阶段设计/评审、二阶段设计/评审、开发、代码评审、测试、改进分析。
+- **确定性状态机与门禁**：不能跳阶段；评审意见闭环、交付件哈希、代码指纹、测试证据都可校验。
+- **真实执行构建/测试命令**：`req_verify` 走 Harness shell 服务（无则回落直接进程），记录退出码、日志、耗时与指纹，不采信 Agent 自述。
+- **需求文档版本化**：事实源是 `<控制目录>/.requirements/<需求ID>/`，每次交付件/评审/GA 变化都会把文档导出到
+  `<代码目录>/docs/<需求ID>/` 并 commit（历史即版本）；`docs/` 不参与代码指纹与评审 diff。
+- **GA 通用改进项**：只写与项目无关的通用总结，存到插件目录 `improvements/`。
+
+## 安装
+
+插件管理器里 **Add plugin** 选择本目录（或 `plugin_manager` `install_bundle`，`target` 用本目录绝对路径）。
+安装后 `/plugins` 里会出现 `dsh-requirement`，同时新增 11 个 Agent preset。
+
+不想装在默认位置时，把目录拷到别处再安装即可；`lib/` 已随包提交，不需要构建。
+
+## 使用
+
+1. 新建会话，preset 选 **需求全流程主控**（`requirement-lead`）。
+2. 输入 `/req-new 增加 multiply(a, b) 函数，输入两个数字返回乘积；非数字抛 TypeError。`
+3. 主控会 `req_create` 建需求，再按阶段用 `subagent` 调起其他角色。需要你回答澄清问题时它会停下问你。
+
+`req_create` 不要求代码目录事先是 git 仓库：检测到不是时就地 `git init` 并创建一个基线提交
+（`chore: initialize git workspace for requirement workflow`），这样后续的「工作区干净 / head / 分支 / base..HEAD diff」立刻成立。
+`node_modules/`、`.requirements/`、`.opencode/`、`.codegraph/` 写进 `.git/info/exclude`（只影响本克隆，不改你的 `.gitignore`，也不提交它们）；
+机器没有全局 git 身份时用 `-c user.name/--email` 临时身份提交，不写全局配置。
+**已有仓库、已有提交不会被改动**（不 init、不加提交）。
+
+### 简易模式（小型需求）
+
+`req_create` 之后主控会**立即问你要不要简易模式**（用 `ask_user_question`），拿到回答后调用
+`req_mode(action="set", mode="simple"|"standard")`。默认标准模式，流程与以前完全一致。
+
+- **什么时候用**：改动面小、澄清与设计能在一份文档里说完的需求。
+- **简易模式少哪些环节**：澄清、一阶段设计、二阶段设计**合并**为一份**轻量**交付件 `simple-design`
+  （`design-simple.md`，作者 `req-designer-p2`），只做**一次统一评审**（评审人 `req-quality-reviewer`），
+  通过后**直接进入开发**。设计目标是 **15–30 分钟写完**、总行数建议 **≤200 行**：8 节（背景/功能需求/范围外/
+  功能原型/设计要点/NFR/假设风险/追踪与冻结），NFR **≥4 类**即可；**不做**标准模式的完整 DFX 七类细目、
+  WB/DTC 用例集、逐接口错误码表、完整状态机表。
+- **仍然保留的质量门禁**：功能需求有 ID/验收/优先级、范围外明确、功能原型可判定、FP→TP 与追踪一致、
+  NFR 有目标/测量/设计措施、设计要点足以直接编码、假设与风险已列出；统一评审必须按 SM-01..06 逐项给出证据
+  并**确认可行性**（`feasibilityConfirmed=true`）后才能进入开发；之后的代码评审、测试设计、测试代码评审、
+  测试执行、GA 与 AGENTS.md 一致性检查**完全不变**。
+- **切换限制**：只能在 `clarifying` 阶段、尚未提交澄清件/可行性时设置；开始工作后不能中途切换；热修不支持简易模式。
+- **变更请求**：简易模式开 CR 会回到 `simple_design`（模式保留），关闭 CR 需要统一评审重新批准。
+
+### 挂在哪个会话上
+
+`req_*` 工具与 `/req-*` 命令都只挂在**需求流程 preset 的会话**里（`requirement-*` 共 11 个）。
+标准 preset 等其它模式的会话里两者完全不存在：模型看不到工具 schema，命令面板里也没有 `/req-*`。
+
+- **空白会话切 preset 会立即生效**：GUI 里会话通常先以默认 preset 创建，再把 preset 切到需求流程；
+  插件监听 `agent-preset/selected`，切换当时就挂载，切走时立即把工具、命令、提示词段一并卸载（不会只是隐藏）。
+- **插件加载时补挂**：插件重载（或会话先于插件存在）时，`apply()` 会给已经活着的需求流程会话补挂，
+  单个会话挂载失败只记一条 warn，不影响其它会话。
+- 同一会话切换 requirement 角色（如主控 → 开发）会重建角色人设段，角色身份始终取自当前 preset。
+- **命令的注册方式**：`/req-*` 命令通过「插件上下文 + Agent scope 标签」派生的载体注册
+  （`ctx.extend({ [dsh.scope]: agent })`）。不能用 `agent.ctx.commands`：Agent 上下文的祖先链上
+  只有 agent-loop 注入的 `tools`/`systemPrompt`，没有 `commands`，Cordis 会抛
+  `cannot get property "commands" without inject`（历史 bug：它曾把工具面一起拖垮）。
+  载体沿原型链找 scope 符号；找不到时只降级命令，工具照常挂载。
+- `mountAllSessions: true` 是刻意的例外：任何 preset 的会话都挂载工具与命令。
+
+| 命令 | 作用 |
+|---|---|
+| `/req-new <描述>` | 创建需求并启动全流程 |
+| `/req-status [需求ID]` | 查看状态与门禁阻塞项（直接显示，不花 token） |
+| `/req-next [需求ID]` | 让主控继续推进 |
+| `/req-answer <回答>` | 回答当前澄清问题 |
+| `/req-pause` / `/req-resume` | 暂停 / 恢复自动续跑 |
+| `/req-cr <变更描述>` | 发起范围/措辞变更 |
+| `/req-improvements` | 查看插件通用改进项 |
+| `/req-improvement IMP-0001 accept\|reject\|done --note "..."` | 人工 triage 改进项 |
+| `/req-doctor` | 自检 preset、角色、git、命令配置、shell |
+
+模型侧工具统一以 `req_` 前缀出现：`req_create`、`req_mode`、`req_status`、`req_brief`、`req_review_input`、`req_artifact`、`req_review_submit`、
+`req_finding`、`req_advance`、`req_question`、`req_scope_confirm`、`req_config`、`req_dev_start`、`req_verify`、
+`req_defect`、`req_change`、`req_escalate`、`req_ga`、`req_cancel`、`req_drive`、`req_improvement`、`req_list`、`req_doctor`（共 23 个）。
+
+命令与工具都只在该 preset 的会话里存在，所以 `/req-new` 里的 preset 检查只是防御（例如来自旧 UI 的过期调用），
+正常使用中不会看到那条报错。
+
+## 评审隔离：审查角色与执行角色完全独立
+
+评审人**没有任何文件、搜索、命令或提问工具**，因此不存在第二条信息通道。它能看到的一切都由插件交付：
+
+- `req_review_input` 把该阶段指定的本地来源装成一份材料并分页返回。每阶段材料清单固定：
+
+  | 评审阶段 | 材料 |
+  |---|---|
+  | 澄清评审 | 原始需求、澄清问答、澄清件、可行性评估、归档状态 |
+  | 一阶段评审 | 原始需求、澄清问答、澄清件、一阶段设计、归档状态 |
+  | 二阶段评审 | 原始需求、澄清问答、一阶段设计、二阶段设计、归档状态 |
+  | 代码评审 | 原始需求、澄清问答、二阶段设计、开发报告、**base..HEAD 的完整 diff**（含改动文件清单）、AGENTS.md、验证证据（命令/退出码/日志尾部）、归档状态 |
+  | 测试代码评审 | 原始需求、澄清问答、测试计划、二阶段设计、**仅测试文件的 diff** |
+  | GA 分析 | 生命周期摘要（阶段流转、评审轮次与意见分布、缺陷分布、验证证据、澄清规模），**不含 ID、路径、代码、人员** |
+
+- 分页取完才能提交：`req_review_submit` / `req_improvement(submit)` 会拒绝「没取材料」「没取完」「材料已过期」三种情况。
+  交付件或代码在取材料后变化（哈希变了）即视为过期，必须重新取。
+- **阶段边界**：材料只含本阶段与之前阶段的产物。后续阶段的设计、开发、测试产物一律不进材料，
+  归档状态也只报告范围内文件（只列指定交付件的已归档/未归档，不列目录里的其它文件）。
+- **上游作者作评审人时**（澄清人评一阶段设计、一阶段设计人评二阶段设计）：材料里带「你的上游基线」段，
+  明确它要以自己上一阶段的冻结产出（澄清件+可行性 / 一阶段设计）为基准，只判断被评审件是否忠实还原冻结件，
+  不得引用、也不得假设任何后续阶段产物；同时它的 `req_brief` 输入清单也被裁剪到本阶段及之前，
+  并强制包含被评审交付件。
+- 每次评审都在 `reviews/*.md` 里记下所用材料的 sha256，审计时可核对评审人看到的到底是什么。
+- 主控拿到的简报里附带「评审隔离（必须遵守）」段：给评审人的 prompt 只能放简报本身与「先取材料」的指令，
+  不得加入主控的推理、作者自述或任何它自己总结的材料。
+
+## 角色与门禁
+
+| 阶段 | 作者角色 | 关键门禁 |
+|---|---|---|
+| 澄清 | 澄清人 | 问题清零、范围冻结、可行性、无技术栈 |
+| 澄清评审 | 质量评审人 | 意见闭环、批准、可行性确认 |
+| 一阶段设计 | 一阶段设计人 | REQ→FP→TP 全覆盖、可靠性、NFR 响应、现状与影响、原流程复用/改造 |
+| 一阶段评审 | 澄清人 + 一阶段评审人 | 双批准、意见闭环、哈希一致 |
+| 二阶段设计 | 二阶段设计人 | FP→MOD→WB、TP→DTC、接口/异常 |
+| 二阶段评审 | 一阶段设计人 + 二阶段评审人 | 双批准、意见闭环、哈希一致 |
+| 开发 | 开发 | 分支/base、构建+单测+功能测试证据、工作区干净、交付 `AGENTS.md` |
+| 代码评审 | 代码评审人 | 批准、意见闭环、代码指纹一致 |
+| 测试设计 | 测试 | 独立设计、NFR 验证、TC 覆盖 TP/REQ |
+| 测试代码评审 | 代码评审人 | 轻量评审测试代码 |
+| 测试执行 | 测试 | 全用例执行、NFR 证据、缺陷全闭环、指纹一致 |
+| GA 分析 | 改进分析人 | 只提交项目无关的通用改进项 |
+| GA | 主控 | 生成 `ga.md`，冻结需求 |
+
+角色边界由 preset 的**能力**保证，不靠提示词自觉：
+
+| Capability | preset | 工具面 |
+|---|---|---|
+| `dispatch`（调度） | `requirement-lead` | 只读文件 + 搜索 + 提问 + todo + `subagent`（只允许委派其余 10 个 preset，深度 1） + 子代理控制 |
+| `author`（产出交付件） | `requirement-clarifier`、`requirement-designer-p1`、`requirement-designer-p2` | 只读文件 + 搜索 + 提问 + todo；`AGENTS.md` 说明可读 |
+| `engineer`（实施） | `requirement-developer`、`requirement-tester` | 读写文件 + shell + 后台作业 + 提问 + todo |
+| `review`（隔离评审） | `requirement-quality-reviewer`、`requirement-reviewer-p1`、`requirement-reviewer-p2`、`requirement-code-reviewer`、`requirement-improvement-analyst` | **只有 todo + 时间上下文**：没有文件、搜索、shell、提问，唯一材料来源是 `req_review_input` |
+
+> 上游作者参与评审时（澄清人评一阶段设计、一阶段设计人评二阶段设计）仍持有 `author` 能力面，因为它们同时要写自己的交付件；
+> 它们的评审材料同样先经过阶段裁剪（不带任何后续阶段产物），并在材料里以「上游基线」标注它们自己的冻结产出。
+> 独立验证的责任落在同阶段的专职评审 preset 身上。
+
+## 配置
+
+在 profile 的 `cordis.patch.yml` 里按行 id 覆盖（匹配的覆盖会整份替换 `config`，所以只写要改的字段也可以，未写字段回落到默认值）：
+
+```yaml
+- id: requirement-lifecycle
+  config:
+    autoDrive: false            # 关掉自动续跑，只手动 /req-next
+    maxAutoContinuations: 8     # 自动续跑上限
+    controlDir: 'D:/work/proj'  # 固定控制目录（默认用会话工作目录）
+    bannerCacheMs: 1500         # 工作流横幅缓存；0=每次重新读
+```
+
+| 字段 | 默认 | 含义 |
+|---|---|---|
+| `enabled` | `true` | 关掉后不注册任何工具/命令 |
+| `autoDrive` | `true` | 回合结束后自动续跑（只在主控会话、且需求未阻塞/未暂停时） |
+| `maxAutoContinuations` | `20` | 自动续跑上限，达到后暂停并要求 `/req-resume` |
+| `mountAllSessions` | `false` | 所有 preset 的会话都挂载工具与命令（默认只挂 requirement 角色会话） |
+| `controlDir` | `''` | 控制目录；空=会话工作目录 |
+| `commandTimeoutMs` | `1200000` | 单条构建/测试命令超时 |
+| `workflowSection` / `roleSections` | `true` | 是否注入阶段横幅 / 角色人设 |
+| `bannerCacheMs` | `1500` | 横幅缓存毫秒数，`0` 关闭缓存 |
+
+## 关键规则
+
+- 澄清阶段禁止技术栈选型；技术指标可以澄清，技术方案留给设计阶段。
+- 每个需求一个 git 分支；普通需求在开发入口建分支，热修在入口建分支。
+- 交付件变化会使已有评审批准失效；代码变化会使代码评审失效。
+- 评审意见 `minor` 仅限格式/表达且可豁免；`blocker/major` 必须闭环或真人裁决。
+- 测试缺陷含 `minor` 必须全部闭环才能 GA。
+- 缺陷「修复→回归验证」是硬链路：`req_defect(action="verify")` 前必须有一条非基线、`functional`/`test`
+  的最新证据，且 **exit 0、指纹等于当前代码、时间晚于修复时间**；任一条不满足会被拒绝并提示重新
+  `req_verify`（`reject` 不需要回归证据）。
+- 开发与测试是两套独立测试：开发按二阶段设计写单测+功能测试；测试角色从测试视角独立设计。
+- GA 通用改进项只保留通用模式、根因、建议、目标资产、出现次数；不写项目名、需求/评审/缺陷 ID、功能名、路径、代码、人员姓名。
+- 自动续跑遇用户中断（aborted）、报错、token 上限都不会自己继续；连续两轮没有进度会暂停。
+- 评审人看不到 diff 之外的仓库内容；diff 没覆盖到的部分不能假设，只能作为 finding 提出或明确标注未覆盖。
+- 需求文档是资产：`.requirements/<id>/` 是事实源，`<代码目录>/docs/<id>/` 是版本化副本，每次交付件/评审/GA
+  都会自动 commit（`docs(<id>): <原因>`）；`docs/` 被 `:(exclude)docs` 排除在代码指纹、评审 diff 与测试代码指纹之外。
+  仓库忽略 `docs/` 时只给警告，不改项目 `.gitignore`。
+- 简易模式只合并「澄清 + 两阶段设计」为一份 `simple-design` 并做一次统一评审；开发之后的所有阶段与质量门禁
+  （AGENTS.md 一致性、证据、缺陷、NFR 验证、GA）与标准模式完全一致。
+- 仓库根 `AGENTS.md` 必须与 `agents-guide` 交付件逐行一致（忽略生成标记行）：`development`、`code_review`、
+  `testing` 门禁都会校验，`req_ga` 再校验一次，不一致直接阻止 GA。
+
+## 交付件目录
+
+两处，职责不同：
+
+```text
+<控制目录>/.requirements/REQ-YYYYMMDD-NNN/     # 事实源（权威，插件写入）
+  requirement.md  qa.md  clarification.md  feasibility.md
+  design-simple.md（简易模式）  design-p1.md  design-p2.md  dev-report.md  agents-guide.md
+  test-plan.md  test-report.md  traceability.md  ga.md
+  reviews/<stage>-r<n>.md
+  evidence/*.log                                # 证据日志（不是文档资产）
+  state.json  events.jsonl  scope-baseline.json  # 运行状态（不是文档资产）
+
+<代码目录>/docs/REQ-YYYYMMDD-NNN/              # 版本化交付副本（随代码提交，历史即版本）
+  上述文档 + reviews/ + README.md（索引；说明事实源、阶段、状态与文件清单）
+```
+
+- 导出内容：13 个文档（含简易模式的 `design-simple.md`）、`reviews/**`、POST-GA 补充 Markdown（存在才复制）
+  与自动生成的 `README.md`；`state.json`、`events.jsonl`、`scope-baseline.json`、`evidence/**` **不会**进入 `docs/`。
+  导出时会把完整密钥形态（`sk-` + 20 位以上）替换为 `sk-****`，事实源 `.requirements/<id>/` 保持原文
+  （审计原文不入库），因此仓库受控文件里 0 处完整密钥。
+- 提交时机：交付件（`docs(<id>): <kind> v<n>`）、评审（`docs(<id>): review <stage> r<n>`）、GA（`docs(<id>): ga`）；
+  内容无变化不产生 commit，提交失败只作为警告返回。
+- `git log -- docs/<id>` 就是这套文档的版本演进；查看某次评审用 `git show <commit>:docs/<id>/reviews/...`。
+
+## 开发
+
+```bash
+node scripts/build-lib.mjs   # src/*.ts → lib/*.js（用 Node 内置类型擦除，无依赖）
+node scripts/gen-patch.mjs   # roles.js → cordis.patch.yml
+node --test test/plugin.test.mjs test/rules.test.mjs test/isolation.test.mjs
+node test/lifecycle.test.mjs # 端到端：澄清→设计→开发→测试→GA（需要 git 和 node 在 PATH）
+```
+
+`test/plugin.test.mjs` 的 stub 按 Agent id 记录注册项，并用 `selectPreset()` 重放「空白会话切换 preset」：
+`recompose` 之后 append `agent-preset/selected`，因此挂载/卸载时机与真实 Harness 一致。
+
+`src/` 是从 opencode 版带过来的领域层（状态机、门禁、校验、存储、服务），迁移时做了三处改造：
+`dev.ts` 的 shell 执行改走 `shell-run.ts` 的可注入 runner；`create.ts` 去掉了 opencode 专属的 `doctor`；
+`git.ts` 增加了 `ensureGitWorkspace()`，让 `req_create` 在非 git 目录里自动初始化并建基线提交。
+改完 `src/` 必须跑一次 `node scripts/build-lib.mjs`：`lib/` 完全由 `src/` 生成，两者不一致会被测试发现。
+
+> `.runtime.log`（每次 `apply()` 清空重写）是**临时诊断**产物：记录 `apply.*`、`agent.created`（含
+> composed/recorded/header 三个 preset 来源）、`preset.selected`、`mount.*`、`status.mount`，用来排查 GUI
+> 里看不到的挂载失败。定位完请删除，不要提交或打包。
+
+## 限制
+
+- 需求代码目录不要求事先是 git 仓库，但工作区必须可写：`req_create` 需要在那里 `git init` / 建基线提交。
+  目录不可写、或 git 不可用时创建需求会直接失败（不会留下半初始化的需求）。
+- 插件不创建 worktree；并发需求需要各自独立的工作目录。
+- 角色身份取自会话的 preset。`req_*` 工具与 `/req-*` 命令只存在于 requirement preset 的会话中：
+  其它 preset 里既没有工具 schema，也没有命令；从 requirement preset 切走后立即卸载。
+  `req_create` 这类主控操作不再对普通会话开放（唯一例外是 `mountAllSessions: true`）。
+- 子代理看不到主控会话历史，阶段简报必须随 `prompt` 传下去（`req_brief` 会把 agent_preset 和调用写法一并给出）。
+
+## 许可与版权
+
+- 版权所有 © 2026 **dong-yunyun**。All rights reserved.
+- 本项目采用 **PolyForm Noncommercial License 1.0.0**（SPDX：`PolyForm-Noncommercial-1.0.0`），全文见 [LICENSE](LICENSE)。
+- **仅限非商业用途**（noncommercial purposes，具体判定见许可正文的 *Noncommercial Purposes* 一节）；
+  任何商业使用（含商业产品、付费服务、企业内部经营性使用等）需事先取得著作权人的**书面授权**。
+- 二次分发必须随附本许可与版权声明，并遵守许可中的 *Distribution License* 与 *Changes and New Works License* 条款。

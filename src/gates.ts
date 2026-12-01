@@ -1,0 +1,465 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+import type { ArtifactKind, RequirementState, Role, Stage } from "./types.js";
+import { AGENTS_MARKER, REVIEW_STAGES, STAGE_META } from "./constants.js";
+import {
+  latestReview,
+  openFindings,
+  readArtifact,
+} from "./store.js";
+import { readText, sha256 } from "./util.js";
+import {
+  validateArtifact,
+  validateClarification,
+  validateSimpleDesign,
+} from "./validation.js";
+import {
+  codeFingerprint,
+  isGitRepo,
+  isWorkingTreeClean,
+  testCodeFingerprint,
+} from "./git.js";
+
+export interface AdvanceCheck {
+  ok: boolean;
+  to?: Stage;
+  blockers: string[];
+  warnings: string[];
+}
+
+/** Execution mode of a requirement; states created before the field existed are standard. */
+export function executionMode(state: RequirementState): "standard" | "simple" {
+  return state.mode === "simple" ? "simple" : "standard";
+}
+
+export function nextStage(state: RequirementState): Stage | undefined {
+  const stage = state.stage;
+  if (stage === "clarifying") {
+    return executionMode(state) === "simple" ? "simple_design" : "clarification_review";
+  }
+  if (stage === "simple_review") {
+    return "development";
+  }
+  if (stage === "testing") {
+    return state.type === "hotfix" ? "design_p1" : "ga_analysis";
+  }
+  if (stage === "design_p2_review") {
+    return state.type === "hotfix" ? "ga_analysis" : "development";
+  }
+  return STAGE_META[stage].next;
+}
+
+export function artifactHash(state: RequirementState, kind: ArtifactKind): string | undefined {
+  const content = readArtifact(state.controlDir, state.id, kind);
+  if (!content) return undefined;
+  return sha256(content);
+}
+
+export function currentReviewHash(
+  state: RequirementState,
+  stage: Stage,
+  artifactKind: ArtifactKind,
+): string | undefined {
+  const artifact = artifactHash(state, artifactKind);
+  if (!artifact) return undefined;
+  if (stage === "code_review") {
+    try {
+      const code = codeFingerprint(state.codeDir, state.baseCommit);
+      return `${artifact}:${code}`;
+    } catch {
+      return undefined;
+    }
+  }
+  if (stage === "test_code_review") {
+    try {
+      const testCode = state.baseCommit
+        ? testCodeFingerprint(state.codeDir, state.baseCommit)
+        : "no-test-code";
+      return `${artifact}:${testCode}`;
+    } catch {
+      return `${artifact}:no-test-code`;
+    }
+  }
+  return artifact;
+}
+
+function reviewGate(
+  state: RequirementState,
+  stage: Stage,
+  out: AdvanceCheck,
+): void {
+  const meta = STAGE_META[stage];
+  const artifactKind = meta.artifact;
+  const requiredReviewers = meta.reviewers ?? [];
+  if (!artifactKind) {
+    out.blockers.push(`阶段 ${stage} 未配置被评审交付件。`);
+    return;
+  }
+  const currentHash = currentReviewHash(state, stage, artifactKind);
+  if (!currentHash) {
+    out.blockers.push(`缺少被评审交付件：${artifactKind}`);
+    return;
+  }
+  const review = latestReview(state, stage);
+  if (!review) {
+    out.blockers.push(`尚未提交 ${stage} 评审。`);
+    return;
+  }
+  if (review.artifactHash !== currentHash) {
+    out.blockers.push(
+      `交付件在 ${stage} 评审后已变化，已有批准失效；请重新提交评审。`,
+    );
+  }
+  for (const reviewer of requiredReviewers) {
+    const submissions = review.submissions
+      .filter((submission) => submission.reviewer === reviewer)
+      .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
+    const latest = submissions[submissions.length - 1];
+    if (!latest) {
+      out.blockers.push(`评审人 ${reviewer} 尚未提交评审。`);
+      continue;
+    }
+    if (latest.decision !== "approved") {
+      out.blockers.push(`评审人 ${reviewer} 尚未批准。`);
+    }
+    if (latest.artifactHash !== currentHash) {
+      out.blockers.push(`评审人 ${reviewer} 的批准不是针对当前交付件。`);
+    }
+    if (
+      (stage === "clarification_review" || stage === "simple_review") &&
+      !latest.feasibilityConfirmed
+    ) {
+      out.blockers.push(
+        stage === "simple_review"
+          ? "简易评审人尚未确认可行性。"
+          : "澄清评审人尚未确认可行性。",
+      );
+    }
+  }
+  for (const finding of openFindings(state, stage)) {
+    out.blockers.push(
+      `评审意见 ${finding.id} 未闭环（${finding.status}，${finding.severity}）。`,
+    );
+  }
+  if (stage === "clarification_review" && !state.feasibility.confirmedByReviewer) {
+    out.blockers.push("可行性尚未由澄清评审人确认。");
+  }
+}
+
+function requireArtifact(
+  state: RequirementState,
+  kind: ArtifactKind,
+  out: AdvanceCheck,
+): string | undefined {
+  const content = readArtifact(state.controlDir, state.id, kind);
+  if (!content) {
+    out.blockers.push(`缺少交付件：${kind}`);
+    return undefined;
+  }
+  return content;
+}
+
+/** Line-wise canonical form: CRLF folded, trailing spaces and trailing blank lines dropped. */
+function normalizeGuide(text: string): string {
+  return text
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((line) => line.trim() !== AGENTS_MARKER)
+    .map((line) => line.replace(/[ \t]+$/, ""))
+    .join("\n")
+    .replace(/\n+$/, "");
+}
+
+/**
+ * Blocker text when the repository-root `AGENTS.md` is missing or does not match the
+ * `agents-guide` artifact line for line (the generated marker line is ignored on both sides).
+ *
+ * Returns `undefined` when there is no guide artifact yet: artifact presence is the caller's gate.
+ */
+export function agentsGuideBlocker(state: RequirementState): string | undefined {
+  const guide = readArtifact(state.controlDir, state.id, "agents-guide");
+  if (!guide) return undefined;
+  const file = path.join(state.codeDir, "AGENTS.md");
+  if (!existsSync(file)) {
+    return `代码目录根缺少 AGENTS.md：${file}。请用 req_artifact(kind=agents-guide) 提交。`;
+  }
+  if (normalizeGuide(readText(file)) !== normalizeGuide(guide)) {
+    return `代码目录根 AGENTS.md 与 agents-guide 交付件不一致：${file}。请同步后重新提交 agents-guide。`;
+  }
+  return undefined;
+}
+
+/** Gate wrapper: the guide artifact must exist and its repository copy must match it. */
+function agentsGuideConsistency(state: RequirementState, out: AdvanceCheck): void {
+  if (!readArtifact(state.controlDir, state.id, "agents-guide")) {
+    out.blockers.push("缺少交付件：agents-guide");
+    return;
+  }
+  const blocker = agentsGuideBlocker(state);
+  if (blocker) out.blockers.push(blocker);
+}
+
+function evidenceFingerprint(
+  state: RequirementState,
+  kinds: string[],
+  current: string,
+  out: AdvanceCheck,
+): void {
+  const candidates = state.evidence.filter(
+    (item) => !item.baseline && kinds.includes(item.kind),
+  );
+  const latest = candidates[candidates.length - 1];
+  if (!latest) {
+    out.blockers.push(`缺少证据：${kinds.join(" / ")}。请调用 req_verify。`);
+    return;
+  }
+  if (latest.exitCode !== 0) {
+    out.blockers.push(`证据 ${latest.id}（${latest.kind}）退出码为 ${latest.exitCode}。`);
+  }
+  if (latest.fingerprint !== current) {
+    out.blockers.push(
+      `证据 ${latest.id}（${latest.kind}）不是针对当前代码；请重新运行 req_verify。`,
+    );
+  }
+}
+
+/**
+ * Applicable NFR indicators of one requirement: the merged `simple-design` in simple mode, the
+ * clarification artifact in standard mode. Testing uses these to require NFR evidence.
+ */
+export function nfrIndicatorsFor(state: RequirementState): string[] {
+  if (executionMode(state) === "simple") {
+    const simpleDesign = readArtifact(state.controlDir, state.id, "simple-design") ?? "";
+    const validation = validateSimpleDesign(simpleDesign);
+    return (validation.data?.nfrIndicators as string[] | undefined) ?? [];
+  }
+  const clarification = readArtifact(state.controlDir, state.id, "clarification") ?? "";
+  const validation = validateClarification(clarification);
+  return (validation.data?.nfrIndicators as string[] | undefined) ?? [];
+}
+
+export function canAdvance(state: RequirementState): AdvanceCheck {
+  const out: AdvanceCheck = {
+    ok: false,
+    to: nextStage(state),
+    blockers: [],
+    warnings: [],
+  };
+  if (state.status !== "active") {
+    out.blockers.push(`需求状态不是 active：${state.status}`);
+    return out;
+  }
+  if (state.blockedOn) {
+    out.blockers.push(`当前等待真人处理：${state.blockedOn}`);
+  }
+  if (
+    state.changes.some((change) => change.status === "open") &&
+    !["clarifying", "clarification_review"].includes(state.stage)
+  ) {
+    out.blockers.push("存在未关闭的变更请求 CR。");
+  }
+
+  switch (state.stage) {
+    case "clarifying": {
+      requireArtifact(state, "clarification", out);
+      requireArtifact(state, "feasibility", out);
+      for (const question of state.questions.filter(
+        (item) => item.blocking && item.status === "open",
+      )) {
+        out.blockers.push(`澄清问题 ${question.id} 尚未回答：${question.text}`);
+      }
+      if (!state.scope.frozen) out.blockers.push("范围尚未由需求提出人确认冻结。");
+      if (!state.feasibility.verdict) out.blockers.push("缺少可行性结论。");
+      if (state.feasibility.verdict === "not_feasible") {
+        out.blockers.push("可行性结论为不可行；请升级真人决定取消或修订。");
+      }
+      if (
+        state.feasibility.verdict === "conditional" &&
+        !state.scope.feasibilityConditionsAccepted
+      ) {
+        out.blockers.push("有条件可行的前置条件尚未被需求提出人接受。");
+      }
+      const clarification = readArtifact(state.controlDir, state.id, "clarification") ?? "";
+      const check = validateClarification(clarification);
+      out.blockers.push(...check.errors);
+      out.warnings.push(...check.warnings);
+      break;
+    }
+    case "clarification_review": {
+      requireArtifact(state, "clarification", out);
+      requireArtifact(state, "feasibility", out);
+      reviewGate(state, state.stage, out);
+      break;
+    }
+    case "simple_design": {
+      const content = requireArtifact(state, "simple-design", out);
+      if (content) {
+        const check = validateSimpleDesign(content);
+        out.blockers.push(...check.errors);
+        out.warnings.push(...check.warnings);
+      }
+      break;
+    }
+    case "simple_review": {
+      // A single unified review of the merged design. Deliberately no scope-freeze or separate
+      // feasibility artifact requirement: the simple design itself carries those declarations.
+      requireArtifact(state, "simple-design", out);
+      reviewGate(state, state.stage, out);
+      break;
+    }
+    case "design_p1": {
+      const content = requireArtifact(state, "design-p1", out);
+      if (content) {
+        const check = validateArtifact("design-p1", content, state);
+        out.blockers.push(...check.errors);
+        out.warnings.push(...check.warnings);
+      }
+      break;
+    }
+    case "design_p1_review": {
+      requireArtifact(state, "design-p1", out);
+      reviewGate(state, state.stage, out);
+      break;
+    }
+    case "design_p2": {
+      const content = requireArtifact(state, "design-p2", out);
+      if (content) {
+        const check = validateArtifact("design-p2", content, state);
+        out.blockers.push(...check.errors);
+        out.warnings.push(...check.warnings);
+      }
+      break;
+    }
+    case "design_p2_review": {
+      requireArtifact(state, "design-p2", out);
+      reviewGate(state, state.stage, out);
+      break;
+    }
+    case "development": {
+      if (!state.developmentStartedAt) out.blockers.push("尚未调用 req_dev_start 开始开发。");
+      if (!state.baseCommit) out.blockers.push("缺少 base commit。");
+      agentsGuideConsistency(state, out);
+      const content = requireArtifact(state, "dev-report", out);
+      if (content) {
+        const check = validateArtifact("dev-report", content, state);
+        out.blockers.push(...check.errors);
+        out.warnings.push(...check.warnings);
+      }
+      if (!isGitRepo(state.codeDir)) {
+        out.blockers.push(`代码目录不是 git 仓库：${state.codeDir}`);
+      } else if (!isWorkingTreeClean(state.codeDir)) {
+        out.blockers.push("开发完成后工作区不干净；请提交所有变更后再推进。");
+      }
+      if (state.baseCommit) {
+        try {
+          const current = codeFingerprint(state.codeDir, state.baseCommit);
+          evidenceFingerprint(state, ["build"], current, out);
+          evidenceFingerprint(state, ["unit"], current, out);
+          evidenceFingerprint(state, ["functional", "test"], current, out);
+        } catch (error) {
+          out.blockers.push(`无法计算代码指纹：${(error as Error).message}`);
+        }
+      }
+      break;
+    }
+    case "code_review": {
+      requireArtifact(state, "dev-report", out);
+      agentsGuideConsistency(state, out);
+      reviewGate(state, state.stage, out);
+      break;
+    }
+    case "test_design": {
+      const content = requireArtifact(state, "test-plan", out);
+      if (content) {
+        const check = validateArtifact("test-plan", content, state);
+        out.blockers.push(...check.errors);
+        out.warnings.push(...check.warnings);
+      }
+      break;
+    }
+    case "test_code_review": {
+      requireArtifact(state, "test-plan", out);
+      reviewGate(state, state.stage, out);
+      break;
+    }
+    case "testing": {
+      agentsGuideConsistency(state, out);
+      const content = requireArtifact(state, "test-report", out);
+      if (content) {
+        const check = validateArtifact("test-report", content, state);
+        out.blockers.push(...check.errors);
+        out.warnings.push(...check.warnings);
+      }
+      for (const defect of state.defects) {
+        if (defect.status !== "verified" && defect.status !== "rejected") {
+          out.blockers.push(`缺陷 ${defect.id} 未验证关闭（${defect.status}）。`);
+        }
+        if (defect.status === "rejected" && !defect.rejectionReason) {
+          out.blockers.push(`缺陷 ${defect.id} 被拒绝但缺少理由。`);
+        }
+      }
+      if (state.baseCommit) {
+        try {
+          const current = codeFingerprint(state.codeDir, state.baseCommit);
+          evidenceFingerprint(state, ["functional", "test"], current, out);
+          const nfr = nfrIndicatorsFor(state);
+          if (nfr.length > 0) {
+            const report = content ?? "";
+            const nfrSection =
+              report.split(/^##\s+.*NFR.*$/m)[1]?.split(/^##\s+/m)[0] ?? report;
+            const evidenceIds = [...nfrSection.matchAll(/\bEV-\d{3}\b/g)].map((match) => match[0]);
+            if (evidenceIds.length === 0) {
+              out.blockers.push("存在 NFR 指标，但测试报告 NFR 验证结果没有引用证据 ID。");
+            }
+            for (const id of evidenceIds) {
+              if (!state.evidence.some((item) => item.id === id)) {
+                out.blockers.push(`NFR 证据不存在：${id}`);
+              }
+            }
+          }
+        } catch (error) {
+          out.blockers.push(`无法计算代码指纹：${(error as Error).message}`);
+        }
+      }
+      break;
+    }
+    case "ga_analysis": {
+      if (
+        state.gaAnalysis.status !== "completed" &&
+        state.gaAnalysis.status !== "failed_recorded"
+      ) {
+        out.blockers.push("GA 通用改进分析尚未完成。请调用 req-improvement-analyst。");
+      }
+      break;
+    }
+    case "ga":
+      out.blockers.push("需求已 GA，无需推进。");
+      break;
+    case "cancelled":
+      out.blockers.push("需求已取消。");
+      break;
+    default:
+      out.blockers.push(`未知阶段：${state.stage}`);
+  }
+
+  out.ok = out.blockers.length === 0;
+  return out;
+}
+
+export function formatAdvanceCheck(check: AdvanceCheck): string {
+  if (check.ok) {
+    return `门禁通过，可以推进到 ${check.to ?? "(终态)"}。`;
+  }
+  const lines = [`门禁未通过，目标阶段 ${check.to ?? "(无)"}：`];
+  for (const blocker of check.blockers) lines.push(`- ${blocker}`);
+  for (const warning of check.warnings) lines.push(`- 警告：${warning}`);
+  return lines.join("\n");
+}
+
+export function isReviewStage(stage: Stage): boolean {
+  return REVIEW_STAGES.includes(stage);
+}
+
+export function requiredReviewersFor(stage: Stage): Role[] {
+  return STAGE_META[stage].reviewers ?? [];
+}

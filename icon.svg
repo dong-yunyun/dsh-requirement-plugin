@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Requirement lifecycle">
+  <rect x="3" y="3" width="30" height="30" rx="7" fill="#14508c"/>
+  <g fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round">
+    <circle cx="12" cy="11.5" r="2.4"/>
+    <circle cx="12" cy="18" r="2.4"/>
+    <circle cx="12" cy="24.5" r="2.4"/>
+    <path d="M17.5 11.5h8"/>
+    <path d="M17.5 18h5.5"/>
+    <path d="M17.5 24.5h3.5"/>
+  </g>
+  <path d="M22.5 25.6l2.2 2.2 4.4-4.6" fill="none" stroke="#4ade80" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

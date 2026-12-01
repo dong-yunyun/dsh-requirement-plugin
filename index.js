@@ -1,0 +1,1549 @@
+// Requirement lifecycle for DeepSeek Harness.
+//
+// This is the Host half of the bundle. It registers the requirement tool surface, the `/req-*`
+// commands, the workflow banner and the role persona onto the scope of every Agent whose preset
+// belongs to this plugin's roster (`cordis.patch.yml`). Requirement state lives in the project's
+// `.requirements/<id>/` directory, because it is reviewable project data — the durable artifact
+// trail, not model-private memory.
+//
+// Design notes:
+// - Tools are registered on `agent.ctx` for requirement Agents only, so sessions that never start a
+//   requirement pay no schema cost.
+// - Role identity comes from the Agent's preset id (session header `agentPreset`), never from a tool
+//   argument, so a calling Agent cannot promote itself past a gate.
+// - Gates, reviews and evidence rules live in `lib/` (ported from the opencode plugin unchanged);
+//   this file only adapts them to Harness services.
+
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { appendFileSync, existsSync, rmSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+import * as service from './lib/service/index.js'
+import { ROLE_LABEL, STAGE_META } from './lib/constants.js'
+import {
+  findActiveRequirement,
+  listStates,
+  loadState,
+  saveState,
+  withLock,
+  appendEvent,
+} from './lib/store.js'
+import { isGitRepo, currentBranch, isWorkingTreeClean } from './lib/git.js'
+import { improvementsDir } from './lib/improvements.js'
+import { nowIso } from './lib/util.js'
+import { directRunner, setShellRunner } from './lib/shell-run.js'
+import {
+  AUTHOR_ROLES,
+  ROLE_IDS,
+  isRequirementPreset,
+  isReviewRole,
+  labelFor,
+  personaFor,
+  presetForRoleOrUndefined,
+  roleForPreset,
+} from './roles.js'
+
+const isAuthorRole = (role) => AUTHOR_ROLES.includes(role)
+
+export const name = 'requirement-lifecycle'
+export const inject = ['tools', 'systemPrompt', 'commands']
+
+const PACKAGE_DIR = path.dirname(fileURLToPath(import.meta.url))
+
+// --------------------------------------------------------------------------- runtime diagnostics
+//
+// TEMPORARY: `apply()` leaves a JSONL trace next to the bundle so a GUI session (where `ctx.logger`
+// output is invisible) can be diagnosed after a restart. The file is truncated on every `apply()`
+// and is only ever written best-effort; it must not be committed or packaged.
+
+const RUNTIME_LOG = path.join(PACKAGE_DIR, '.runtime.log')
+let runtimeLogBytes = 0
+
+/** Append one diagnostic line. Diagnostics must never break the plugin. */
+const logRuntime = (event, data = {}) => {
+  try {
+    if (runtimeLogBytes > 2_000_000) return
+    const line = `${JSON.stringify({ at: new Date().toISOString(), event, ...data })}\n`
+    appendFileSync(RUNTIME_LOG, line, 'utf8')
+    runtimeLogBytes += line.byteLength
+  } catch {
+    // ignore: a read-only install or a full disk must not affect the plugin
+  }
+}
+
+/** Every tunable lives in the plugin row's `config`, so the user's patch layer owns it. */
+export const CONFIG_DEFAULTS = {
+  /** False keeps the plugin dormant: no tools, sections or commands. */
+  enabled: true,
+  /** Stop automatic continuation after this many follow-up turns. */
+  maxAutoContinuations: 20,
+  /** Continue a stalled requirement automatically when a turn completes. */
+  autoDrive: true,
+  /** Mount on any preset, not only this plugin's roster. */
+  mountAllSessions: false,
+  /** Absolute control directory; empty uses the session working directory. */
+  controlDir: '',
+  /** Timeout for one configured build/test command. */
+  commandTimeoutMs: 20 * 60 * 1000,
+  /** Inject the stage banner section. */
+  workflowSection: true,
+  /** Inject the role persona section. */
+  roleSections: true,
+  /** How long a rendered workflow banner may be reused, in milliseconds; 0 disables the cache. */
+  bannerCacheMs: 1500,
+}
+
+const SECTION_ROLE = 'requirement:role'
+const SECTION_WORKFLOW = 'requirement:workflow'
+const SECTION_ORDER_ROLE = 60
+const SECTION_ORDER_WORKFLOW = 61
+const OUTPUT_SCHEMA = { type: 'string' }
+const REQUIREMENT_SOURCE = { kind: 'requirement' }
+
+// --------------------------------------------------------------------------- schema helpers
+
+const str = (description) => ({ type: 'string', ...(description ? { description } : {}) })
+const num = (description) => ({ type: 'number', ...(description ? { description } : {}) })
+const bool = (description) => ({ type: 'boolean', ...(description ? { description } : {}) })
+const arr = (items, description) => ({ type: 'array', items, ...(description ? { description } : {}) })
+const enumOf = (values, description) => ({
+  type: 'string',
+  enum: values,
+  ...(description ? { description } : {}),
+})
+const obj = (properties, required = []) => ({
+  type: 'object',
+  additionalProperties: false,
+  properties,
+  ...(required.length ? { required } : {}),
+})
+const params = (properties, required = []) => ({
+  type: 'object',
+  properties,
+  ...(required.length ? { required } : {}),
+})
+
+const requirementIdParam = str('需求 ID，例如 REQ-20261104-001；省略时使用当前在途需求')
+const STAGES = [
+  'clarifying',
+  'clarification_review',
+  'design_p1',
+  'design_p1_review',
+  'design_p2',
+  'design_p2_review',
+  'development',
+  'code_review',
+  'test_design',
+  'test_code_review',
+  'testing',
+  'ga_analysis',
+  'ga',
+]
+const REVIEW_STAGES = [
+  'clarification_review',
+  'design_p1_review',
+  'design_p2_review',
+  'code_review',
+  'test_code_review',
+]
+const SEVERITIES = ['blocker', 'major', 'minor']
+const FINDING_CATEGORIES = [
+  'completeness',
+  'ambiguity',
+  'feasibility',
+  'traceability',
+  'reliability',
+  'testability',
+  'security',
+  'maintainability',
+  'nfr',
+  'format',
+  'wording',
+]
+const ARTIFACT_KINDS = [
+  'clarification',
+  'feasibility',
+  'simple-design',
+  'design-p1',
+  'design-p2',
+  'dev-report',
+  'agents-guide',
+  'test-plan',
+  'test-report',
+  'hotfix-note',
+]
+
+// --------------------------------------------------------------------------- agent context
+
+/**
+ * Find the `dsh.scope` symbol on `object` or anywhere on its prototype chain.
+ *
+ * A context that inherits its scope tag (a child of the scope context) carries the symbol on the
+ * prototype, so own-symbol lookups alone would miss it. Cordis context proxies can reject
+ * introspection, so every step stays inside one guard: no scope tag is a degraded mode, never a
+ * crash.
+ */
+function findScopeSymbol(object) {
+  try {
+    for (let cursor = object; cursor !== null && cursor !== undefined; cursor = Object.getPrototypeOf(cursor)) {
+      const hit = Object.getOwnPropertySymbols(cursor).find((symbol) => symbol.description === 'dsh.scope')
+      if (hit !== undefined) return hit
+    }
+  } catch {
+    // A proxy that refuses introspection leaves the callers on the no-scope-tag path.
+  }
+  return undefined
+}
+
+/** Resolve the control directory for one live Agent. */
+function controlDirFor(agent, config) {
+  if (config.controlDir) return path.resolve(String(config.controlDir))
+  const cwd = agent?.session?.header?.cwd
+  return cwd ? path.resolve(cwd) : process.cwd()
+}
+
+/**
+ * Read every place a live Agent's preset can be answered from, without trusting any single one.
+ *
+ * - `composed`: the revision the Agent's scope is currently bound to (the live truth);
+ * - `recorded`: the `agentPreset` session projection (survives a restart and is written by the
+ *   subagent service when it mounts a child preset);
+ * - `header`: the frozen creation fact (may name the default preset of a later-switched session).
+ */
+function probePreset(agent) {
+  let composed, recorded
+  try {
+    const registry = agent?.ctx?.get?.('agentPresets')
+    composed = registry?.composedPreset?.(agent.ctx)
+    recorded = registry?.presetForSession?.(agent.session)
+  } catch (error) {
+    return { error: String(error?.stack ?? error) }
+  }
+  return {
+    composed: typeof composed === 'string' && composed.length > 0 ? composed : null,
+    recorded: typeof recorded === 'string' && recorded.length > 0 ? recorded : null,
+    header:
+      typeof agent?.session?.header?.agentPreset === 'string' && agent.session.header.agentPreset.length > 0
+        ? agent.session.header.agentPreset
+        : null,
+  }
+}
+
+/** The preset id a live Agent runs under, preferring the live composition over the header. */
+function presetOf(agent) {
+  const probe = probePreset(agent)
+  return probe.composed ?? probe.recorded ?? probe.header ?? undefined
+}
+
+/**
+ * Build one call record: the live Agent, the role its preset acts as, and the actor context the
+ * ported service layer expects (`agent` there is the role id, not the Agent object).
+ */
+function callContext(exec, config) {
+  const agent = exec?.agent
+  if (!agent?.id) {
+    throw new Error('该工具必须在 Agent 会话内调用（当前调用没有所属会话）。')
+  }
+  const role = roleForPreset(presetOf(agent))
+  return {
+    agentRef: agent,
+    role,
+    sessionID: agent.id,
+    controlDir: controlDirFor(agent, config),
+    service: { agent: role, sessionID: agent.id },
+  }
+}
+
+/** One requirement message for `Agent.followup()` / `Agent.steer()`. */
+function requirementMessage(text) {
+  return Object.freeze({
+    id: randomUUID(),
+    role: 'user',
+    content: Object.freeze([Object.freeze({ type: 'text', text })]),
+    source: Object.freeze({ ...REQUIREMENT_SOURCE }),
+  })
+}
+
+/** Whether the host shell service is usable for this Agent. */
+function shellFor(agent) {
+  try {
+    const shell = agent?.ctx?.get?.('shell')
+    return typeof shell?.resolve === 'function' && typeof shell?.execute === 'function' ? shell : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// --------------------------------------------------------------------------- tool surface
+
+/** Build the model-facing tool definitions: stateless, so every requirement Agent shares them. */
+function toolDefinitions(config) {
+  const tool = ({ toolName, description, parameters, run }) => ({
+    name: toolName,
+    description,
+    parameters,
+    output: {
+      schema: OUTPUT_SCHEMA,
+      render: (_args, value) => [
+        { type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) },
+      ],
+    },
+    async execute(args, exec) {
+      const call = callContext(exec, config)
+      return run(args ?? {}, call)
+    },
+  })
+
+  return [
+    tool({
+      toolName: 'req_create',
+      description:
+        '创建一条需求：记录原始描述，选定控制目录与代码目录，自动探测构建/测试命令。仅主控可调用。',
+      parameters: params(
+        {
+          description: str('需求描述（必填）'),
+          title: str('需求标题，默认从描述提取'),
+          type: enumOf(['normal', 'hotfix'], 'normal=完整流程（默认），hotfix=紧急修复；热修要求工作区干净'),
+          controlDir: str('控制目录，默认当前会话工作目录；交付件集中放这里'),
+          codeDir: str('代码目录，默认控制目录；不是 git 仓库时会自动 init 并建基线提交'),
+          proposer: str('需求提出人'),
+        },
+        ['description'],
+      ),
+      run: (args, call) => service.createRequirement(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_mode',
+      description:
+        '设置执行模式（仅主控、仅澄清阶段、尚未提交澄清件/可行性时）：simple=澄清+两阶段设计合并为 simple-design、只做一次统一评审后直接开发（适合小型需求）；standard=完整澄清+两阶段设计+双评审。',
+      parameters: params(
+        {
+          action: enumOf(['set']),
+          mode: enumOf(['simple', 'standard'], 'simple=简易模式；standard=标准模式（默认）'),
+          requirementId: requirementIdParam,
+        },
+        ['action', 'mode'],
+      ),
+      run: (args, call) => service.setMode(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_list',
+      description: '列出当前控制目录下的所有需求。',
+      parameters: params({}),
+      run: (_args, call) => service.listRequirements(call.controlDir),
+    }),
+    tool({
+      toolName: 'req_status',
+      description:
+        '查看需求状态、门禁阻塞项、未决问题/意见/缺陷、证据与下一步。省略 ID 时报告当前在途需求。',
+      parameters: params({ requirementId: requirementIdParam }),
+      run: (args, call) => service.getStatus(call.controlDir, args.requirementId, call.sessionID),
+    }),
+    tool({
+      toolName: 'req_brief',
+      description:
+        '取指定角色在当前阶段的简报：任务、输入文件、检查清单、交付件模板、门禁与禁止事项，以及委派用的 preset id。主控在调起角色前调用。',
+      parameters: params(
+        { requirementId: requirementIdParam, role: enumOf(ROLE_IDS, '角色 id') },
+        ['role'],
+      ),
+      run: (args, call) =>
+        appendDelegationHint(service.getBrief(call.controlDir, call.service, args), args.role),
+    }),
+    tool({
+      toolName: 'req_config',
+      description: '配置构建/单测/功能测试命令，或重新自动探测。仅主控可调用。',
+      parameters: params({
+        requirementId: requirementIdParam,
+        commands: obj({
+          build: str('构建命令'),
+          unit: str('单元测试命令'),
+          functional: str('功能/集成测试命令'),
+          lint: str('静态检查命令'),
+          nfr: str('NFR 验证命令'),
+        }),
+        redetect: bool('重新自动探测命令'),
+      }),
+      run: (args, call) =>
+        service.configureCommands(call.controlDir, call.service, {
+          requirementId: args.requirementId,
+          commands: args.commands,
+          redetect: args.redetect,
+        }),
+    }),
+    tool({
+      toolName: 'req_question',
+      description:
+        '澄清问答：action=add 由澄清人添加阻塞问题；action=answer 由主控记录需求提出人的回答。',
+      parameters: params(
+        {
+          action: enumOf(['add', 'answer']),
+          requirementId: requirementIdParam,
+          questions: arr(
+            obj(
+              { text: str('问题'), why: str('为什么要问'), blocking: bool('是否阻塞，默认 true') },
+              ['text'],
+            ),
+          ),
+          answers: arr(
+            obj({ questionId: str('问题 ID'), answer: str('回答') }, ['questionId', 'answer']),
+          ),
+        },
+        ['action'],
+      ),
+      run: (args, call) => service.questionAction(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_scope_confirm',
+      description: '记录需求提出人的范围冻结确认。要求已无未回答的阻塞问题，且澄清件与可行性已提交。',
+      parameters: params(
+        {
+          requirementId: requirementIdParam,
+          confirmedBy: str('确认人'),
+          note: str('确认说明'),
+          feasibilityConditionsAccepted: bool('是否接受「有条件可行」的前置条件'),
+        },
+        ['confirmedBy'],
+      ),
+      run: (args, call) => service.confirmScope(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_artifact',
+      description:
+        '校验并提交本阶段交付件。kind 由当前阶段决定，只有该阶段作者角色能提交。dryRun=true 只校验不写入。',
+      parameters: params(
+        {
+          requirementId: requirementIdParam,
+          kind: enumOf(ARTIFACT_KINDS, '交付件种类'),
+          content: str('Markdown 交付件全文'),
+          dryRun: bool('只校验，不写入'),
+        },
+        ['kind', 'content'],
+      ),
+      run: (args, call) => service.artifactAction(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_review_input',
+      description:
+        '取得评审材料：插件交付的、评审人唯一允许看到的本地材料（原始需求、澄清问答、被评审交付件与上游冻结件、代码 diff、验证证据、归档状态；GA 分析阶段为生命周期摘要）。分页返回，取完全部页面后才能提交评审；交付件或代码在取材料后变化会使材料失效。只有当前阶段的评审人可以调用。',
+      parameters: params({
+        requirementId: requirementIdParam,
+        part: {
+          type: 'integer',
+          description: '0 起的页码，默认 0；继续取下一页时把它加一',
+        },
+      }),
+      run: (args, call) => service.reviewInput(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_review_submit',
+      description:
+        '提交评审结论与结构化意见。评审人必须是当前阶段的必需评审人；批准前所有意见必须闭环，checklist 必须覆盖全部标准检查项，并且必须先用 req_review_input 取完全部评审材料。',
+      parameters: params(
+        {
+          requirementId: requirementIdParam,
+          stage: enumOf(REVIEW_STAGES, '评审阶段'),
+          decision: enumOf(['approved', 'changes_requested'], '评审结论'),
+          summary: str('评审摘要'),
+          feasibilityConfirmed: bool('澄清评审/简易评审批准时必须为 true'),
+          checklist: arr(
+            obj(
+              {
+                id: str('检查项 ID，例如 CL-02'),
+                item: str('检查项文本，可省略（插件补全标准文本）'),
+                result: enumOf(['pass', 'fail', 'na']),
+                evidence: str('可核查证据：文件/章节/行号/指纹'),
+              },
+              ['id', 'result', 'evidence'],
+            ),
+            '结构化检查清单',
+          ),
+          findings: arr(
+            obj(
+              {
+                severity: enumOf(SEVERITIES),
+                category: enumOf(FINDING_CATEGORIES),
+                location: str('位置，例如 clarification.md#范围'),
+                description: str('问题描述'),
+                suggestion: str('修改建议'),
+              },
+              ['severity', 'category', 'location', 'description', 'suggestion'],
+            ),
+          ),
+        },
+        ['stage', 'decision', 'summary'],
+      ),
+      run: (args, call) => service.reviewSubmit(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_finding',
+      description:
+        '处理评审意见：close 由作者关闭（交付件必须已变化）；waive 由提出人豁免（仅 minor 格式/表达）；dispute 由作者提出争议。',
+      parameters: params(
+        {
+          requirementId: requirementIdParam,
+          findingId: str('意见 ID'),
+          action: enumOf(['close', 'waive', 'dispute']),
+          note: str('处理说明'),
+        },
+        ['findingId', 'action', 'note'],
+      ),
+      run: (args, call) => service.findingAction(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_advance',
+      description: '执行门禁并推进到下一阶段。仅主控可调用；不能跳阶段。',
+      parameters: params({
+        requirementId: requirementIdParam,
+        to: enumOf(STAGES, '目标阶段，省略时按状态机前进'),
+        note: str('推进说明'),
+      }),
+      run: (args, call) => service.advance(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_change',
+      description:
+        '变更请求：action=open 在范围冻结后由主控发起；action=close 在变更后的澄清评审通过后关闭。',
+      parameters: params(
+        {
+          requirementId: requirementIdParam,
+          action: enumOf(['open', 'close']),
+          description: str('变更描述'),
+          impact: enumOf(['scope', 'wording'], 'scope=影响范围/验收语义，wording=仅措辞'),
+          requirementIds: arr(str(), '受影响的基线需求 ID'),
+          changeId: str('变更请求 ID'),
+          note: str('说明'),
+        },
+        ['action'],
+      ),
+      run: (args, call) => service.changeAction(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_dev_start',
+      description: '开始开发：建/切需求分支、记录 base commit、执行基线命令。开发或主控可调用。',
+      parameters: params({ requirementId: requirementIdParam }),
+      run: (args, call) => service.startDevelopment(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_verify',
+      description:
+        '实际执行配置中的构建/单测/功能测试命令，记录退出码、日志、耗时与代码指纹。开发或测试可调用。',
+      parameters: params(
+        {
+          requirementId: requirementIdParam,
+          names: arr(str(), '命令名，例如 build、unit、functional、nfr'),
+        },
+        ['names'],
+      ),
+      run: (args, call) => service.verify(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_defect',
+      description: '缺陷操作：add（测试）、fix（开发）、verify（测试）、reject（测试，需理由）。',
+      parameters: params(
+        {
+          requirementId: requirementIdParam,
+          action: enumOf(['add', 'fix', 'verify', 'reject']),
+          defectId: str('缺陷 ID'),
+          title: str('缺陷标题'),
+          severity: enumOf(SEVERITIES),
+          steps: str('复现步骤'),
+          expected: str('预期结果'),
+          actual: str('实际结果'),
+          linkedCase: str('关联测试用例'),
+          note: str('说明'),
+          rejectionReason: str('拒绝理由'),
+        },
+        ['action'],
+      ),
+      run: (args, call) => service.defectAction(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_escalate',
+      description:
+        '真人裁决：open 由主控开启；resolve 由主控记录真人决定，可同时关闭/豁免某条评审意见。',
+      parameters: params(
+        {
+          requirementId: requirementIdParam,
+          action: enumOf(['open', 'resolve']),
+          topic: str('裁决主题'),
+          context: str('背景'),
+          options: arr(str(), '可选方案'),
+          escalationId: str('裁决 ID'),
+          decision: str('真人决定'),
+          note: str('说明'),
+          findingId: str('关联评审意见'),
+          findingAction: enumOf(['close', 'waive']),
+        },
+        ['action'],
+      ),
+      run: (args, call) => service.escalateAction(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_ga',
+      description: '生成 GA 交付文档并冻结需求。仅主控可调用。',
+      parameters: params({
+        requirementId: requirementIdParam,
+        version: str('版本'),
+        notes: str('已知限制'),
+      }),
+      run: (args, call) => service.deliverGa(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_cancel',
+      description: '取消需求。仅主控可调用。',
+      parameters: params({ requirementId: requirementIdParam, reason: str('取消原因') }, ['reason']),
+      run: (args, call) => service.cancelRequirement(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_drive',
+      description: '暂停/恢复/查看/绑定自动续跑。仅主控可调用。',
+      parameters: params(
+        { requirementId: requirementIdParam, action: enumOf(['pause', 'resume', 'status', 'bind']) },
+        ['action'],
+      ),
+      run: (args, call) => service.driveAction(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_improvement',
+      description:
+        'GA 通用改进项：submit（改进分析人，必须先取完 req_review_input 的生命周期摘要）、list（任意角色）、triage（主控）、fail（主控兜底）。只允许与项目无关的通用总结。',
+      parameters: params(
+        {
+          requirementId: requirementIdParam,
+          action: enumOf(['submit', 'list', 'triage', 'fail']),
+          items: arr(
+            obj(
+              {
+                genericTitle: str('通用标题'),
+                stage: str('阶段分类'),
+                category: str('类别'),
+                genericPattern: str('通用模式'),
+                rootCause: str('根因'),
+                recommendation: str('建议'),
+                target: str('目标资产'),
+                priority: enumOf(['P0', 'P1', 'P2']),
+                maxSeverity: enumOf(SEVERITIES),
+                occurrences: num('出现次数'),
+              },
+              [
+                'genericTitle',
+                'stage',
+                'category',
+                'genericPattern',
+                'rootCause',
+                'recommendation',
+                'target',
+              ],
+            ),
+          ),
+          itemId: str('改进项 ID'),
+          status: enumOf(['proposed', 'accepted', 'rejected', 'done']),
+          note: str('备注'),
+          filter: obj({
+            status: enumOf(['proposed', 'accepted', 'rejected', 'done']),
+            stage: str(),
+            priority: enumOf(['P0', 'P1', 'P2']),
+          }),
+        },
+        ['action'],
+      ),
+      run: (args, call) => service.improvementAction(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_doctor',
+      description: '自检：preset 挂载、当前角色、需求状态、git、命令配置、shell 与改进项目录。',
+      parameters: params({}),
+      run: (_args, call) => doctorText(call, config),
+    }),
+  ]
+}
+
+/** Point the lead at the preset that owns a role, so delegation never guesses. */
+function appendDelegationHint(briefText, role) {
+  const preset = presetForRoleOrUndefined(role)
+  if (!preset || role === 'req-lead') return briefText
+  const lines = [
+    briefText,
+    '',
+    '## DSH 委派',
+    `- agent_preset：\`${preset}\``,
+    `- 调用：\`subagent({ description: "...", name: "${role.replace(/^req-/, '')}", agent_preset: "${preset}", prompt: "<上面整份简报>" })\``,
+    '- 子代理看不到本会话历史：简报正文必须完整放进 prompt，并要求它先调用 `req_status`。',
+  ]
+  if (isReviewRole(role)) {
+    lines.push(
+      '',
+      '## 评审隔离（必须遵守）',
+      '- 该角色是隔离评审 preset：没有文件、搜索、命令、提问工具，唯一材料来源是 `req_review_input`。',
+      '- 你给它的 prompt 只能包含本简报与「先取材料再评审」的指令；不要加入你的推理、作者自述、diff 摘要或任何额外材料。',
+      '- 不要替它复述代码或交付件内容：材料由插件交付，评审与执行双方因此保持独立。',
+      '- 它取完全部页面后才能 `req_review_submit`，材料过期会被拒绝并需要重新取。',
+    )
+  } else if (isAuthorRole(role)) {
+    lines.push(
+      '',
+      '## 评审时的材料边界',
+      '- 该角色以作者身份工作时有只读文件能力；但作为本阶段**评审人**提交意见前，必须先用 `req_review_input` 取完插件交付的材料。',
+      '- 不要把自己写交付件时的推导当作评审依据；评审只认插件交付的材料。',
+    )
+  }
+  return lines.join('\n')
+}
+
+// --------------------------------------------------------------------------- prompt sections
+
+/**
+ * Material progress line for a reviewer: the banner is where the reviewer learns that the plugin's
+ * delivery — not the repository — is its information source.
+ */
+function reviewInputLine(state, role) {
+  const stage = state.stage
+  const isAnalysis = stage === 'ga_analysis'
+  const isReview = service.INPUT_STAGES.includes(stage)
+  if (!isAnalysis && !isReview) return ''
+  const reviewers = STAGE_META[stage]?.reviewers ?? []
+  const expected = isAnalysis ? 'req-improvement-analyst' : role
+  if (!reviewers.includes(role) && !(isAnalysis && role === 'req-improvement-analyst')) return ''
+  const record = (state.reviewInputs ?? []).find(
+    (entry) => entry.stage === stage && entry.reviewer === expected,
+  )
+  if (!record) {
+    return '评审材料：尚未获取 → 先调用 `req_review_input`（本 preset 没有其他信息来源）'
+  }
+  const missing = Array.from({ length: record.totalParts }, (_, index) => index).filter(
+    (index) => !record.partsRead.includes(index),
+  )
+  if (missing.length > 0) {
+    return `评审材料：已取 ${record.partsRead.length}/${record.totalParts} 页，缺第 ${missing.map((index) => index + 1).join('、')} 页 → 继续 req_review_input`
+  }
+  const baseline = service.reviewerBaseline(state, role)
+  const scope = baseline
+    ? `；基线：你自己的 ${baseline.files.join('、')}，不得引用后续阶段产物`
+    : ''
+  return `评审材料：已取完 ${record.totalParts} 页（sha256=${record.digest.slice(0, 12)}），可以评审${scope}`
+}
+
+/** Cheap, memoized requirement banner for the system-prompt section. */
+function makeBannerSource(config) {
+  const cache = new Map()
+  const TTL_MS = Math.max(0, Number(config.bannerCacheMs) || 0)
+  return (agent, role) => {
+    try {
+      const controlDir = controlDirFor(agent, config)
+      const key = `${controlDir}:${agent?.id ?? ''}:${role}`
+      const now = Date.now()
+      const hit = cache.get(key)
+      if (TTL_MS > 0 && hit && now - hit.at < TTL_MS) return hit.text
+      const state = findActiveRequirement(controlDir, agent?.id)
+      let text
+      if (!state) {
+        text =
+          role === 'req-lead'
+            ? '[需求全流程] 本项目当前没有在途需求。要用全流程就调用 `req_create`；只想看历史就调用 `req_list`。'
+            : '[需求全流程] 本项目当前没有在途需求。等待主控创建或指派需求。'
+      } else {
+        const openQuestions = state.questions.filter((q) => q.blocking && q.status === 'open').length
+        const findings = state.reviews
+          .flatMap((review) => review.findings ?? [])
+          .filter((finding) => finding.status === 'open' || finding.status === 'disputed').length
+        const defects = state.defects.filter(
+          (defect) => defect.status !== 'verified' && defect.status !== 'rejected',
+        ).length
+        const author = STAGE_META[state.stage]?.author
+        const inputLine = reviewInputLine(state, role)
+        text = [
+          '[需求全流程]',
+          `需求：${state.id} ${state.title}`,
+          `执行模式：${state.mode === 'simple' ? '简易' : '标准'}`,
+          `阶段：${state.stage}（${STAGE_META[state.stage]?.label ?? state.stage}）`,
+          `状态：${state.status}${state.blockedOn ? ` / 等待 ${state.blockedOn}` : ''}`,
+          `未决：问题 ${openQuestions} / 意见 ${findings} / 缺陷 ${defects}`,
+          author ? `本阶段作者：${ROLE_LABEL[author] ?? author}（${author}）` : '',
+          `你当前的角色：${labelFor(role)}（${role}）`,
+          inputLine,
+          '规则：不跳过阶段；不替其他角色写交付件；评审意见闭环后才能推进；所有缺陷闭环后才能 GA。',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      }
+      cache.set(key, { at: now, text })
+      if (cache.size > 64) cache.clear()
+      return text
+    } catch (error) {
+      // A prompt section that throws fails the whole model round; degrade to a readable notice.
+      return `[需求全流程] 状态读取失败（已降级）：${error?.message ?? error}`
+    }
+  }
+}
+
+// --------------------------------------------------------------------------- self check
+
+function doctorText(call, config) {
+  const lines = ['# req_doctor', '']
+  const preset = presetOf(call.agentRef)
+  lines.push(`- 当前角色：${labelFor(call.role)}（${call.role}）`)
+  lines.push(
+    `- Agent preset：${preset ?? '(未记录)'}${isRequirementPreset(preset) ? ' ✓' : '（不属于本插件名册）'}`,
+  )
+  lines.push(`- 会话：${call.sessionID}`)
+  lines.push(`- 控制目录：${call.controlDir}`)
+  lines.push(`- 插件包目录：${PACKAGE_DIR}`)
+  lines.push(
+    `- Shell 服务：${shellFor(call.agentRef) ? '可用（req_verify 走宿主 shell，遵循沙箱策略）' : '不可用（回退直接进程）'}`,
+  )
+  lines.push(
+    `- 自动续跑：${config.autoDrive ? '开' : '关'}，上限 ${config.maxAutoContinuations} 次`,
+  )
+  const states = listStates(call.controlDir)
+  lines.push(`- 需求数量：${states.length}`)
+  for (const state of states.slice(0, 5)) {
+    lines.push(`  - ${state.id}：${state.stage} / ${state.status} / 分支 ${state.branch}`)
+  }
+  const active = states.find((state) => state.status === 'active')
+  if (active) {
+    lines.push('', '## 当前需求', `- 需求：${active.id} ${active.title}`)
+    lines.push(`- 执行模式：${active.mode === 'simple' ? '简易（simple）' : '标准（standard）'}`)
+    lines.push(`- 代码目录：${active.codeDir}`)
+    lines.push(`- 代码目录是 git 仓库：${isGitRepo(active.codeDir) ? '是' : '否'}`)
+    if (isGitRepo(active.codeDir)) {
+      lines.push(`- 当前分支：${currentBranch(active.codeDir)}`)
+      lines.push(`- 工作区干净（忽略交付件目录）：${isWorkingTreeClean(active.codeDir) ? '是' : '否'}`)
+    }
+    lines.push(`- base commit：${active.baseCommit ?? '(开发入口记录)'}`)
+    lines.push(`- 构建/测试命令：${JSON.stringify(active.config.commands)}`)
+    const archive = path.join(active.controlDir, 'docs', active.id)
+    lines.push(`- 设计归档：${archive}（${existsSync(archive) ? '存在' : '缺失'}）`)
+    if (Object.keys(active.config.commands).length === 0) {
+      lines.push('- 警告：没有构建/测试命令，开发门禁无法通过。请调用 `req_config`。')
+    }
+  }
+  lines.push('', `- 改进项目录：${improvementsDir()}`)
+  return lines.join('\n')
+}
+
+// --------------------------------------------------------------------------- commands
+
+const ok = (text) => ({ kind: 'success', text })
+const failed = (text) => ({ kind: 'error', text })
+
+/** Submit model work from a command: steer a running Agent, follow up an idle one. */
+function wakeAgent(agent, text) {
+  const message = requirementMessage(text)
+  if (agent.status === 'running') agent.steer(message)
+  else agent.followup(message)
+}
+
+function commandContext(invocation, config) {
+  const agent = invocation?.agent
+  const role = roleForPreset(presetOf(agent))
+  return {
+    agentRef: agent,
+    role,
+    sessionID: agent?.id ?? '',
+    controlDir: controlDirFor(agent, config),
+    service: { agent: role, sessionID: agent?.id ?? '' },
+  }
+}
+
+function commandTools(config) {
+  /** Run a handler, turning any gate failure into a UI error instead of a crash. */
+  const runText = async (invocation, fn) => {
+    try {
+      const call = commandContext(invocation, config)
+      return ok(String(await fn(call, invocation)))
+    } catch (error) {
+      return failed(error?.message ?? String(error))
+    }
+  }
+
+  return [
+    {
+      name: 'req-new',
+      description: '创建需求并启动需求全流程（需要 requirement 角色 preset 的会话）',
+      input: { hint: '<需求描述>' },
+      handler: async (invocation) =>
+        runText(invocation, async (call) => {
+          // Defence in depth: the command layer itself only exists inside a requirement preset, so
+          // this can only fire for a stale UI invocation or a `mountAllSessions` opt-out.
+          if (!config.mountAllSessions && !isRequirementPreset(presetOf(call.agentRef))) {
+            throw new Error(
+              '当前会话不是需求全流程角色：请在会话的 preset 菜单里选择 `需求全流程主控`（requirement-lead）后重试。',
+            )
+          }
+          const description = String(invocation?.rawInput ?? '').trim()
+          if (!description) {
+            wakeAgent(
+              call.agentRef,
+              '用户要创建需求，但还没有提供需求描述。请先向用户索取：要解决什么问题、目标用户、期望结果、明确不做什么；拿到描述后调用 `req_create`。',
+            )
+            return '已让主控向你索取需求描述。'
+          }
+          wakeAgent(
+            call.agentRef,
+            [
+              '需求全流程启动。',
+              '请调用 `req_create` 创建需求（用户提供了代码目录就传入 codeDir）。',
+              '',
+              '需求已创建。**立即**用 `ask_user_question` 询问需求提出人：是否使用简易模式？（简易模式=澄清与两阶段设计合并为一份 `simple-design`、只做一次统一评审、通过后直接开发，适合小型需求；标准模式=完整澄清+两阶段设计+双评审。）用户选择后调用 `req_mode(action="set", mode="simple"|"standard")`；随后按对应阶段调用 `req_brief` 并用 `subagent` 调起作者角色。',
+              '',
+              '需求描述：',
+              description,
+            ].join('\n'),
+          )
+          return '已启动需求全流程。'
+        }),
+    },
+    {
+      name: 'req-status',
+      description: '查看当前需求状态与门禁阻塞项',
+      input: { hint: '[需求ID]' },
+      handler: async (invocation) =>
+        runText(invocation, (call, inv) => {
+          const id = String(inv?.rawInput ?? '').trim()
+          return service.getStatus(call.controlDir, id || undefined, call.sessionID)
+        }),
+    },
+    {
+      name: 'req-next',
+      description: '继续推进当前需求',
+      input: { hint: '[需求ID]' },
+      handler: async (invocation) =>
+        runText(invocation, async (call, inv) => {
+          const id = String(inv?.rawInput ?? '').trim()
+          try {
+            await service.driveAction(call.controlDir, call.service, {
+              action: 'bind',
+              requirementId: id || undefined,
+            })
+          } catch {
+            // Nothing active or already bound; the lead reports the real blocker.
+          }
+          wakeAgent(
+            call.agentRef,
+            [
+              '继续推进需求全流程。',
+              id ? `需求 ID：${id}` : '使用当前在途需求。',
+              '先调用 `req_status` 查看门禁；如无真人阻塞，按阶段连续执行，直到 GA 或需要真人输入。',
+            ].join('\n'),
+          )
+          return '已要求主控继续推进。'
+        }),
+    },
+    {
+      name: 'req-answer',
+      description: '回答当前澄清问题',
+      input: { hint: '<回答>' },
+      handler: async (invocation) =>
+        runText(invocation, (call, inv) => {
+          const answer = String(inv?.rawInput ?? '').trim()
+          if (!answer) throw new Error('请在 `/req-answer` 后面提供回答内容。')
+          wakeAgent(
+            call.agentRef,
+            [
+              '需求提出人对当前澄清问题的回答如下：',
+              answer,
+              '',
+              '请调用 `req_question(action="answer")` 记录；如果仍有未回答的阻塞问题，继续向用户追问。',
+            ].join('\n'),
+          )
+          return '已转交主控记录回答。'
+        }),
+    },
+    {
+      name: 'req-pause',
+      description: '暂停当前需求的自动续跑',
+      input: { hint: '[需求ID]' },
+      handler: async (invocation) =>
+        runText(invocation, (call, inv) =>
+          service.driveAction(call.controlDir, call.service, {
+            action: 'pause',
+            requirementId: String(inv?.rawInput ?? '').trim() || undefined,
+          }),
+        ),
+    },
+    {
+      name: 'req-resume',
+      description: '恢复当前需求的自动续跑',
+      input: { hint: '[需求ID]' },
+      handler: async (invocation) =>
+        runText(invocation, async (call, inv) => {
+          const text = await service.driveAction(call.controlDir, call.service, {
+            action: 'resume',
+            requirementId: String(inv?.rawInput ?? '').trim() || undefined,
+          })
+          wakeAgent(call.agentRef, '自动续跑已恢复。请调用 `req_status` 查看当前阶段并继续推进。')
+          return text
+        }),
+    },
+    {
+      name: 'req-cr',
+      description: '发起需求变更请求',
+      input: { hint: '<变更描述>' },
+      handler: async (invocation) =>
+        runText(invocation, (call, inv) => {
+          const description = String(inv?.rawInput ?? '').trim()
+          if (!description) throw new Error('请在 `/req-cr` 后面提供变更描述。')
+          wakeAgent(
+            call.agentRef,
+            [
+              '需求提出人提出变更：',
+              description,
+              '',
+              '请先判断是否影响范围。影响范围或验收语义用 `req_change(action="open", impact="scope")`；仅措辞用 `impact="wording"`。',
+              '开启变更后重新走澄清与澄清评审，评审通过后再 `req_change(action="close")`。',
+            ].join('\n'),
+          )
+          return '已转交主控处理变更。'
+        }),
+    },
+    {
+      name: 'req-improvements',
+      description: '查看通用改进项 backlog',
+      input: { hint: '[status]' },
+      handler: async (invocation) =>
+        runText(invocation, (call, inv) => {
+          const status = String(inv?.rawInput ?? '').trim()
+          return service.improvementAction(call.controlDir, call.service, {
+            action: 'list',
+            filter: status ? { status } : {},
+          })
+        }),
+    },
+    {
+      name: 'req-improvement',
+      description: '人工 triage 通用改进项：/req-improvement IMP-0001 accept|reject|done --note "..."',
+      input: { hint: 'IMP-0001 accept|reject|done --note "..."' },
+      handler: async (invocation) =>
+        runText(invocation, async (call, inv) => {
+          const text = String(inv?.rawInput ?? '').trim()
+          const match = /^(IMP-\d{4})\s+(accept|reject|done)\b\s*(?:--note\s+)?(.*)$/i.exec(text)
+          if (!match) throw new Error('用法：/req-improvement IMP-0001 accept|reject|done --note "说明"')
+          const statusMap = { accept: 'accepted', reject: 'rejected', done: 'done' }
+          return service.improvementAction(call.controlDir, call.service, {
+            action: 'triage',
+            itemId: match[1],
+            status: statusMap[match[2].toLowerCase()],
+            note: match[3]?.trim() || undefined,
+          })
+        }),
+    },
+    {
+      name: 'req-doctor',
+      description: '自检：preset 挂载、角色、需求、git、命令配置',
+      handler: async (invocation) => runText(invocation, (call) => doctorText(call, config)),
+    },
+  ]
+}
+
+// --------------------------------------------------------------------------- auto continuation
+
+/**
+ * Auto continuation mirrors the opencode plugin's idle hook on Harness primitives: a completed
+ * `turn/end` arms an intent, `agent/status: idle` redeems it, and the lead is re-prompted only when
+ * the requirement is active, unpaused, unblocked, and the Agent has no queued work. Any other turn
+ * end reason (user interrupt, error, token ceiling) drops the intent.
+ */
+function installAutoDrive(ctx, config, mountFor) {
+  if (!config.autoDrive) return
+  const intents = new Set()
+
+  ctx.on('session/event', (session, event) => {
+    if (event?.type !== 'turn/end') return
+    const reason = event.data?.reason?.kind
+    if (reason !== undefined && reason !== 'completed') {
+      intents.delete(session?.id)
+      return
+    }
+    if (!session?.id || !mountFor(session.id)) return
+    intents.add(session.id)
+  })
+
+  ctx.on('agent/status', (payload) => {
+    const agent = payload?.agent
+    if (!agent?.id || payload.status !== 'idle' || !intents.has(agent.id)) return
+    intents.delete(agent.id)
+    const mounted = mountFor(agent.id)
+    if (!mounted) return
+    void continueRequirement(ctx, config, mounted).catch((error) => {
+      ctx.logger?.warn?.(`[requirement] 自动续跑失败：${error?.message ?? error}`)
+    })
+  })
+}
+
+/** One redemption: re-check every precondition, then follow up once. */
+async function continueRequirement(ctx, config, mounted) {
+  const { agent, role } = mounted
+  if (role !== 'req-lead' || agent.status !== 'idle') return
+  if ((agent.inbox?.nextTurn?.length ?? 0) > 0) return
+  if ((agent.inbox?.nextStep?.length ?? 0) > 0) return
+  const controlDir = controlDirFor(agent, config)
+  const probe = findActiveRequirement(controlDir, agent.id)
+  if (!probe || probe.status !== 'active') return
+  if (probe.stage === 'ga' || probe.stage === 'cancelled') return
+  if (!probe.autoDrive?.enabled || probe.autoDrive.paused) return
+  if (probe.blockedOn) return
+  if (probe.leadSessionID && probe.leadSessionID !== agent.id) return
+
+  const cap = Math.max(1, Number(config.maxAutoContinuations) || CONFIG_DEFAULTS.maxAutoContinuations)
+  const outcome = await withLock(`${controlDir}:${probe.id}:autodrive`, async () => {
+    const state = loadState(controlDir, probe.id)
+    if (!state.autoDrive.enabled || state.autoDrive.paused) return { kind: 'skip' }
+    if (state.autoDrive.continuations >= cap) {
+      state.autoDrive.paused = true
+      state.autoDrive.noProgressCount = 0
+      saveState(state)
+      return { kind: 'capped', id: state.id }
+    }
+    const stalled =
+      state.autoDrive.lastRevision === state.revision && state.autoDrive.lastStage === state.stage
+    state.autoDrive.noProgressCount = stalled ? state.autoDrive.noProgressCount + 1 : 0
+    state.autoDrive.continuations += 1
+    state.autoDrive.lastRevision = state.revision
+    state.autoDrive.lastStage = state.stage
+    const pause = state.autoDrive.noProgressCount >= 2
+    if (pause) {
+      state.autoDrive.paused = true
+      state.autoDrive.noProgressCount = 0
+    }
+    saveState(state)
+    appendEvent(controlDir, state.id, {
+      at: nowIso(),
+      actor: 'system',
+      action: 'autodrive.continue',
+      stage: state.stage,
+      revision: state.revision,
+      detail: {
+        continuations: state.autoDrive.continuations,
+        paused: state.autoDrive.paused,
+      },
+    })
+    return { kind: pause ? 'stalled' : 'continue', id: state.id, stage: state.stage }
+  })
+
+  if (outcome.kind === 'skip') return
+  if (outcome.kind === 'capped') {
+    agent.followup(
+      requirementMessage(
+        `需求 ${outcome.id} 自动续跑已达到上限 ${cap} 次，已暂停。请检查进展后用 /req-resume 恢复。`,
+      ),
+    )
+    return
+  }
+  if (outcome.kind === 'stalled') {
+    agent.followup(
+      requirementMessage(
+        `需求 ${outcome.id} 连续两次自动续跑没有进展，已暂停并等待人工检查。请说明阻塞点，或修复后用 /req-resume 恢复。`,
+      ),
+    )
+    return
+  }
+  agent.followup(
+    requirementMessage(
+      [
+        `继续执行需求 ${outcome.id}。`,
+        `当前阶段：${outcome.stage}（${STAGE_META[outcome.stage]?.label ?? outcome.stage}）。`,
+        '调用 `req_status` 查看门禁；如无真人阻塞，调用 `req_brief` 取得当前角色简报并按阶段连续执行。',
+        '只有澄清提问、范围确认、评审争议、可行性不可行、热修授权需要找真人。',
+      ].join('\n'),
+    ),
+  )
+}
+
+// --------------------------------------------------------------------------- shell seam
+
+/**
+ * Route gate commands through the Harness shell service when it is mounted, so `req_verify`
+ * inherits the active sandbox policy; otherwise keep the direct-process fallback.
+ */
+function installShellRunner(ctx, config) {
+  setShellRunner(async (command, cwd, timeoutMs) => {
+    const shell = ctx.get?.('shell')
+    if (typeof shell?.resolve !== 'function' || typeof shell?.execute !== 'function') {
+      return directRunner(command, cwd, timeoutMs)
+    }
+    const started = Date.now()
+    const spec = shell.resolve({
+      command,
+      workdir: cwd,
+      timeoutMs: Math.min(timeoutMs, config.commandTimeoutMs),
+      onExpiry: 'kill',
+    })
+    const handle = await shell.execute(spec)
+    const result = await handle.result()
+    const text = (collected) =>
+      typeof collected === 'string'
+        ? collected
+        : typeof collected?.text === 'string'
+          ? collected.text
+          : ''
+    return {
+      exitCode: typeof result?.exitCode === 'number' ? result.exitCode : result?.timedOut ? 124 : 1,
+      durationMs: Date.now() - started,
+      stdout: text(result?.stdout),
+      stderr:
+        text(result?.stderr) ||
+        (result?.timedOut ? `命令被超时终止（${result.timeoutMs ?? timeoutMs}ms）` : ''),
+    }
+  })
+}
+
+// --------------------------------------------------------------------------- plugin
+
+/**
+ * Install the requirement lifecycle on this profile.
+ *
+ * The tool surface, the `/req-*` commands and the two prompt sections are mounted on one Agent's
+ * own scope (`agent.ctx`), never globally: a session that is not running a requirement preset pays
+ * no schema and no command cost. GUI sessions are created under the default preset and only later
+ * switched to a requirement one while still blank, so mounting follows the `agent-preset/selected`
+ * event as well as `agent/created`, and a switch away unmounts again.
+ *
+ * @param ctx - plugin context carrying `tools`, `systemPrompt` and `commands`.
+ * @param rawConfig - the row's `config`; unset fields fall back to {@link CONFIG_DEFAULTS}.
+ */
+export function apply(ctx, rawConfig = {}) {
+  const config = { ...CONFIG_DEFAULTS, ...rawConfig }
+  // Each load starts a fresh trace, so the file always describes the current process.
+  try {
+    rmSync(RUNTIME_LOG, { force: true })
+  } catch {
+    // diagnostics only
+  }
+  runtimeLogBytes = 0
+  logRuntime('apply.start', { pid: process.pid, node: process.version, cwd: process.cwd() })
+  if (config.enabled === false) {
+    logRuntime('apply.disabled', {})
+    ctx.logger?.info?.('[requirement] enabled: false，待命')
+    return
+  }
+
+  installShellRunner(ctx, config)
+  const banner = makeBannerSource(config)
+  const toolDefs = toolDefinitions(config)
+  const commands = commandTools(config)
+  const mounts = new Map()
+  /** Selections that arrived before their Agent was published (`sessionId` → preset). */
+  const pendingPresets = new Map()
+
+  /** Teardown is best-effort: the owning scope may already be going away. */
+  const disposeQuietly = (disposers) => {
+    for (const dispose of disposers) {
+      try {
+        dispose()
+      } catch {
+        // ignore
+      }
+    }
+    disposers.length = 0
+  }
+
+  ctx.effect(() => () => {
+    for (const entry of [...mounts.values()]) disposeQuietly(entry.disposers)
+    mounts.clear()
+  })
+
+  /** Whether this preset owns the surface; `mountAllSessions` keeps the deliberate opt-out. */
+  const presetIsOurs = (preset) => config.mountAllSessions === true || isRequirementPreset(preset)
+
+  /** The live Agent registry, when the composition supplies one (test stubs and bare setups may not). */
+  const agentRegistry = () => {
+    try {
+      const registry = ctx.get?.('agents')
+      return typeof registry?.get === 'function' ? registry : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  const liveAgents = () => {
+    try {
+      return agentRegistry()?.list?.() ?? []
+    } catch {
+      return []
+    }
+  }
+
+  /**
+   * Unmount one Agent: idempotent, and disposes commands, tools and prompt sections together, so
+   * nothing of `req_*` survives in a session that left the requirement surface.
+   */
+  const unmount = (agent) => {
+    const id = agent?.id
+    const entry = id ? mounts.get(id) : undefined
+    if (!entry) return false
+    mounts.delete(id)
+    disposeQuietly(entry.disposers)
+    logRuntime('unmount', { id })
+    return true
+  }
+
+  /**
+   * A context that carries one Agent's scope tag but resolves services through THIS plugin's fiber.
+   *
+   * `agent.ctx.commands` throws (`cannot get property "commands" without inject`): no fiber on the
+   * Agent's ancestor chain provides `commands`, while the plugin's own fiber does. A child context of
+   * the plugin ctx that carries the Agent's scope symbol therefore resolves `commands` AND registers
+   * into that Agent's scoped layer. Returns undefined when the Agent exposes no scope tag.
+   */
+  const commandContextFor = (agent) => {
+    const tag = findScopeSymbol(agent?.ctx)
+    if (tag === undefined) return undefined
+    let value
+    try {
+      value = agent.ctx[tag]
+    } catch {
+      return undefined
+    }
+    if (value === undefined) return undefined
+    return ctx.extend({ [tag]: value })
+  }
+
+  /** Symbol names along the context chain, for the degraded-mode diagnostic. */
+  const describeScopeSymbols = (agent) => {
+    try {
+      const names = []
+      for (let cursor = agent?.ctx; cursor !== null && cursor !== undefined; cursor = Object.getPrototypeOf(cursor)) {
+        for (const symbol of Object.getOwnPropertySymbols(cursor)) names.push(String(symbol))
+      }
+      return names.length > 0 ? names.slice(0, 20).join(',') : '(no own symbols)'
+    } catch (error) {
+      return `(symbol scan failed: ${String(error?.message ?? error)})`
+    }
+  }
+
+  /**
+   * Mount one Agent on its own scope. Idempotent for the preset it was built for; a different
+   * preset rebuilds every registration because the persona and banner closures are bound to the
+   * role they were created for.
+   *
+   * Everything runs inside one outer guard: `agent/created` is a serial event, so an exception that
+   * escapes here would roll the Agent's creation back.
+   */
+  const mount = (agent, scoped, preset) => {
+    const disposers = []
+    let tools = 0
+    let sections = 0
+    let commandCount = 0
+    try {
+      if (!agent?.id || !scoped) return false
+      const existing = mounts.get(agent.id)
+      if (existing) {
+        if (existing.preset === preset) return true
+        unmount(agent)
+      }
+      const role = roleForPreset(preset)
+      logRuntime('mount.start', {
+        id: agent.id,
+        preset: preset ?? null,
+        hasTools: typeof scoped.tools?.register === 'function',
+        scopeTag: findScopeSymbol(agent.ctx) !== undefined,
+      })
+      try {
+        if (config.roleSections) {
+          disposers.push(
+            scoped.systemPrompt.section({
+              name: SECTION_ROLE,
+              order: SECTION_ORDER_ROLE,
+              text: () => personaFor(role),
+            }),
+          )
+          sections += 1
+        }
+        if (config.workflowSection) {
+          disposers.push(
+            scoped.systemPrompt.section({
+              name: SECTION_WORKFLOW,
+              order: SECTION_ORDER_WORKFLOW,
+              text: (context) => banner(context?.agent ?? agent, role),
+            }),
+          )
+          sections += 1
+        }
+        for (const definition of toolDefs) {
+          disposers.push(scoped.tools.register(definition))
+          tools += 1
+        }
+      } catch (error) {
+        disposeQuietly(disposers)
+        logRuntime('mount.fail', {
+          id: agent.id,
+          preset: preset ?? null,
+          error: String(error?.stack ?? error),
+        })
+        ctx.logger?.warn?.(`[requirement] 挂载 ${agent.id} 失败：${error?.message ?? error}`)
+        return false
+      }
+      // Commands are a downgrade, never a mount failure. They are registered through a carrier that
+      // resolves `commands` from THIS plugin's fiber while carrying the Agent's scope tag, so the
+      // registrations land in that Agent's scoped command layer.
+      if (typeof commands?.length === 'number' && commands.length > 0) {
+        try {
+          const commandCtx = commandContextFor(agent)
+          if (commandCtx === undefined) {
+            logRuntime('mount.commands.fail', {
+              id: agent.id,
+              preset: preset ?? null,
+              error: `no dsh.scope symbol on agent.ctx (symbols: ${describeScopeSymbols(agent)})`.slice(0, 300),
+            })
+          } else {
+            for (const command of commands) {
+              disposers.push(commandCtx.commands.register(command))
+              commandCount += 1
+            }
+          }
+        } catch (error) {
+          logRuntime('mount.commands.fail', {
+            id: agent.id,
+            preset: preset ?? null,
+            error: String(error?.stack ?? error),
+          })
+          ctx.logger?.warn?.(
+            `[requirement] ${agent.id} 的 /req-* 命令挂载失败（工具已挂载）：${error?.message ?? error}`,
+          )
+        }
+      }
+      mounts.set(agent.id, { agent, role, preset, disposers })
+      logRuntime('mount.ok', {
+        id: agent.id,
+        preset: preset ?? null,
+        tools,
+        commands: commandCount,
+        sections,
+      })
+      return true
+    } catch (error) {
+      disposeQuietly(disposers)
+      logRuntime('mount.fail', {
+        id: agent?.id ?? null,
+        preset: preset ?? null,
+        error: String(error?.stack ?? error),
+      })
+      ctx.logger?.warn?.(`[requirement] 挂载 ${agent?.id} 失败：${error?.message ?? error}`)
+      return false
+    }
+  }
+
+  /** Mount one Agent on its own scope when its preset owns the surface. Never throws. */
+  const mountIfOurs = (agent, preset) => {
+    if (!agent?.id || !presetIsOurs(preset)) return false
+    let scoped
+    try {
+      scoped = typeof agent.ctx?.tools?.register === 'function' ? agent.ctx : undefined
+    } catch (error) {
+      logRuntime('mount.skip', {
+        id: agent.id,
+        reason: `Agent scope probe threw: ${String(error?.stack ?? error)}`,
+      })
+      return false
+    }
+    if (!scoped) {
+      logRuntime('mount.skip', { id: agent.id, reason: 'no Agent-level scope (agent.ctx.tools.register)' })
+      ctx.logger?.warn?.('[requirement] 拿不到 Agent 级 scope，本会话未挂载需求工具')
+      return false
+    }
+    try {
+      return mount(agent, scoped, preset)
+    } catch (error) {
+      // `agent/created` is a serial event: an escaping exception would roll the creation back.
+      logRuntime('mount.fail', {
+        id: agent.id,
+        preset: preset ?? null,
+        error: String(error?.stack ?? error),
+      })
+      return false
+    }
+  }
+
+  // A session created with a requirement preset gets the surface immediately. Under the GUI the
+  // creation header is usually the default preset, so this is a fast path only.
+  ctx.on('agent/created', (payload) => {
+    const agent = payload?.agent
+    if (!agent?.id) return
+    try {
+      const probe = probePreset(agent)
+      const preset = probe.composed ?? probe.recorded ?? probe.header ?? pendingPresets.get(agent.id)
+      const mounted = presetIsOurs(preset) ? mountIfOurs(agent, preset) : false
+      if (mounted) pendingPresets.delete(agent.id)
+      logRuntime('agent.created', { id: agent.id, ...probe, preset: preset ?? null, mounted })
+    } catch (error) {
+      logRuntime('agent.created.fail', { id: agent?.id, error: String(error?.stack ?? error) })
+    }
+  })
+
+  /**
+   * A preset can be selected after creation. The registry recomposes the Agent's scope first and
+   * then appends `agent-preset/selected`. For a subagent spawned with an explicit preset this event
+   * is appended during the child's `setup`, i.e. *before* the child is published in `agents`, so an
+   * unresolved session id is remembered and redeemed by `agent/created`.
+   */
+  ctx.on('agent-preset/selected', (sessionId, agentPreset) => {
+    try {
+      if (typeof sessionId !== 'string') return
+      const registry = agentRegistry()
+      let agent = registry?.get?.(sessionId)
+      const viaGet = !!agent
+      if (!agent) {
+        agent = registry?.list?.().find?.((entry) => entry?.id === sessionId || entry?.session?.id === sessionId)
+      }
+      const viaList = !!agent
+      if (!agent) {
+        pendingPresets.set(sessionId, agentPreset)
+        logRuntime('preset.selected', { sessionId, preset: agentPreset, foundAgent: false, viaGet, viaList })
+        return
+      }
+      logRuntime('preset.selected', { sessionId, preset: agentPreset, foundAgent: true, viaGet, viaList })
+      if (presetIsOurs(agentPreset)) mountIfOurs(agent, agentPreset)
+      else unmount(agent)
+    } catch (error) {
+      logRuntime('preset.selected.fail', {
+        sessionId: String(sessionId),
+        error: String(error?.stack ?? error),
+      })
+    }
+  })
+
+  // Safety net: an Agent whose preset only becomes knowable after creation is mounted on its next
+  // status transition instead of waiting for another creation event.
+  ctx.on('agent/status', (payload) => {
+    const agent = payload?.agent
+    if (!agent?.id || mounts.has(agent.id)) return
+    try {
+      const preset = presetOf(agent) ?? pendingPresets.get(agent.id)
+      if (!presetIsOurs(preset)) return
+      const mounted = mountIfOurs(agent, preset)
+      if (mounted) pendingPresets.delete(agent.id)
+      logRuntime('status.mount', {
+        id: agent.id,
+        status: payload?.status ?? null,
+        preset: preset ?? null,
+        mounted,
+      })
+    } catch (error) {
+      logRuntime('status.mount.fail', { id: agent.id, error: String(error?.stack ?? error) })
+    }
+  })
+
+  ctx.on('agent/disposed', (payload) => unmount(payload?.agent))
+
+  logRuntime('apply.listeners', { agentsService: !!agentRegistry(), liveAgents: liveAgents().length })
+
+  // A profile reload (or this plugin being loaded after the session existed) can arrive with live
+  // requirement Agents: mount them now. One failing Agent must not keep the others unmounted.
+  for (const agent of liveAgents()) {
+    try {
+      mountIfOurs(agent, presetOf(agent))
+    } catch (error) {
+      logRuntime('mount.fail', { id: agent?.id ?? null, preset: null, error: String(error?.stack ?? error) })
+      ctx.logger?.warn?.(`[requirement] 补挂 ${agent?.id} 失败：${error?.message ?? error}`)
+    }
+  }
+
+  installAutoDrive(ctx, config, (id) => mounts.get(id))
+
+  ctx.logger?.info?.(
+    `[requirement] 已启用：${toolDefs.length} 个 req_* 工具、${commands.length} 个命令，角色 preset ${ROLE_IDS.length} 个（仅挂载到需求流程 preset 的会话）`,
+  )
+  logRuntime('apply.ok', { tools: toolDefs.length, commands: commands.length })
+}

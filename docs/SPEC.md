@@ -1,0 +1,186 @@
+# 插件行为规格（SPEC）
+
+本文件描述 `dsh-requirement` **当前**的行为契约，是插件自身的规格基线，随源码一起版本化。
+它不是历史记录；行为变化时必须同步修改本文件。用户侧使用说明见 [../README.md](../README.md)。
+许可：PolyForm Noncommercial License 1.0.0（版权 © 2026 dong-yunyun，仅限非商业用途），见 [../LICENSE](../LICENSE)。
+
+## 1. 角色与 Agent preset
+
+插件声明 11 个 Agent preset，角色身份**只**来自会话的 preset，不接受工具参数传入。
+
+| preset | 角色 id | 中文名 | 能力面 |
+|---|---|---|---|
+| `requirement-lead` | `req-lead` | 全流程主控 | dispatch：只读文件 + 搜索 + 提问 + todo + `subagent`（仅可委派其余 10 个 preset） |
+| `requirement-clarifier` | `req-clarifier` | 需求澄清人 | author：只读文件 + 搜索 + 提问 + todo |
+| `requirement-quality-reviewer` | `req-quality-reviewer` | 需求质量评审人 | review：仅 todo + 时间上下文 |
+| `requirement-designer-p1` | `req-designer-p1` | 第一阶段需求设计人 | author |
+| `requirement-reviewer-p1` | `req-reviewer-p1` | 第一阶段需求设计评审人 | review |
+| `requirement-designer-p2` | `req-designer-p2` | 第二阶段需求设计人 | author |
+| `requirement-reviewer-p2` | `req-reviewer-p2` | 第二阶段需求评审人 | review |
+| `requirement-developer` | `req-developer` | 代码开发 | engineer：读写文件 + shell + 后台作业 + 提问 + todo |
+| `requirement-code-reviewer` | `req-code-reviewer` | 代码评审人 | review |
+| `requirement-tester` | `req-tester` | 测试角色 | engineer |
+| `requirement-improvement-analyst` | `req-improvement-analyst` | 改进分析人 | review |
+
+`review` 能力面的 preset **没有任何文件、搜索、shell、命令或提问工具**，唯一信息通道是
+`req_review_input` 交付的分页材料；取完全部分页之前提交评审会被拒绝。
+
+## 2. 挂载模型
+
+`req_*` 工具与 `/req-*` 命令只在**需求流程 preset 的会话**内存在，其它 preset 的会话里完全不存在，
+切走时立即卸载（不是隐藏）。
+
+- **触发点**：`agent/created`（创建/恢复）与 `agent-preset/selected`（空白会话切换 preset）。
+  另在插件加载时对已存在且属于需求流程的 Agent 补挂。
+- **preset 判定**：依次读实时 composition（`agentPresets.composedPreset`）、会话投影
+  （`presetForSession`）、创建 header；会话选择事件早于 Agent 发布时先记住，待 `agent/created`
+  或下一次 `agent/status` 兑现（安全网）。
+- **注册作用域**：工具、提示词段挂在 `agent.ctx`；挂载幂等，切换 requirement 角色会重建
+  （persona/banner 闭包绑定角色）。
+- **命令的注册方式**：`agent.ctx` 的祖先链只有 agent-loop 注入的 `tools`/`systemPrompt`，
+  **没有** `commands`，直接访问 `agent.ctx.commands` 会抛
+  `cannot get property "commands" without inject`。因此命令通过「插件 ctx 派生 + 复制 `dsh.scope`
+  符号」的载体注册（`ctx.extend({ [dsh.scope]: agent })`）：服务从插件 fiber 解析，
+  `commands.register()` 仍落在该 Agent 的 scoped layer。
+- **失败隔离**：命令注册失败只降级命令（工具保留）；挂载异常只记日志并返回，不向
+  `agent/created`（serial 事件）抛出，避免回滚 Agent 创建。
+- **例外**：`mountAllSessions: true` 时任何 preset 的会话都挂载工具与命令。
+- **诊断**：`<插件目录>/.runtime.log` 是临时诊断产物（每次 `apply()` 清空重写，JSONL），
+  记录 `apply.*` / `agent.created`（三来源）/ `preset.selected` / `mount.*` / `status.mount`。
+
+## 3. 执行模式（标准 / 简易）
+
+- **默认标准**：`state.mode` 缺失即视为 `standard`，旧需求状态按标准流程解释。
+- **选择时机**：`req_create` 之后主控**立即**用 `ask_user_question` 询问需求提出人，然后用
+  `req_mode(action="set", mode="simple"|"standard")` 落地。仅当 `status=active`、`stage=clarifying`、
+  且尚未提交 `clarification`/`feasibility` 时允许；同一模式重复设置幂等；工作开始后再调用直接报错。
+  `type=hotfix` 不支持简易模式。
+- **阶段图**：
+
+  ```text
+  标准: clarifying -> clarification_review -> design_p1 -> design_p1_review -> design_p2 -> design_p2_review -> development -> code_review -> test_design -> test_code_review -> testing -> ga_analysis -> ga
+  简易: clarifying --req_mode(simple)--> simple_design -> simple_review -> development -> code_review -> test_design -> test_code_review -> testing -> ga_analysis -> ga
+  ```
+
+- **合并交付件（轻量）**：`simple-design`（文件 `design-simple.md`），作者 `req-designer-p2`；只做一次
+  统一评审（评审人 `req-quality-reviewer`），通过后直接进入 `development`。**目标是 15–30 分钟写完、
+  总行数建议 ≤200 行**，8 节：背景与目标；功能需求（REQ 表：ID/描述/验收标准/优先级，≥1 条）；
+  范围外（明确不做，不能空）；功能原型（入口与角色/步骤/输入输出/错误边界）；设计要点（FP→TP 简明表、
+  关键流程与状态（无状态写理由）、模块/文件与接口要点）；NFR 与设计响应（≥4 类，目标值/测量方法/设计措施）；
+  假设、风险与应对；追踪与冻结声明。**明确不做**：标准模式的两阶段完整设计、DFX 七类细目、WB/DTC 用例集、
+  逐接口错误码表、完整状态机表。技术栈可以在本阶段选定。
+- **简易评审材料**：`req_review_input` 交付 `simple-design`（另含原始需求、问答与归档状态）；
+  评审人必须先取完全部页面，按 SM-01..SM-06 轻量核对（范围/验收可判定、原型完整、FP→TP 与追踪一致、
+  NFR ≥4 类有目标/测量/措施、设计要点足以编码），**不要求**标准模式的 DFX/白盒细节；
+  批准时必须 `feasibilityConfirmed=true`。
+- **简易门禁**：`simple_design` 校验 `simple-design`；`simple_review` 校验同一交付件 + 统一评审
+  （批准、哈希一致、意见闭环、可行性确认），**不要求**范围冻结或独立可行性交付件。
+  `development`/`code_review`/`testing`/`ga` 与标准模式一致（AGENTS.md 一致性、证据、缺陷等）。
+- **NFR 来源**：简易模式下 `testing` 门禁的 NFR 指标取自 `simple-design` 的 NFR 表；标准模式仍取
+  自 `clarification`。
+- **变更请求**：简易模式开 CR 后回到 `simple_design`（模式保留）；关闭 CR 需要统一评审批准且无
+  未闭环意见，关闭后进入 `development`——不会死锁。
+- **GA**：`ga.md` 的「交付功能」在简易模式下嵌入 `simple-design` 内容。
+- **差异**：
+
+  | 环节 | 标准模式 | 简易模式 |
+  |---|---|---|
+  | 澄清 + 可行性 | 两份交付件 + 澄清评审 | 合并进 `simple-design` |
+  | 设计 | 一阶段 + 二阶段 + 双评审 | 合并为一次统一评审 |
+  | 评审人 | 质量评审人 / 一阶段评审人 / 二阶段评审人 | 质量评审人（一次） |
+  | 设计深度 | 完整 DFX、WB/DTC、逐接口错误码、完整状态机表 | 轻量 8 节（≤200 行）、NFR ≥4 类、不做 DFX/WB/DTC/逐接口错误码/完整状态机表 |
+  | 开发之后 | 代码评审、测试设计/代码评审/执行、GA 分析 | 相同 |
+
+## 4. `req_create` 与 git 工作区
+
+- 代码目录不要求事先是 git 仓库。不是仓库时就地 `git init` 并创建一个基线提交
+  （`chore: initialize git workspace for requirement workflow`），使 `head()`、分支创建与
+  `base..HEAD` diff 立即可用；已有仓库/已有提交不动。
+- 初始化时把 `.requirements/`、`.opencode/`、`.codegraph/`、`node_modules/` 追加到
+  `.git/info/exclude`（只影响本克隆，不改项目 `.gitignore`，也不提交这些目录）。
+- 提交身份：`user.name`/`user.email` 都取不到时用
+  `-c user.name=DSH Requirement -c user.email=requirement@dsh.local` 提交，并加
+  `-c commit.gpgsign=false`；不写用户全局配置。
+- 普通需求在 `req_dev_start` 记录 base 并建分支；热修在创建时即记录 base 并建分支。
+
+## 5. 文档版本化（资产）
+
+- **事实源**：`<controlDir>/.requirements/<id>/`，插件写入的权威副本。
+- **版本化交付副本**：`<codeDir>/docs/<id>/`，随代码提交，**历史即版本**。
+- **导出内容**：`requirement.md`、`qa.md`、`clarification.md`、`feasibility.md`、`design-simple.md`（简易模式）、
+  `design-p1.md`、`design-p2.md`、`traceability.md`、`dev-report.md`、`agents-guide.md`、`test-plan.md`、
+  `test-report.md`、`ga.md`、`reviews/**`，以及 POST-GA 补充 Markdown（存在才复制），
+  外加自动生成的 `README.md` 索引。
+- **不导出**：`state.json`、`events.jsonl`、`scope-baseline.json`、`evidence/**`（运行状态与日志）。
+- **导出时脱敏**：每个导出文件写入前把完整密钥形态（`sk-` + 20 位以上）替换为 `sk-****`；
+  **事实源保持原文不动**（它是审计原文，且不在版本库内）。因此仓库受控文件里 0 处完整密钥。
+- **提交时机**：每次交付件提交（`docs(<id>): <kind> v<n>`）、每次评审提交
+  （`docs(<id>): review <stage> r<n>`）、GA（`docs(<id>): ga`）。内容无变化时不产生 commit；
+  提交失败只作为警告返回给作者，不影响门禁流程。
+- **忽略的处理**：若项目 `.gitignore` 忽略 `docs/<id>`，导出仍写盘但返回明确警告，**不修改**
+  项目 `.gitignore`。
+- **不干扰代码**：`changedFiles`、`codeFingerprint`、`testCodeFingerprint`、`diffStat`、
+  `commitSummary` 均使用 `:(exclude)docs` pathspec；`codeFingerprint` 的 head 取「最后一个非 docs
+  提交」，因此 docs-only commit 不会改变代码指纹、评审 diff 或测试代码指纹。
+
+## 6. AGENTS.md 规则
+
+- `req_artifact(kind=agents-guide)` 会把交付件写入需求代码仓根 `AGENTS.md`（追加生成标记
+  `<!-- generated-by: opencode-requirement-plugin -->`）。
+- 仓库根 `AGENTS.md` 必须**存在**且与 `agents-guide` 交付件**逐行一致**（`\r\n` 归一、去行尾空白、
+  去末尾空行、忽略生成标记行）。
+- 校验点：`development`、`code_review`、`testing` 三个门禁；`req_ga`（deliverGa）再校验一次，
+  不一致直接抛错阻止 GA。
+- 缺少时阻断文案：`代码目录根缺少 AGENTS.md：<path>。请用 req_artifact(kind=agents-guide) 提交。`
+  不一致时阻断文案：`代码目录根 AGENTS.md 与 agents-guide 交付件不一致：<path>。请同步后重新提交 agents-guide。`
+
+## 7. 阶段、作者与门禁摘要
+
+| 阶段 | 作者 | 关键门禁 |
+|---|---|---|
+| `clarifying` | 澄清人 | 澄清件+可行性校验、问题清零、范围冻结、无技术栈选型 |
+| `clarification_review` | 质量评审人 | 评审材料取完、逐项证据、批准、可行性确认、意见闭环 |
+| `simple_design` | 二阶段设计人 | 合并设计 `simple-design` 校验（REQ/原型/FP→TP/流程/MOD-IF/NFR/追踪/可行性/冻结声明） |
+| `simple_review` | 质量评审人（统一评审） | 材料取完、逐项证据（SM-01..08）、批准、可行性确认、意见闭环；不要求范围冻结 |
+| `design_p1` | 一阶段设计人 | REQ→FP→TP、DFX、流程与状态、现状/复用分析 |
+| `design_p1_review` | 澄清人 + 一阶段评审人 | 双批准、哈希一致、意见闭环 |
+| `design_p2` | 二阶段设计人 | FP→MOD→WB、TP→DTC、接口/异常、流程与状态细化 |
+| `design_p2_review` | 一阶段设计人 + 二阶段评审人 | 双批准、哈希一致、意见闭环 |
+| `development` | 开发 | dev-start/base、AGENTS.md 一致、构建+单测+功能测试证据、工作区干净 |
+| `code_review` | 代码评审人 | AGENTS.md 一致、代码指纹一致、批准、意见闭环 |
+| `test_design` | 测试 | 独立设计、TC 覆盖 TP/REQ、NFR 验证方法 |
+| `test_code_review` | 代码评审人 | 仅测试代码 diff 的轻量评审 |
+| `testing` | 测试 | AGENTS.md 一致、全用例证据、NFR 证据、缺陷全闭环、指纹一致 |
+| `ga_analysis` | 改进分析人 | 只提交项目无关的通用改进项（先取完生命周期摘要） |
+| `ga` | 主控 | AGENTS.md 一致、生成 `ga.md`、文档导出提交、冻结需求 |
+
+**缺陷回归门禁**：`req_defect(action="verify")` 前必须存在一条非基线、`kind ∈ {functional, test}` 的
+**最新**证据，且满足：`exitCode === 0`、`fingerprint === 当前代码指纹`、`at >= defect.fixedAt`；
+任一不满足即拒绝并给出可操作文案（`reject` 不需要回归证据）。
+
+评审批准以**交付件哈希**（代码评审另加代码指纹、测试代码评审另加测试代码指纹）绑定；交付件或代码
+变化会使批准失效。
+
+## 8. 交付件目录
+
+```text
+<controlDir>/.requirements/REQ-YYYYMMDD-NNN/   # 事实源（权威）
+  requirement.md  qa.md  clarification.md  feasibility.md
+  design-simple.md（简易模式）design-p1.md  design-p2.md  dev-report.md  agents-guide.md
+  test-plan.md  test-report.md  traceability.md  ga.md
+  reviews/<stage>-r<n>.md
+  evidence/*.log        # 证据日志，不进入 docs 副本
+  state.json  events.jsonl  scope-baseline.json
+<codeDir>/docs/REQ-YYYYMMDD-NNN/               # 版本化交付副本（随代码提交）
+  上述文档 + reviews/ + README.md（索引）
+```
+
+## 9. 工具面（摘要）
+
+`req_*`：`req_create`、`req_mode`、`req_list`、`req_status`、`req_brief`、`req_config`、`req_question`、
+`req_scope_confirm`、`req_artifact`、`req_review_input`、`req_review_submit`、`req_finding`、
+`req_advance`、`req_change`、`req_dev_start`、`req_verify`、`req_defect`、`req_escalate`、
+`req_ga`、`req_cancel`、`req_drive`、`req_improvement`、`req_doctor`（共 23 个）。
+
+`/req-*`：`/req-new`、`/req-status`、`/req-next`、`/req-answer`、`/req-pause`、`/req-resume`、
+`/req-cr`、`/req-improvements`、`/req-improvement`、`/req-doctor`（共 10 个）。

@@ -1,0 +1,974 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { execFileSync } from "node:child_process";
+import * as service from "../lib/service/index.js";
+import { loadState, listStates, saveState } from "../lib/store.js";
+import { canAdvance } from "../lib/gates.js";
+
+// The fixture runs its own build/test commands; make sure the interpreter that started this test is
+// reachable by name, because the plugin executes the configured command through a shell.
+process.env.PATH = `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}`;
+
+/**
+ * Read every page of the plugin-delivered review material, as the real reviewer Agents must.
+ * The gates reject a review submission from a reviewer that has not read the complete delivery.
+ */
+async function readAllInput(project, actor, requirementId) {
+  let part = 0
+  for (;;) {
+    const page = await service.reviewInput(project, actor, { requirementId, part })
+    const match = /第 (\d+)\/(\d+) 页/.exec(page)
+    if (!match) throw new Error("评审材料缺少分页头：" + page.slice(0, 120))
+    if (Number(match[1]) >= Number(match[2])) return page
+    part += 1
+    if (part > 64) throw new Error("评审材料分页异常")
+  }
+}
+
+/** Commands the fixture configures instead of the auto-detected npm scripts. */
+const BASELINE_COMMANDS = {
+  build: "node --check index.js",
+  unit: "node --test test/base.test.js",
+  functional: "node --test test/base.test.js",
+};
+const FIXTURE_COMMANDS = {
+  build: "node --check index.js",
+  unit: "node --test test/base.test.js test/subtract.test.js",
+  functional: "node --test test/subtract.test.js",
+};
+
+const CHECKLIST_IDS = {
+  clarification_review: ["CL-01", "CL-02", "CL-03", "CL-04", "CL-05", "CL-06", "CL-07", "CL-08", "CL-09", "CL-10"],
+  simple_review: ["SM-01", "SM-02", "SM-03", "SM-04", "SM-05", "SM-06"],
+  design_p1_review: ["P1-01", "P1-02", "P1-03", "P1-04", "P1-05", "P1-06", "P1-07", "P1-08", "P1-09", "P1-10"],
+  design_p2_review: ["P2-01", "P2-02", "P2-03", "P2-04", "P2-05", "P2-06", "P2-07", "P2-08", "P2-09", "P2-10"],
+  code_review: ["CR-01", "CR-02", "CR-03", "CR-04", "CR-05", "CR-06", "CR-07", "CR-08", "CR-09", "CR-10"],
+  test_code_review: ["TR-01", "TR-02", "TR-03", "TR-04", "TR-05"],
+};
+
+function reviewChecklist(stage) {
+  return CHECKLIST_IDS[stage].map((id) => ({
+    id,
+    result: "pass",
+    evidence: "test fixture: section",
+  }));
+}
+
+const lead = { agent: "req-lead", sessionID: "ses_test_lead" };
+const clarifier = { agent: "req-clarifier", sessionID: "ses_test_clarifier" };
+const quality = { agent: "req-quality-reviewer", sessionID: "ses_test_quality" };
+const p1designer = { agent: "req-designer-p1", sessionID: "ses_test_p1d" };
+const p1reviewer = { agent: "req-reviewer-p1", sessionID: "ses_test_p1r" };
+const p2designer = { agent: "req-designer-p2", sessionID: "ses_test_p2d" };
+const p2reviewer = { agent: "req-reviewer-p2", sessionID: "ses_test_p2r" };
+const developer = { agent: "req-developer", sessionID: "ses_test_dev" };
+const codeReviewer = { agent: "req-code-reviewer", sessionID: "ses_test_code_reviewer" };
+const tester = { agent: "req-tester", sessionID: "ses_test_tester" };
+const analyst = { agent: "req-improvement-analyst", sessionID: "ses_test_analyst" };
+
+function git(cwd, ...args) {
+  return execFileSync("git", args, { cwd, encoding: "utf8" });
+}
+
+function makeProject() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "dsh-requirement-e2e-"));
+  git(dir, "init");
+  git(dir, "config", "user.email", "test@example.com");
+  git(dir, "config", "user.name", "Test User");
+  writeFileSync(
+    path.join(dir, "package.json"),
+    JSON.stringify(
+      {
+        type: "module",
+        scripts: {
+          build: "node --check index.js",
+          test: "node --test",
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  writeFileSync(
+    path.join(dir, "index.js"),
+    "export function sum(a, b) {\n  return a + b;\n}\n",
+  );
+  mkdirSync(path.join(dir, "test"), { recursive: true });
+  writeFileSync(
+    path.join(dir, "test", "base.test.js"),
+    'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { sum } from "../index.js";\n\ntest("sum", () => {\n  assert.equal(sum(2, 3), 5);\n});\n',
+  );
+  git(dir, "add", ".");
+  git(dir, "commit", "-m", "base");
+  return dir;
+}
+
+function requirementId(text) {
+  const match = /REQ-\d{8}-\d{3}/.exec(text);
+  if (!match) throw new Error(`无法从创建结果中提取需求 ID：${text}`);
+  return match[0];
+}
+
+// Artifact fixtures shared with the isolation tests.
+import { clarificationMd, feasibilityMd } from "./fixtures.mjs";
+import { TEMPLATES } from "../lib/constants.js";
+
+const p1Md = `# 第一阶段需求设计
+
+## 1. 设计目标与可行性确认
+
+满足 REQ-001，输入数字，返回差；非数字抛 TypeError。
+
+## 2. 功能点分解
+
+| ID | 名称 | 对应REQ | 描述 | 验收标准 |
+|---|---|---|---|---|
+| FP-001 | 减法计算 | REQ-001 | 实现 subtract(a,b) | 5-3=2；非数字抛错 |
+
+## 3. 现状与影响分析
+
+现有实现为纯函数 index.js；受影响调用方为调用方开发者，受影响测试为 test/base.test.js 与新增 subtract 测试；使用 read/grep（ci_codegraph 不可用时回退）分析，影响面仅 index.js 与测试目录。
+
+## 4. 原流程复用与改造分析
+
+现有 index.js 导出 sum，新增 subtract 复用相同的模块导出与测试组织方式，不修改 sum 的调用流程；新增函数入口，受影响测试为 test/base.test.js 与新增 subtract 测试。使用 read/grep（ci_codegraph 不可用时回退）分析，兼容性为纯新增，回归范围为现有 sum 测试。
+
+| 原流程 | 现有实现/入口 | 处理方式（复用/改造/新建） | 改造点 | 兼容/回归 |
+|---|---|---|---|---|
+| 模块导出 | index.js 的 export function | 复用 | 追加 subtract 导出 | 不改变 sum 导出 |
+| 测试组织 | test/*.test.js | 复用 | 新增 subtract.test.js | 现有测试不变 |
+
+## 5. 流程与状态设计
+
+### 5.1 流程说明
+
+主流程：校验输入 -> 计算 -> 返回；异常：非数字抛 TypeError；边界：0、负数、小数。
+
+### 5.2 状态转移
+
+| 当前状态 | 事件 | 守卫 | 下一状态 | 动作 |
+|---|---|---|---|---|
+| 初始 | 收到输入 | 输入非空 | 处理中 | 解析输入 |
+| 处理中 | 计算成功 | 类型校验通过 | 已完成 | 返回差值 |
+| 处理中 | 计算失败 | 类型校验失败 | 失败 | 抛出 TypeError |
+
+## 6. 可靠性设计
+
+### 6.1 故障模式与影响
+
+| 故障模式 | 触发条件 | 影响 | 检测 | 缓解 | 恢复 |
+|---|---|---|---|---|---|
+| 输入类型错误 | 传入非数字 | 结果错误 | 类型校验 | 抛 TypeError | 调用方修正输入 |
+
+### 6.2 重试/超时/幂等/降级/一致性
+
+本功能为纯计算，无外部依赖；重试无副作用，超时由调用方控制，幂等天然满足，降级不适用，一致性为单次计算一致。
+
+### 6.3 安全与可观测性
+
+不处理敏感数据；类型校验避免隐式转换；错误信息包含函数名与期望类型，便于可观测排障。
+
+## 7. DFX 设计
+
+### 7.1 可靠性/可用性
+
+输入校验失败即抛错，不破坏现有函数；失败可重试。
+
+### 7.2 性能/容量
+
+常数时间计算，无容量上限。
+
+### 7.3 安全/隐私
+
+不处理敏感数据；严格类型校验，不做隐式转换。
+
+### 7.4 可维护性
+
+单函数职责清晰，命名与现有函数一致。
+
+### 7.5 可测试性
+
+纯函数，可直接单元测试，无需外部依赖。
+
+### 7.6 可观测性
+
+错误信息包含函数名与期望类型，便于排障。
+
+### 7.7 兼容性/可移植性
+
+使用当前运行时的标准数字运算，无第三方依赖。
+
+### 7.8 NFR/DFX 设计响应
+
+| 指标 | 设计措施 | 验证方式 |
+|---|---|---|
+| 响应时间 | 常数时间计算 | 单元测试计时 |
+| 失败恢复 | 输入校验，非法输入抛错 | 异常用例 |
+| 输入校验 | 类型检查，拒绝非数字 | 负面用例 |
+| 插件边界 | 单函数职责清晰 | 代码评审 |
+| 可注入依赖 | 纯函数，无外部依赖 | 单元测试 |
+| 阶段结果 | 错误信息含函数名与类型 | 人工检查 |
+| 运行时版本 | 使用标准数字运算 | 环境检查 |
+| 错误提示 | 错误信息说明期望类型 | 人工检查 |
+
+## 8. 功能测试点
+
+| ID | 对应FP | 前置条件 | 步骤 | 预期结果 |
+|---|---|---|---|---|
+| TP-001 | FP-001 | 输入为数字 | 调用 subtract(5,3) | 返回 2 |
+| TP-002 | FP-001 | 输入非数字 | 调用 subtract("a",1) | 抛出 TypeError |
+
+## 9. 追踪矩阵
+
+- REQ-001 → FP-001 → TP-001
+- REQ-001 → FP-001 → TP-002
+- NFR 指标 → DFX 设计 → 验证方式
+
+## 10. 明确不涉及代码级实现
+
+本阶段只做功能、流程/状态、可靠性、DFX 与测试点设计。
+`;
+
+const p2Md = `# 第二阶段需求设计
+
+## 1. 设计范围与输入
+
+引用 clarification 与 design-p1。
+
+## 2. 模块与文件清单
+
+| ID | 路径 | 职责 | 对应FP |
+|---|---|---|---|
+| MOD-001 | index.js | 导出 subtract | FP-001 |
+
+## 3. 接口设计
+
+| ID | 模块 | 签名 | 入参 | 出参 | 错误码 |
+|---|---|---|---|---|---|
+| IF-001 | MOD-001 | subtract(a, b) | number, number | number | TypeError（非数字） |
+
+## 4. 代码现状与影响分析
+
+现有实现为 index.js 的 sum；新增 subtract 的调用方为调用方与测试，受影响测试为 test/base.test.js 与新增测试；使用 read/grep（codegraph 不可用时回退）分析，影响面仅 index.js 与测试目录。
+
+## 5. 原流程改造设计
+
+现有 index.js 的 sum 流程保持不变；新增 subtract 复用模块导出与测试组织，改造点是追加导出和新增测试文件，不改变既有调用链；数据/状态为纯函数局部变量；兼容性为纯新增，回滚方式为删除 subtract 导出与测试。使用 read/grep（codegraph 不可用时回退）分析。
+
+| 原流程步骤 | 现有实现/入口 | 改造后流程 | 变更点（文件/符号） | 数据/状态变化 | 兼容/回滚 |
+|---|---|---|---|---|---|
+| 调用 sum | index.js:sum | 保持 sum 不变，新增 subtract | index.js:subtract | 无状态变化 | 删除新增导出即可回滚 |
+| 运行测试 | test/base.test.js | 追加 subtract 测试 | test/subtract.test.js | 无 | 删除测试文件即可回滚 |
+
+## 6. 详细流程设计
+
+### 6.1 主流程
+
+校验 a、b 类型 -> 计算 a-b -> 返回结果。
+
+### 6.2 异常流程
+
+任一参数非数字 -> 抛 TypeError，不返回结果。
+
+### 6.3 边界流程
+
+0、负数、小数按原生减法语义处理；无溢出检查。
+
+### 6.4 调用与数据流
+
+调用方传入两个数字，函数内部不共享状态，直接返回结果。
+
+### 6.5 时序/并发/超时
+
+纯同步函数，无并发与超时；重复调用幂等。
+
+## 7. 状态转移细化
+
+| 当前状态 | 事件 | 守卫 | 处理 | 下一状态 | 副作用/错误 |
+|---|---|---|---|---|---|
+| 初始 | 收到输入 | 输入非空 | 读取 a、b | 处理中 | 无 |
+| 处理中 | 计算成功 | 类型校验通过 | 计算 a-b | 已完成 | 无 |
+| 处理中 | 计算失败 | 类型校验失败 | 构造 TypeError | 失败 | 抛出错误 |
+
+## 8. NFR/DFX 实现细化
+
+| 指标 | 实现措施 | 验证方式 |
+|---|---|---|
+| 响应时间 | 常数时间减法 | 单元测试计时 |
+| 失败恢复 | 非法输入抛错，不修改状态 | 异常用例 |
+| 输入校验 | typeof 检查并抛 TypeError | 负面用例 |
+| 插件边界 | 单函数模块，职责单一 | 代码评审 |
+| 可注入依赖 | 纯函数，无外部依赖 | 单元测试 |
+| 阶段结果 | 错误信息含函数名与类型 | 人工检查 |
+| 运行时版本 | 标准数字运算 | 环境检查 |
+| 错误提示 | TypeError 消息说明期望类型 | 人工检查 |
+
+## 9. 白盒测试设计
+
+| ID | 模块 | 覆盖点 | 方法 | 预期 |
+|---|---|---|---|---|
+| WB-001 | MOD-001 | 正常输入 | 单元测试 | 返回差 |
+| WB-002 | MOD-001 | 非数字异常 | 单元测试 | 抛 TypeError |
+
+## 10. 功能测试设计（开发视角）
+
+| ID | 对应TP | 前置 | 步骤 | 预期 |
+|---|---|---|---|---|
+| DTC-001 | TP-001 | 输入数字 | subtract(5,3) | 2 |
+| DTC-002 | TP-002 | 输入非数字 | subtract("a",1) | TypeError |
+
+## 11. 追踪矩阵
+
+- FP-001 → MOD-001 → WB-001
+- FP-001 → MOD-001 → WB-002
+- TP-001 → DTC-001
+- TP-002 → DTC-002
+- NFR 指标 → 实现措施 → 验证方式
+
+## 12. 兼容/迁移/配置/可观测性
+
+无迁移；沿用现有模块导出；错误由调用方记录。
+
+## 13. 开放问题
+
+无
+`;
+
+const agentsGuideMd = `# AGENTS.md
+
+## 1. 项目概览
+
+这是一个最小 JavaScript 代码生成 harness，入口为 index.js，运行时为 Node 20+，主要能力是导出纯函数并提供测试。
+
+## 2. 架构与插件契约
+
+核心为纯函数模块；扩展契约包括插件 id、hooks、order、dependencies、setup/teardown。新增能力应通过模块导出与测试接入，不修改无关模块。
+
+## 3. 目录与入口
+
+- index.js：模块入口
+- test/：测试目录
+- package.json：构建与测试命令
+
+## 4. 构建与测试
+
+- 构建：npm run build（node --check index.js）
+- 测试：npm test（node --test）
+- 回归：先跑 npm test，再检查 test/ 下新增用例。
+
+## 5. 编码约束
+
+必须保持纯函数、无副作用；禁止修改无关模块；错误必须显式抛出；不要引入第三方依赖。
+
+## 6. 扩展点与常见修改路径
+
+新增函数时修改 index.js 并在 test/ 增加测试；复用现有导出方式；修改流程时同步更新调用方与回归测试。
+`;
+
+const testPlanMd = `# 测试计划
+
+## 1. 独立设计
+
+从需求与测试点出发独立设计：覆盖正常、负数、小数、异常输入，并验证响应时间指标。未直接套用开发视角用例。
+
+## 2. 测试范围
+
+引用澄清件、一阶段设计和二阶段设计。
+
+## 3. NFR 验证方案
+
+| 指标 | 验证方法 | 工具/数据 | 通过标准 |
+|---|---|---|---|
+| 响应时间 | 单元测试计时 | 测试脚本 | 单次计算小于 10ms |
+| 失败恢复 | 异常用例 | 测试脚本 | 非法输入抛错且不破坏已有功能 |
+| 输入校验 | 负面用例 | 测试脚本 | 非数字抛 TypeError |
+| 插件边界 | 代码评审 | 设计文档 | 单函数职责清晰 |
+| 可注入依赖 | 单元测试 | 测试脚本 | 纯函数可直接测试 |
+| 阶段结果 | 运行输出检查 | 命令行 | 错误含函数名与类型 |
+| 运行时版本 | 环境检查 | package.json | 支持当前 Node 20 |
+| 错误提示 | 人工检查 | 测试脚本 | 错误说明期望类型 |
+
+## 4. 测试用例
+
+| ID | 对应TP/REQ | 类型 | 前置 | 步骤 | 预期 | 优先级 |
+|---|---|---|---|---|---|---|
+| TC-001 | TP-001 / REQ-001 | 功能 | 输入数字 | 调用 subtract(5,3) | 返回 2 | P0 |
+| TC-002 | TP-002 / REQ-001 | 异常 | 输入非数字 | 调用 subtract("a",1) | 抛出 TypeError | P0 |
+| TC-003 | TP-001 / REQ-001 | 边界 | 输入负数与小数 | 调用 subtract(-2,0.5) | 返回 -2.5 | P1 |
+
+## 5. 与 P2 用例差异
+
+补充了负数与小数边界；开发视角用例主要覆盖正常与非数字异常。
+
+## 6. 环境与数据
+
+本地 Node 运行时；无外部依赖。
+
+## 7. 通过标准
+
+全部用例通过，缺陷闭环，NFR 指标达标。
+`;
+
+test("full lifecycle reaches GA and records a generic improvement", async () => {
+  const project = makeProject();
+  process.env.REQ_IMPROVEMENTS_DIR = path.join(project, "plugin-improvements");
+
+  const created = await service.createRequirement(project, lead, {
+    description: "增加减法函数 subtract(a, b)，输入两个数字返回差。",
+    codeDir: project,
+    proposer: "tester",
+    autoDrive: false,
+  });
+  const id = requirementId(created);
+
+  await assert.rejects(
+    () =>
+      service.configureCommands(
+        project,
+        { agent: "req-lead", sessionID: "ses_another_lead" },
+        { requirementId: id, commands: {} },
+      ),
+    /已绑定到另一个主控会话/,
+  );
+
+  await service.questionAction(project, clarifier, {
+    action: "add",
+    requirementId: id,
+    questions: [
+      {
+        text: "输入是否必须是数字？非数字时如何处理？",
+        why: "决定边界与异常验收标准",
+        blocking: true,
+      },
+    ],
+  });
+  await service.questionAction(project, lead, {
+    action: "answer",
+    requirementId: id,
+    answers: [
+      {
+        questionId: "Q-001",
+        answer: "必须是数字；非数字抛出 TypeError。",
+      },
+    ],
+  });
+
+  await service.artifactAction(project, clarifier, {
+    requirementId: id,
+    kind: "clarification",
+    content: clarificationMd,
+  });
+  await service.artifactAction(project, clarifier, {
+    requirementId: id,
+    kind: "feasibility",
+    content: feasibilityMd,
+  });
+  await service.confirmScope(project, lead, {
+    requirementId: id,
+    confirmedBy: "tester",
+    note: "范围与约束已确认",
+    feasibilityConditionsAccepted: true,
+  });
+  await service.advance(project, lead, { requirementId: id });
+
+  await assert.rejects(
+    () =>
+      service.reviewSubmit(project, quality, {
+        requirementId: id,
+        stage: "clarification_review",
+        decision: "approved",
+        summary: "空泛批准，没有检查清单。",
+        feasibilityConfirmed: true,
+      }),
+    /结构化检查清单/,
+  );
+
+  await readAllInput(project, quality, id);
+
+  await service.reviewSubmit(project, quality, {
+    requirementId: id,
+    stage: "clarification_review",
+    decision: "approved",
+    checklist: reviewChecklist("clarification_review"),
+    summary: "澄清完整，范围明确，验收可测，可行性已确认。",
+    feasibilityConfirmed: true,
+  });
+  await service.advance(project, lead, { requirementId: id });
+
+  await service.artifactAction(project, p1designer, {
+    requirementId: id,
+    kind: "design-p1",
+    content: p1Md,
+  });
+  await service.advance(project, lead, { requirementId: id });
+  await readAllInput(project, clarifier, id);
+  await service.reviewSubmit(project, clarifier, {
+    requirementId: id,
+    stage: "design_p1_review",
+    decision: "approved",
+    checklist: reviewChecklist("design_p1_review"),
+    summary: "需求保真，功能点与测试点覆盖完整。",
+  });
+  await readAllInput(project, p1reviewer, id);
+  await service.reviewSubmit(project, p1reviewer, {
+    requirementId: id,
+    stage: "design_p1_review",
+    decision: "approved",
+    checklist: reviewChecklist("design_p1_review"),
+    summary: "可靠性设计与 NFR 响应完整，追踪矩阵无缺口。",
+  });
+  await service.advance(project, lead, { requirementId: id });
+
+  await service.artifactAction(project, p2designer, {
+    requirementId: id,
+    kind: "design-p2",
+    content: p2Md,
+  });
+  await service.advance(project, lead, { requirementId: id });
+  await readAllInput(project, p1designer, id);
+  await service.reviewSubmit(project, p1designer, {
+    requirementId: id,
+    stage: "design_p2_review",
+    decision: "approved",
+    checklist: reviewChecklist("design_p2_review"),
+    summary: "二阶段设计与一阶段一致，追踪完整。",
+  });
+  await readAllInput(project, p2reviewer, id);
+  await service.reviewSubmit(project, p2reviewer, {
+    requirementId: id,
+    stage: "design_p2_review",
+    decision: "approved",
+    checklist: reviewChecklist("design_p2_review"),
+    summary: "接口、异常、白盒与功能测试设计完整。",
+  });
+  await service.advance(project, lead, { requirementId: id });
+
+  await service.configureCommands(project, lead, {
+    requirementId: id,
+    commands: BASELINE_COMMANDS,
+  });
+  const started = await service.startDevelopment(project, developer, { requirementId: id });
+  assert.match(started, /已开始开发/);
+
+  writeFileSync(
+    path.join(project, "index.js"),
+    [
+      "export function sum(a, b) {",
+      "  return a + b;",
+      "}",
+      "",
+      "export function subtract(a, b) {",
+      "  if (typeof a !== \"number\" || typeof b !== \"number\") {",
+      "    throw new TypeError(\"numbers required\");",
+      "  }",
+      "  return a - b;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    path.join(project, "test", "subtract.test.js"),
+    [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { subtract } from "../index.js";',
+      "",
+      'test("subtract normal", () => {',
+      "  assert.equal(subtract(5, 3), 2);",
+      "});",
+      "",
+      'test("subtract boundary", () => {',
+      "  assert.equal(subtract(-2, 0.5), -2.5);",
+      "});",
+      "",
+      'test("subtract rejects non-number", () => {',
+      '  assert.throws(() => subtract("a", 1), TypeError);',
+      "});",
+      "",
+    ].join("\n"),
+  );
+  await service.artifactAction(project, developer, {
+    requirementId: id,
+    kind: "agents-guide",
+    content: agentsGuideMd,
+  });
+  assert.ok(existsSync(path.join(project, "AGENTS.md")));
+
+  git(project, "add", ".");
+  git(project, "commit", "-m", "add subtract");
+
+  await service.configureCommands(project, lead, {
+    requirementId: id,
+    commands: FIXTURE_COMMANDS,
+  });
+  const verifyText = await service.verify(project, developer, {
+    requirementId: id,
+    names: ["build", "unit", "functional"],
+  });
+  assert.match(verifyText, /全部命令通过/);
+
+  let state = loadState(project, id);
+  const lastEvidence = (kind) =>
+    [...state.evidence].reverse().find((item) => item.kind === kind && !item.baseline);
+  const buildEv = lastEvidence("build");
+  const unitEv = lastEvidence("unit");
+  const functionalEv = lastEvidence("functional");
+  assert.ok(buildEv && unitEv && functionalEv);
+
+  const devReportMd = `# 开发完成报告
+
+## 1. 变更文件
+
+- index.js
+- test/subtract.test.js
+- AGENTS.md
+
+## 2. 构建与单测证据
+
+| 证据ID | 命令 | 退出码 | 耗时 | 日志 |
+|---|---|---|---|---|
+| ${buildEv.id} | npm run build | 0 | ${buildEv.durationMs}ms | ${buildEv.logPath} |
+| ${unitEv.id} | npm test | 0 | ${unitEv.durationMs}ms | ${unitEv.logPath} |
+| ${functionalEv.id} | npm test | 0 | ${functionalEv.durationMs}ms | ${functionalEv.logPath} |
+
+## 3. 功能自测
+
+开发视角功能测试通过，证据见 ${functionalEv.id}。
+
+## 4. 已知问题
+
+无
+
+## 5. 代码指纹
+
+${state.codeFingerprint}
+
+## 6. 提交/版本
+
+HEAD 已提交，工作区干净。
+`;
+  await service.artifactAction(project, developer, {
+    requirementId: id,
+    kind: "dev-report",
+    content: devReportMd,
+  });
+  await service.advance(project, lead, { requirementId: id });
+
+  await readAllInput(project, codeReviewer, id);
+
+  await service.reviewSubmit(project, codeReviewer, {
+    requirementId: id,
+    stage: "code_review",
+    decision: "approved",
+    checklist: reviewChecklist("code_review"),
+    summary: "代码符合设计，边界与异常处理正确，测试充分。",
+  });
+  await service.advance(project, lead, { requirementId: id });
+
+  await service.artifactAction(project, tester, {
+    requirementId: id,
+    kind: "test-plan",
+    content: testPlanMd,
+  });
+  await service.advance(project, lead, { requirementId: id });
+
+  await readAllInput(project, codeReviewer, id);
+
+  await service.reviewSubmit(project, codeReviewer, {
+    requirementId: id,
+    stage: "test_code_review",
+    decision: "approved",
+    checklist: reviewChecklist("test_code_review"),
+    summary: "测试代码可读、断言明确，未修改产品代码。",
+  });
+  await service.advance(project, lead, { requirementId: id });
+
+  const testVerifyText = await service.verify(project, tester, {
+    requirementId: id,
+    names: ["functional"],
+  });
+  assert.match(testVerifyText, /全部命令通过/);
+  state = loadState(project, id);
+  const testFunctionalEv = [...state.evidence]
+    .reverse()
+    .find((item) => item.kind === "functional" && !item.baseline);
+  assert.ok(testFunctionalEv);
+
+  const testReportMd = `# 测试报告
+
+## 1. 执行摘要
+
+执行独立功能用例与响应时间验证，全部通过。
+
+## 2. 用例结果
+
+| TC | 结果 | 证据 | 备注 |
+|---|---|---|---|
+| TC-001 | 通过 | ${testFunctionalEv.id} | |
+| TC-002 | 通过 | ${testFunctionalEv.id} | |
+| TC-003 | 通过 | ${testFunctionalEv.id} | |
+
+## 3. 缺陷
+
+无
+
+## 4. NFR 验证结果
+
+| 指标 | 结果 | 证据 | 备注 |
+|---|---|---|---|
+| 响应时间 | 通过 | ${testFunctionalEv.id} | 单次计算远小于 10ms |
+| 失败恢复 | 通过 | ${testFunctionalEv.id} | 非法输入抛错 |
+| 输入校验 | 通过 | ${testFunctionalEv.id} | 非数字抛 TypeError |
+| 插件边界 | 通过 | ${testFunctionalEv.id} | 单函数职责清晰 |
+| 可注入依赖 | 通过 | ${testFunctionalEv.id} | 纯函数测试 |
+| 阶段结果 | 通过 | ${testFunctionalEv.id} | 错误信息可读 |
+| 运行时版本 | 通过 | ${testFunctionalEv.id} | 环境检查 |
+| 错误提示 | 通过 | ${testFunctionalEv.id} | TypeError 信息明确 |
+
+## 5. 最终结论
+
+PASS
+
+## 6. 代码指纹
+
+${state.codeFingerprint}
+`;
+  await service.artifactAction(project, tester, {
+    requirementId: id,
+    kind: "test-report",
+    content: testReportMd,
+  });
+  await service.advance(project, lead, { requirementId: id });
+
+  await readAllInput(project, analyst, id);
+
+  await service.improvementAction(project, analyst, {
+    requirementId: id,
+    action: "submit",
+    items: [
+      {
+        genericTitle: "详细设计可测试性检查缺失",
+        stage: "design_p2",
+        category: "testability",
+        genericPattern:
+          "详细设计未定义可注入的时钟或外部依赖，导致超时与重试场景无法进行确定性测试",
+        rootCause: "详细设计模板与评审清单缺少可测试性检查项",
+        recommendation:
+          "在详细设计模板增加可测试性章节，并在评审清单增加对应检查项",
+        target: "template+rubric",
+        priority: "P1",
+        maxSeverity: "major",
+        occurrences: 1,
+      },
+    ],
+  });
+  await service.advance(project, lead, { requirementId: id });
+  await service.deliverGa(project, lead, {
+    requirementId: id,
+    version: "1.0.0",
+    notes: "仅支持数字输入；非数字抛 TypeError。",
+  });
+
+  state = loadState(project, id);
+  assert.equal(state.status, "delivered");
+  assert.equal(state.stage, "ga");
+  assert.ok(existsSync(path.join(project, ".requirements", id, "ga.md")));
+
+  // Documents are versioned assets: the whole set lives in docs/<id>/ and every delivery step
+  // committed it. State and logs must never appear there.
+  const docsDir = path.join(project, "docs", id);
+  assert.ok(existsSync(path.join(docsDir, "ga.md")), "the GA document is mirrored into the code repo");
+  assert.ok(existsSync(path.join(docsDir, "README.md")), "the versioned copy carries an index");
+  assert.ok(existsSync(path.join(docsDir, "reviews", "code_review-r1.md")));
+  assert.ok(!existsSync(path.join(docsDir, "state.json")), "run state is not a document asset");
+  assert.ok(!existsSync(path.join(docsDir, "events.jsonl")));
+  assert.ok(!existsSync(path.join(docsDir, "evidence")));
+  const docsLog = git(project, "log", "--oneline", "--", `docs/${id}`).trim();
+  for (const reason of ["ga", "review code_review r1", "agents-guide v1"]) {
+    assert.match(docsLog, new RegExp(`docs\\(${id}\\): ${reason}`), `missing docs commit for ${reason}:\n${docsLog}`);
+  }
+  assert.equal(
+    git(project, "status", "--porcelain", "--", `docs/${id}`).trim(),
+    "",
+    "the document commits leave the versioned copy fully committed",
+  );
+
+  const index = JSON.parse(
+    readFileSync(path.join(project, "plugin-improvements", "index.json"), "utf8"),
+  );
+  assert.equal(index.items.length, 1);
+  assert.match(index.items[0].id, /^IMP-\d{4}$/);
+  assert.ok(
+    readFileSync(path.join(project, "plugin-improvements", "IMPROVEMENTS.md"), "utf8")
+      .includes(index.items[0].id),
+  );
+
+  const status = await service.listRequirements(project);
+  assert.match(status, new RegExp(id));
+});
+
+test("simple mode: merged design + one unified review reaches development with versioned documents", async () => {
+  const project = makeProject();
+  const created = await service.createRequirement(project, lead, {
+    description: "增加 multiply(a, b) 函数，输入两个数字返回乘积；非数字抛 TypeError。",
+    codeDir: project,
+    autoDrive: false,
+  });
+  const id = requirementId(created);
+  assert.match(created, /req_mode\(action="set"/, "creation asks for the execution mode");
+
+  const modeText = await service.setMode(project, lead, {
+    requirementId: id,
+    action: "set",
+    mode: "simple",
+  });
+  assert.match(modeText, /已选择简易模式/);
+  let state = loadState(project, id);
+  assert.equal(state.mode, "simple");
+  assert.equal(state.stage, "simple_design");
+
+  const designText = await service.artifactAction(project, p2designer, {
+    requirementId: id,
+    kind: "simple-design",
+    content: TEMPLATES["simple-design"],
+  });
+  assert.match(designText, /已提交 simple-design/);
+  assert.match(designText, /需求文档已提交/);
+
+  const advancedToReview = await service.advance(project, lead, { requirementId: id });
+  assert.match(advancedToReview, /simple_review/);
+
+  await readAllInput(project, quality, id);
+  const reviewText = await service.reviewSubmit(project, quality, {
+    requirementId: id,
+    stage: "simple_review",
+    decision: "approved",
+    checklist: reviewChecklist("simple_review"),
+    summary:
+      "统一评审通过：范围与验收可判定、功能原型完整、REQ→FP→TP 覆盖、流程与状态、MOD/IF 与错误码、NFR 与设计响应、追踪矩阵、可行性与风险均已逐项核对。",
+    feasibilityConfirmed: true,
+  });
+  assert.match(reviewText, /已提交 simple_review 评审：approved/);
+
+  const advancedToDev = await service.advance(project, lead, { requirementId: id });
+  assert.match(advancedToDev, /development/);
+
+  state = loadState(project, id);
+  assert.equal(state.stage, "development");
+  assert.equal(state.mode, "simple");
+  assert.equal(state.scope.frozen, false, "simple mode does not require a scope freeze");
+
+  const docsDir = path.join(project, "docs", id);
+  assert.ok(existsSync(path.join(docsDir, "design-simple.md")), "the merged design is versioned");
+  assert.ok(existsSync(path.join(docsDir, "reviews", "simple_review-r1.md")), "the unified review is versioned");
+  const docsLog = git(project, "log", "--oneline", "--", `docs/${id}`).trim();
+  assert.match(docsLog, new RegExp(`docs\\(${id}\\): simple-design v1`));
+  assert.match(docsLog, new RegExp(`docs\\(${id}\\): review simple_review r1`));
+});
+
+test("defect verify: a fix is only verified after a post-fix regression run", async () => {
+  const project = makeProject();
+  const created = await service.createRequirement(project, lead, {
+    description: "增加 subtract(a, b) 函数。",
+    codeDir: project,
+    autoDrive: false,
+  });
+  const id = requirementId(created);
+
+  // Jump straight to testing: the complete standard flow is covered by the main lifecycle test, so
+  // this case focuses on the defect fix → regression → verify chain.
+  let state = loadState(project, id);
+  state.stage = "testing";
+  state.developmentStartedAt = new Date().toISOString();
+  state.baseCommit = git(project, "rev-parse", "HEAD").trim();
+  saveState(state);
+
+  const added = await service.defectAction(project, tester, {
+    requirementId: id,
+    action: "add",
+    title: "subtract 未处理非数字输入",
+    severity: "major",
+    steps: "调用 subtract('a', 1)",
+    expected: "抛 TypeError",
+    actual: "返回 NaN",
+  });
+  const defectId = /BUG-\d{3}/.exec(added)?.[0];
+  assert.ok(defectId, `expected a defect id in: ${added}`);
+
+  // Verifying an unfixed defect is rejected.
+  await assert.rejects(
+    () => service.defectAction(project, tester, { requirementId: id, action: "verify", defectId }),
+    /不能验证|open/,
+  );
+
+  writeFileSync(
+    path.join(project, "index.js"),
+    [
+      "export function sum(a, b) {",
+      "  return a + b;",
+      "}",
+      "",
+      "export function subtract(a, b) {",
+      "  if (typeof a !== \"number\" || typeof b !== \"number\") {",
+      "    throw new TypeError(\"numbers required\");",
+      "  }",
+      "  return a - b;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  git(project, "add", "index.js");
+  git(project, "commit", "-m", "fix: subtract type check");
+  const fixed = await service.defectAction(project, developer, {
+    requirementId: id,
+    action: "fix",
+    defectId,
+    note: "补充类型校验",
+  });
+  assert.match(fixed, /已标记修复/);
+
+  // A fix alone is not enough: the regression run must exist and be current.
+  await assert.rejects(
+    () => service.defectAction(project, tester, { requirementId: id, action: "verify", defectId }),
+    /必须先运行回归/,
+  );
+  assert.ok(
+    canAdvance(loadState(project, id)).blockers.some((item) => item.includes("未验证关闭")),
+    "the testing gate still blocks a fixed-but-unverified defect",
+  );
+
+  await service.configureCommands(project, lead, {
+    requirementId: id,
+    commands: { functional: "node --test test/base.test.js" },
+  });
+  const verifyText = await service.verify(project, developer, {
+    requirementId: id,
+    names: ["functional"],
+  });
+  assert.match(verifyText, /全部命令通过/);
+
+  const verified = await service.defectAction(project, tester, {
+    requirementId: id,
+    action: "verify",
+    defectId,
+  });
+  assert.match(verified, /已验证关闭/);
+  state = loadState(project, id);
+  assert.equal(
+    state.defects.find((defect) => defect.id === defectId).status,
+    "verified",
+  );
+  assert.ok(
+    canAdvance(state).blockers.every((item) => !item.includes("未验证关闭")),
+    "a verified defect is no longer a gate blocker",
+  );
+});
