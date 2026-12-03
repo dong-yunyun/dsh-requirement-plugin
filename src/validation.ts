@@ -1010,7 +1010,7 @@ export function validateTestPlan(
       { label: "独立设计" },
       { label: "NFR 验证方案", aliases: ["NFR验证", "非功能验证"] },
       { label: "测试用例" },
-      { label: "与 P2 用例差异", aliases: ["与P2用例差异"] },
+      { label: "与开发视角用例差异", aliases: ["与 P2 用例差异", "与P2用例差异", "与开发用例差异"] },
     ],
     out,
   );
@@ -1068,8 +1068,15 @@ export function validateTestPlan(
     }
   }
 
-  const difference = sectionText(markdown, ["与 P2 用例差异", "与P2用例差异"]).trim();
-  if (!difference) out.errors.push("必须说明与 P2 用例的差异，证明独立设计。");
+  const difference = sectionText(markdown, [
+    "与 P2 用例差异",
+    "与P2用例差异",
+    "与开发视角用例差异",
+    "与开发用例差异",
+  ]).trim();
+  if (!difference) {
+    out.errors.push("必须说明与开发视角用例的差异（标准模式 P2 用例 / 简易模式简易设计的 FP→TP），证明独立设计。");
+  }
 
   out.data = { tcs, coveredTps: [...new Set(coveredTps)], coveredReqs: [...new Set(coveredReqs)] } satisfies TestPlanData;
   return out;

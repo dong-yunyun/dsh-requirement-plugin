@@ -589,6 +589,35 @@ export const TEMPLATES: Record<string, string> = {
 ## 7. 通过标准
 说明通过标准。
 `,
+  "test-plan-simple": `# 测试计划
+
+## 1. 独立设计
+说明测试角色先独立设计的思路；不要直接套用开发视角用例（简易模式为 simple-design 的 FP→TP）。
+
+## 2. 测试范围
+引用简易设计（design-simple.md）的范围、验收标准与 NFR 指标。
+
+## 3. NFR 验证方案
+| 指标 | 验证方法 | 工具/数据 | 通过标准 |
+|---|---|---|---|
+| 简易设计中的 NFR 指标 | 测量方法 | 工具/数据 | 通过标准 |
+
+如果没有 NFR，写“无”。
+
+## 4. 测试用例
+| ID | 对应TP/REQ | 类型 | 前置 | 步骤 | 预期 | 优先级 |
+|---|---|---|---|---|---|---|
+| TC-001 | TP-001 / REQ-001 | 功能 | 前置条件 | 测试步骤 | 预期结果 | P0 |
+
+## 5. 与开发视角用例差异
+说明本套用例与简易设计 FP→TP（开发视角）的差异和补充。
+
+## 6. 环境与数据
+说明环境、数据、依赖。
+
+## 7. 通过标准
+说明通过标准。
+`,
   "test-report": `# 测试报告
 
 ## 1. 执行摘要
@@ -926,4 +955,16 @@ export const STAGE_BRIEFS: Record<Stage, string> = {
     "GA 通用改进分析：只提取与项目无关的通用原因与插件改进项；不写项目复盘；通过 req_improvement 提交 0..10 条。",
   ga: "生成 GA 交付说明并冻结需求。",
   cancelled: "需求已取消。",
+};
+
+/**
+ * Simple-mode overrides for stage briefs that would otherwise name standard-mode deliverables.
+ *
+ * Every other stage reuses `STAGE_BRIEFS` unchanged; the standard-mode text stays byte-identical.
+ */
+export const STAGE_BRIEFS_SIMPLE: Partial<Record<Stage, string>> = {
+  development:
+    "按简易设计（design-simple.md，FP→TP 与设计要点）实现代码；先调用 req_dev_start 建/切分支并记录基线；编写开发视角单测与功能测试；源码完成后用 req_artifact(kind=agents-guide) 交付代码目录根 AGENTS.md（覆盖架构/插件契约/目录入口/构建测试/编码约束/扩展点）；提交所有代码（含 AGENTS.md）；调用 req_verify 跑构建/单测/功能测试；产出 dev-report。",
+  test_design:
+    "从测试视角独立设计功能测试与 NFR 验证方案；先独立设计，再与开发视角用例（简易设计 simple-design 的 FP→TP）对照写差异；产出 test-plan；在测试目录编写自动化测试代码。",
 };

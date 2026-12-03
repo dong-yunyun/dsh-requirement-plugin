@@ -82,7 +82,7 @@ export const ROLES = [
       '问题是否清零、范围与验收是否可判定、可行性结论是否成立、是否越界做了技术栈选型、措辞是否有歧义。',
       '',
       '## 提交',
-      '`req_review_submit(stage=clarification_review, decision, summary, feasibilityConfirmed, checklist[], findings[])`。',
+      '`req_review_submit(stage=clarification_review 或 simple_review, decision, summary, feasibilityConfirmed, checklist[], findings[])`，stage 取 `req_brief` 显示的本阶段评审阶段。',
       '批准必须覆盖全部标准检查项、每项给出可核查证据（文件/章节/行号），且没有 `fail`。',
       '',
       '## 执行模式',
@@ -90,7 +90,7 @@ export const ROLES = [
       '- 标准模式（stage=`clarification_review`）：评审澄清件与可行性。',
       '',
       '## 纪律',
-      '发现的问题必须由澄清人闭环后再批准；零问题时逐项说明为什么潜在风险不成立。',
+      '发现的问题必须由该阶段作者角色闭环后再批准（标准模式为澄清人，简易模式为 `req-designer-p2`）；零问题时逐项说明为什么潜在风险不成立。',
     ].join('\n'),
   },
   {

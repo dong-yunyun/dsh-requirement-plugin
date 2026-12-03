@@ -631,10 +631,25 @@ test('req_mode rejects invalid callers, invalid modes and frozen modes', async (
   )
   await assert.rejects(() => host.callTool(lead, 'req_mode', { action: 'set', mode: 'weird' }), /非法模式/)
 
+  // AUD-11: an untouched `simple_design` may still fall back to standard (nothing was produced yet).
   await host.callTool(lead, 'req_mode', { action: 'set', mode: 'simple' })
+  const fallback = await host.callTool(lead, 'req_mode', { action: 'set', mode: 'standard' })
+  assert.match(fallback, /已回退到标准模式/)
+  const reverted = loadState(project, id)
+  assert.equal(reverted.mode, 'standard', 'an empty simple_design can revert to standard')
+  assert.equal(reverted.stage, 'clarifying', 'the fallback reopens the clarification stage')
+
+  // Once the merged design exists the mode is frozen: fallback is refused with an explanation.
+  await host.callTool(lead, 'req_mode', { action: 'set', mode: 'simple' })
+  const designer = host.createAgent({ preset: 'requirement-designer-p2', cwd: project })
+  await host.callTool(designer, 'req_artifact', {
+    requirementId: id,
+    kind: 'simple-design',
+    content: TEMPLATES['simple-design'],
+  })
   await assert.rejects(
     () => host.callTool(lead, 'req_mode', { action: 'set', mode: 'standard' }),
-    /只有澄清阶段|不能中途切换/,
+    /已提交简易设计|不能中途切换/,
     'mode cannot change after the workflow started',
   )
 

@@ -30,17 +30,35 @@ export interface ImprovementFailure {
   errors: string[];
 }
 
-const STAGES = new Set([
+/**
+ * Stage ids an improvement item may point at.
+ *
+ * The list covers every real workflow stage (including the merged simple-mode stages) plus the
+ * legacy buckets earlier items were filed under, so the analyst is never rejected for naming a
+ * stage the plugin actually uses.
+ */
+const STAGE_VALUES = [
+  "clarifying",
+  "clarification_review",
   "clarification",
+  "simple_design",
+  "simple_review",
   "design_p1",
+  "design_p1_review",
   "design_p2",
+  "design_p2_review",
   "development",
   "code_review",
   "test_design",
+  "test_code_review",
+  "testing",
   "test_execution",
+  "ga_analysis",
   "process",
   "tooling",
-]);
+];
+
+const STAGES = new Set(STAGE_VALUES);
 
 const CATEGORIES = new Set([
   "requirement_ambiguity",
@@ -242,7 +260,9 @@ export function validateGenericItem(
       errors.push(`缺少字段：${key}`);
     }
   }
-  if (!STAGES.has(item.stage)) errors.push(`非法 stage：${item.stage}`);
+  if (!STAGES.has(item.stage)) {
+    errors.push(`非法 stage：${item.stage}；允许的值：${STAGE_VALUES.join("、")}`);
+  }
   if (!CATEGORIES.has(item.category)) errors.push(`非法 category：${item.category}`);
   if (!TARGETS.has(item.target)) errors.push(`非法 target：${item.target}`);
 

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { existsSync } from "node:fs";
 import type { RequirementState, Role, Stage } from "../types.js";
 import type { ChecklistItem } from "../constants.js";
 import {
@@ -10,6 +11,7 @@ import {
   TOOLCHAIN_FALLBACK,
   ROLE_LABEL,
   STAGE_BRIEFS,
+  STAGE_BRIEFS_SIMPLE,
   STAGE_META,
   TEMPLATES,
 } from "../constants.js";
@@ -153,7 +155,12 @@ function stageChecklist(stage: Stage): ChecklistItem[] {
   return key ? CHECKLISTS[key] ?? [] : [];
 }
 
-function artifactTemplate(stage: Stage): string | undefined {
+/** Simple mode has a merged-design variant of the test-plan template (standard output unchanged). */
+const SIMPLE_TEMPLATE_KEYS: Partial<Record<string, string>> = {
+  "test-plan": "test-plan-simple",
+};
+
+function artifactTemplate(state: RequirementState, stage: Stage): string | undefined {
   if (stage === "development") {
     return [TEMPLATES["dev-report"], TEMPLATES["agents-guide"]]
       .filter(Boolean)
@@ -161,7 +168,9 @@ function artifactTemplate(stage: Stage): string | undefined {
   }
   const meta = STAGE_META[stage];
   if (!meta.artifact) return undefined;
-  return TEMPLATES[meta.artifact];
+  const simple = executionMode(state) === "simple";
+  const key = simple ? SIMPLE_TEMPLATE_KEYS[meta.artifact] ?? meta.artifact : meta.artifact;
+  return TEMPLATES[key];
 }
 
 /** Workflow order used to keep a reviewer's view inside the current stage. */
@@ -224,6 +233,14 @@ export function reviewerBaseline(
   return undefined;
 }
 
+/** Deliverables that exist only in standard mode; simple mode merges them into design-simple.md. */
+const STANDARD_ONLY_FILES = new Set([
+  "clarification.md",
+  "feasibility.md",
+  "design-p1.md",
+  "design-p2.md",
+]);
+
 function relevantArtifacts(state: RequirementState, role: Role): string[] {
   if (role === "req-improvement-analyst") {
     return ["- 无文件输入：材料由 req_review_input 交付（生命周期摘要，不含路径与代码）"];
@@ -278,10 +295,19 @@ function relevantArtifacts(state: RequirementState, role: Role): string[] {
     const reviewedFile = reviewed ? ARTIFACT_FILE[reviewed] : undefined;
     if (reviewedFile) chosen.add(reviewedFile);
   }
+  const simple = executionMode(state) === "simple";
   return all
-    .filter(([file]) => chosen.has(file) && isArtifactInScope(file, state.stage))
+    .filter(
+      ([file]) =>
+        chosen.has(file) &&
+        isArtifactInScope(file, state.stage) &&
+        !(simple && STANDARD_ONLY_FILES.has(file)),
+    )
     .map(([file, label]) => {
       const full = requirementFile(state.controlDir, state.id, file);
+      // Simple mode must never point a role at a standard-mode deliverable that will not exist; a
+      // not-yet-produced simple-mode deliverable is marked instead of being silently listed.
+      if (simple && !existsSync(full)) return `- ${label}：${full}（尚未产生）`;
       return `- ${label}：${full}`;
     });
 }
@@ -290,8 +316,12 @@ export function briefText(state: RequirementState, role: Role): string {
   const stage = state.stage;
   const meta = STAGE_META[stage];
   const isReviewer = (meta.reviewers ?? []).includes(role);
-  const template = isReviewer ? undefined : artifactTemplate(stage);
+  const template = isReviewer ? undefined : artifactTemplate(state, stage);
   const checklist = stageChecklist(stage);
+  const stageBrief =
+    executionMode(state) === "simple"
+      ? STAGE_BRIEFS_SIMPLE[stage] ?? STAGE_BRIEFS[stage]
+      : STAGE_BRIEFS[stage];
   let checkText = "";
   try {
     const check = canAdvance(state);
@@ -345,9 +375,18 @@ export function briefText(state: RequirementState, role: Role): string {
       );
     }
   } else if (role === "req-tester") {
+    if (executionMode(state) === "simple") {
+      instructions.push(
+        "从测试视角独立设计用例；可以先看全部材料，但必须先独立设计，再与开发视角用例（简易设计 simple-design 的 FP→TP）对照。",
+        "用 req_artifact 提交 test-plan，写清独立设计、NFR 验证方案、与开发视角用例差异。",
+      );
+    } else {
+      instructions.push(
+        "从测试视角独立设计用例；可以先看全部材料，但必须先独立设计，再与 P2 用例对照。",
+        "用 req_artifact 提交 test-plan，写清独立设计、NFR 验证方案、与 P2 差异。",
+      );
+    }
     instructions.push(
-      "从测试视角独立设计用例；可以先看全部材料，但必须先独立设计，再与 P2 用例对照。",
-      "用 req_artifact 提交 test-plan，写清独立设计、NFR 验证方案、与 P2 差异。",
       "新增自动化测试代码放在测试目录；测试代码评审通过后再执行。",
       "调用 req_verify 执行功能回归；用 req_defect 提缺陷/验证缺陷。",
       "所有缺陷闭环、NFR 有证据后，用 req_artifact 提交 test-report。",
@@ -383,7 +422,7 @@ export function briefText(state: RequirementState, role: Role): string {
     `- 需求：${state.id} ${state.title}`,
     `- 当前阶段：${stage}（${meta.label}）`,
     `- 执行模式：${state.mode === "simple" ? "简易（simple）" : "标准（standard）"}`,
-    `- 阶段任务：${STAGE_BRIEFS[stage]}`,
+    `- 阶段任务：${stageBrief}`,
     `- 代码目录：${state.codeDir}`,
     `- 设计归档：${state.controlDir}/docs/${state.id}`,
     `- 控制目录：${state.controlDir}`,

@@ -156,6 +156,15 @@ function requireArtifact(
     out.blockers.push(`缺少交付件：${kind}`);
     return undefined;
   }
+  // A change request deletes the registry entry but leaves the file on disk (non-destructive). In
+  // simple mode the gate therefore also requires the artifact to be registered again, otherwise a
+  // pre-CR design would still pass `simple_design`: a stale artifact must be resubmitted by its
+  // author. Standard mode keeps its disk-only check (the clarification hash does that job there).
+  if (executionMode(state) === "simple" && !state.artifacts[kind]) {
+    out.blockers.push(
+      `交付件 ${kind} 已失效：磁盘文件存在但不在交付件注册表中（变更请求后旧版本失效）。请作者重新提交 req_artifact(kind=${kind})。`,
+    );
+  }
   return content;
 }
 
@@ -252,9 +261,17 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
   if (state.blockedOn) {
     out.blockers.push(`当前等待真人处理：${state.blockedOn}`);
   }
+  // Standard mode closes a CR only after the clarification review, so only those two stages may run
+  // while it is open. Simple mode has no clarification stage: its change request reopens
+  // `simple_design` and is closed after the unified `simple_review`, so both stages must stay
+  // reachable — otherwise opening a CR would deadlock the requirement (no review, never closes).
+  const crExemptStages: Stage[] =
+    executionMode(state) === "simple"
+      ? ["clarifying", "clarification_review", "simple_design", "simple_review"]
+      : ["clarifying", "clarification_review"];
   if (
     state.changes.some((change) => change.status === "open") &&
-    !["clarifying", "clarification_review"].includes(state.stage)
+    !crExemptStages.includes(state.stage)
   ) {
     out.blockers.push("存在未关闭的变更请求 CR。");
   }

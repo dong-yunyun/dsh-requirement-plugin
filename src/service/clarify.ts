@@ -277,12 +277,15 @@ function allowedArtifacts(stage: RequirementState["stage"]): ArtifactKind[] {
     case "development":
       return ["dev-report", "agents-guide", "hotfix-note"];
     case "code_review":
-      // Rework after a code-review finding updates the development report in place.
-      return ["dev-report"];
+      // Rework after a code-review finding updates the development report in place, and a CR-10
+      // finding about the repository guide must be closable by re-submitting agents-guide here.
+      return ["dev-report", "agents-guide"];
     case "test_design":
     case "test_code_review":
     case "testing":
-      return ["test-plan", "test-report"];
+      // `testing` also runs the AGENTS.md consistency gate (CR-10), so the same re-submission rule
+      // applies there: an out-of-sync guide would otherwise be unfixable inside the stage.
+      return ["test-plan", "test-report", "agents-guide"];
     default:
       return [];
   }

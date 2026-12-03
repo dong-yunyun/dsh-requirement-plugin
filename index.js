@@ -507,7 +507,7 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_change',
       description:
-        '变更请求：action=open 在范围冻结后由主控发起；action=close 在变更后的澄清评审通过后关闭。',
+        '变更请求：action=open 由主控发起（标准模式重新进入澄清，简易模式重新进入简易设计）；action=close 在变更后的澄清评审（简易模式为统一评审）通过后关闭。',
       parameters: params(
         {
           requirementId: requirementIdParam,
@@ -531,7 +531,7 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_verify',
       description:
-        '实际执行配置中的构建/单测/功能测试命令，记录退出码、日志、耗时与代码指纹。开发或测试可调用。',
+        '实际执行配置中的构建/单测/功能测试命令，记录退出码、日志、耗时与代码指纹。开发或测试可调用；代码评审（test_code_review）返工时由本阶段作者重跑。',
       parameters: params(
         {
           requirementId: requirementIdParam,
@@ -995,7 +995,7 @@ function commandTools(config) {
               description,
               '',
               '请先判断是否影响范围。影响范围或验收语义用 `req_change(action="open", impact="scope")`；仅措辞用 `impact="wording"`。',
-              '开启变更后重新走澄清与澄清评审，评审通过后再 `req_change(action="close")`。',
+              '开启变更后按执行模式重新评审（标准模式：澄清件+澄清评审；简易模式：简易设计+统一评审），评审通过后再 `req_change(action="close")`。',
             ].join('\n'),
           )
           return '已转交主控处理变更。'

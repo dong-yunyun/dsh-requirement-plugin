@@ -1,7 +1,7 @@
 import path from "node:path";
 import { runShellCommand } from "../shell-run.js";
-import type { Defect, RequirementState, Role, Severity } from "../types.js";
-import { ROLE } from "../constants.js";
+import type { Defect, RequirementState, Role, Severity, Stage } from "../types.js";
+import { ROLE, STAGE_META } from "../constants.js";
 import {
   loadState,
   nextDefectId,
@@ -159,6 +159,34 @@ export async function startDevelopment(
   );
 }
 
+/**
+ * Stages that may produce verification evidence.
+ *
+ * `code_review` / `test_code_review` are here because rework after a review finding must first
+ * re-run the configured commands (the briefs require it before re-submitting the artifact). Those
+ * two stages are further restricted to their own author role, so a code review can only be reopened
+ * by the developer and a test-code review by the tester.
+ */
+const VERIFY_STAGES: Stage[] = ["development", "testing", "code_review", "test_code_review"];
+
+/** Blocker text when the caller is not the author whose rework this stage expects; `undefined` is fine. */
+function verifyRoleBlocker(state: RequirementState, actor: string): string | undefined {
+  if (state.stage !== "code_review" && state.stage !== "test_code_review") return undefined;
+  const author = STAGE_META[state.stage].author;
+  if (!author || actor === author) return undefined;
+  return `阶段 ${state.stage} 的 req_verify 只允许本阶段作者 ${author} 执行；当前是 ${actor}。`;
+}
+
+function assertVerifyAccess(
+  state: RequirementState,
+  context: { agent: string; sessionID: string },
+): void {
+  assertRole(context, [ROLE.developer, ROLE.tester]);
+  assertStage(state, VERIFY_STAGES);
+  const blocker = verifyRoleBlocker(state, context.agent);
+  if (blocker) throw new Error(blocker);
+}
+
 export async function verify(
   controlDir: string,
   context: { agent: string; sessionID: string },
@@ -167,7 +195,7 @@ export async function verify(
   assertRole(context, [ROLE.developer, ROLE.tester]);
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
   const state = loadState(controlDir, id);
-  assertStage(state, ["development", "testing"]);
+  assertVerifyAccess(state, context);
   if (!input.names?.length) throw new Error("至少提供一个要执行的命令名。");
   return withState(
     controlDir,
@@ -178,7 +206,7 @@ export async function verify(
       detail: { names: input.names },
     },
     async (current) => {
-      assertStage(current, ["development", "testing"]);
+      assertVerifyAccess(current, context);
       const results = await runConfiguredCommands(current, input.names, false);
       const failed = results.filter((item) => item.exitCode !== 0);
       return [

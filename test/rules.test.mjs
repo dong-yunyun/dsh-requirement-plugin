@@ -481,6 +481,16 @@ test("simple_review gate requires the merged design, an approved review and feas
   writeFileSync(path.join(requirementDir, "design-simple.md"), design, "utf8");
   const artifactHash = sha256(design);
   const now = new Date().toISOString();
+  // Simple-mode gates also require the artifact to be registered: a file that was never submitted
+  // (or was invalidated by a change request) must not pass the gate. Register it like the plugin does.
+  state.artifacts["simple-design"] = {
+    kind: "simple-design",
+    path: path.join(requirementDir, "design-simple.md"),
+    sha256: artifactHash,
+    submittedAt: now,
+    submittedBy: "req-designer-p2",
+    version: 1,
+  };
 
   // No review yet, and the scope is not frozen: only the review is missing.
   let check = canAdvance(state);
