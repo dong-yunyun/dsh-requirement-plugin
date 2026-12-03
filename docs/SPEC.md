@@ -73,9 +73,19 @@
   评审人必须先取完全部页面，按 SM-01..SM-06 轻量核对（范围/验收可判定、原型完整、FP→TP 与追踪一致、
   NFR ≥4 类有目标/测量/措施、设计要点足以编码），**不要求**标准模式的 DFX/白盒细节；
   批准时必须 `feasibilityConfirmed=true`。
+- **简易评审返工**：`simple_review` 作者（`req-designer-p2`）可以重新提交 `simple-design`（版本 +1）。
+  评审意见绑定交付件哈希，不重交就无法闭环意见、也无法重新批准。
 - **简易门禁**：`simple_design` 校验 `simple-design`；`simple_review` 校验同一交付件 + 统一评审
   （批准、哈希一致、意见闭环、可行性确认），**不要求**范围冻结或独立可行性交付件。
   `development`/`code_review`/`testing`/`ga` 与标准模式一致（AGENTS.md 一致性、证据、缺陷等）。
+- **代码评审依据**：`code_review` 与 `test_code_review` 的材料按 `executionMode(state)` 选设计依据——
+  简易模式投 `design-simple.md`（简易设计），标准模式投 `design-p2.md`；不会把不存在的
+  `design-p2.md` 当作空设计交给评审人。代码评审返工后，作者（`req-developer`）可在 `code_review`
+  阶段重新提交 `dev-report`（先重跑 `req_verify` 更新证据）。
+- **测试校验注册表**：`test-plan`/`test-report` 的 REQ/TP/NFR 注册表在标准模式来自
+  `clarification` + `design-p1`；两份都不存在时（简易模式）改取 `simple-design`（REQ 表、FP→TP 表、
+  NFR 表）。未知 TP/REQ、未关联、缺章节等校验规则不变，标准模式路径逐字节不变。
+  测试计划提交时生成的 `traceability.md` 同样按该来源生成 REQ→FP→TP→TC。
 - **NFR 来源**：简易模式下 `testing` 门禁的 NFR 指标取自 `simple-design` 的 NFR 表；标准模式仍取
   自 `clarification`。
 - **变更请求**：简易模式开 CR 后回到 `simple_design`（模式保留）；关闭 CR 需要统一评审批准且无
@@ -141,7 +151,7 @@
 | `clarifying` | 澄清人 | 澄清件+可行性校验、问题清零、范围冻结、无技术栈选型 |
 | `clarification_review` | 质量评审人 | 评审材料取完、逐项证据、批准、可行性确认、意见闭环 |
 | `simple_design` | 二阶段设计人 | 合并设计 `simple-design` 校验（REQ/原型/FP→TP/流程/MOD-IF/NFR/追踪/可行性/冻结声明） |
-| `simple_review` | 质量评审人（统一评审） | 材料取完、逐项证据（SM-01..08）、批准、可行性确认、意见闭环；不要求范围冻结 |
+| `simple_review` | 质量评审人（统一评审） | 材料取完、逐项证据（SM-01..06）、批准、可行性确认、意见闭环；不要求范围冻结；作者可重交 `simple-design` |
 | `design_p1` | 一阶段设计人 | REQ→FP→TP、DFX、流程与状态、现状/复用分析 |
 | `design_p1_review` | 澄清人 + 一阶段评审人 | 双批准、哈希一致、意见闭环 |
 | `design_p2` | 二阶段设计人 | FP→MOD→WB、TP→DTC、接口/异常、流程与状态细化 |

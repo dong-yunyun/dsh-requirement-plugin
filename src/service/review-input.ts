@@ -26,7 +26,7 @@ import {
   saveState,
   withLock,
 } from "../store.js";
-import { artifactHash, currentReviewHash } from "../gates.js";
+import { artifactHash, currentReviewHash, executionMode } from "../gates.js";
 import { changedFiles, git, isGitRepo } from "../git.js";
 import { nowIso, sha256, truncate } from "../util.js";
 import { assertRole, isArtifactInScope, reviewerBaseline } from "./common.js";
@@ -73,6 +73,42 @@ const STAGE_SOURCES: Record<string, Array<{ kind: ArtifactKind; title: string }>
     { kind: "design-p2", title: "二阶段设计（DTC 依据）" },
   ],
 };
+
+/**
+ * The design evidence later review stages consume.
+ *
+ * Standard mode reviews the implementation against `design-p2`; simple mode has no second design
+ * stage, so the merged `simple-design` is the only design source. Picking it by execution mode (not
+ * by which file happens to exist) keeps standard deliveries byte-identical and stops a simple-mode
+ * reviewer from being handed "该来源不存在" instead of the design it must review against.
+ */
+function designSource(
+  state: RequirementState,
+  stage: "code_review" | "test_code_review",
+): { kind: ArtifactKind; title: string } {
+  if (executionMode(state) === "simple") {
+    return {
+      kind: "simple-design",
+      title: stage === "test_code_review" ? "简易设计（DTC 依据）" : "简易设计（实现依据）",
+    };
+  }
+  return {
+    kind: "design-p2",
+    title: stage === "test_code_review" ? "二阶段设计（DTC 依据）" : "二阶段设计（实现依据）",
+  };
+}
+
+/** The designated sources of one stage, with the design source resolved for the execution mode. */
+function stageSources(
+  state: RequirementState,
+  stage: Stage,
+): Array<{ kind: ArtifactKind; title: string }> {
+  const sources = STAGE_SOURCES[stage] ?? [];
+  if (stage !== "code_review" && stage !== "test_code_review") return sources;
+  return sources.map((source) =>
+    source.kind === "design-p2" ? designSource(state, stage) : source,
+  );
+}
 
 /** Test-path test used to scope the test-code review diff, mirroring `git.ts`. */
 function isTestPath(file: string): boolean {
@@ -237,7 +273,7 @@ export function buildReviewMaterial(
   }
 
   const meta = STAGE_META[stage];
-  const designated = (STAGE_SOURCES[stage] ?? []).filter((source) => {
+  const designated = stageSources(state, stage).filter((source) => {
     const file = ARTIFACT_FILE[source.kind];
     // Defence in depth: nothing from a later stage can ever enter a review delivery.
     return file === undefined || isArtifactInScope(file, stage);

@@ -264,6 +264,9 @@ function allowedArtifacts(stage: RequirementState["stage"]): ArtifactKind[] {
     case "clarification_review":
       return ["clarification", "feasibility"];
     case "simple_design":
+    case "simple_review":
+      // A review round that asks for changes is closed by re-submitting the merged design version
+      // it reviews; without this the author cannot change the hash the findings are bound to.
       return ["simple-design"];
     case "design_p1":
     case "design_p1_review":
@@ -273,6 +276,9 @@ function allowedArtifacts(stage: RequirementState["stage"]): ArtifactKind[] {
       return ["design-p2"];
     case "development":
       return ["dev-report", "agents-guide", "hotfix-note"];
+    case "code_review":
+      // Rework after a code-review finding updates the development report in place.
+      return ["dev-report"];
     case "test_design":
     case "test_code_review":
     case "testing":

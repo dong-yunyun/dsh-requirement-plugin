@@ -958,10 +958,50 @@ export interface TestPlanData {
   coveredReqs: string[];
 }
 
+interface TestRegistry {
+  requirements: string[];
+  tps: string[];
+  nfrIndicators: string[];
+}
+
+/**
+ * The REQ/TP/NFR registry a test artifact is checked against.
+ *
+ * Standard mode derives it from `clarification` (REQ + NFR) and `design-p1` (TP). Simple mode has
+ * neither file: the merged `simple-design` carries both the REQ table and the FP→TP table, so it is
+ * the registry source there. `simpleDesignMarkdown` is only supplied when both standard sources are
+ * absent, which keeps the standard path unchanged and narrows the fallback to exactly the missing
+ * case. The rules themselves are untouched: unknown TP/REQ still fail.
+ */
+function testRegistry(
+  clarificationMarkdown: string,
+  p1Markdown: string,
+  simpleDesignMarkdown?: string,
+): TestRegistry {
+  const standardSourcesPresent =
+    clarificationMarkdown.trim().length > 0 || p1Markdown.trim().length > 0;
+  if (!standardSourcesPresent && simpleDesignMarkdown !== undefined) {
+    const simple = validateSimpleDesign(simpleDesignMarkdown);
+    return {
+      requirements: (simple.data?.requirements as string[] | undefined) ?? [],
+      tps: (simple.data?.tps as string[] | undefined) ?? [],
+      nfrIndicators: (simple.data?.nfrIndicators as string[] | undefined) ?? [],
+    };
+  }
+  const clarification = validateClarification(clarificationMarkdown);
+  const p1 = validateP1(p1Markdown, clarificationMarkdown);
+  return {
+    requirements: (clarification.data?.requirements as string[] | undefined) ?? [],
+    tps: (p1.data?.tps as string[] | undefined) ?? [],
+    nfrIndicators: (clarification.data?.nfrIndicators as string[] | undefined) ?? [],
+  };
+}
+
 export function validateTestPlan(
   markdown: string,
   clarificationMarkdown: string,
   p1Markdown: string,
+  simpleDesignMarkdown?: string,
 ): ValidationResult {
   const out = result();
   requireSections(
@@ -974,11 +1014,10 @@ export function validateTestPlan(
     ],
     out,
   );
-  const clarification = validateClarification(clarificationMarkdown);
-  const requirements = (clarification.data?.requirements as string[] | undefined) ?? [];
-  const nfrIndicators = (clarification.data?.nfrIndicators as string[] | undefined) ?? [];
-  const p1 = validateP1(p1Markdown, clarificationMarkdown);
-  const tps = (p1.data?.tps as string[] | undefined) ?? [];
+  const registry = testRegistry(clarificationMarkdown, p1Markdown, simpleDesignMarkdown);
+  const requirements = registry.requirements;
+  const nfrIndicators = registry.nfrIndicators;
+  const tps = registry.tps;
 
   const rows = requireTable(
     markdown,
@@ -1055,10 +1094,18 @@ export function validateTestReport(
     out,
   );
 
+  const clarificationMarkdown =
+    readArtifact(state.controlDir, state.id, "clarification") ?? "";
+  const p1Markdown = readArtifact(state.controlDir, state.id, "design-p1") ?? "";
+  const simpleDesignMarkdown =
+    clarificationMarkdown.trim().length > 0 || p1Markdown.trim().length > 0
+      ? undefined
+      : (readArtifact(state.controlDir, state.id, "simple-design") ?? undefined);
   const testPlan = validateTestPlan(
     testPlanMarkdown,
-    readArtifact(state.controlDir, state.id, "clarification") ?? "",
-    readArtifact(state.controlDir, state.id, "design-p1") ?? "",
+    clarificationMarkdown,
+    p1Markdown,
+    simpleDesignMarkdown,
   );
   const tcs = (testPlan.data?.tcs as string[] | undefined) ?? [];
   const resultRows = tableRows(markdown, ["用例结果"]);
@@ -1083,11 +1130,11 @@ export function validateTestReport(
     out.errors.push(`缺陷 ${defect.id} 未验证关闭（当前 ${defect.status}）。`);
   }
 
-  const clarification = validateClarification(
-    readArtifact(state.controlDir, state.id, "clarification") ?? "",
-  );
-  const nfrIndicators =
-    (clarification.data?.nfrIndicators as string[] | undefined) ?? [];
+  const nfrIndicators = testRegistry(
+    clarificationMarkdown,
+    p1Markdown,
+    simpleDesignMarkdown,
+  ).nfrIndicators;
   const nfrSection = sectionText(markdown, ["NFR 验证结果"]);
   if (nfrIndicators.length > 0) {
     for (const indicator of nfrIndicators) {
@@ -1194,12 +1241,16 @@ export function validateArtifact(
       return validateDevReport(content);
     case "agents-guide":
       return validateAgentsGuide(content);
-    case "test-plan":
-      return validateTestPlan(
-        content,
-        readArtifact(state.controlDir, state.id, "clarification") ?? "",
-        readArtifact(state.controlDir, state.id, "design-p1") ?? "",
-      );
+    case "test-plan": {
+      const clarification = readArtifact(state.controlDir, state.id, "clarification") ?? "";
+      const p1 = readArtifact(state.controlDir, state.id, "design-p1") ?? "";
+      // Simple mode has no clarification/design-p1; only then is the merged design the registry.
+      const simpleDesign =
+        clarification.trim().length > 0 || p1.trim().length > 0
+          ? undefined
+          : (readArtifact(state.controlDir, state.id, "simple-design") ?? undefined);
+      return validateTestPlan(content, clarification, p1, simpleDesign);
+    }
     case "test-report":
       return validateTestReport(
         content,

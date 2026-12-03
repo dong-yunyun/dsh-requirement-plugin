@@ -128,6 +128,8 @@ const requirementIdParam = str('需求 ID，例如 REQ-20261104-001；省略时�
 const STAGES = [
   'clarifying',
   'clarification_review',
+  'simple_design',
+  'simple_review',
   'design_p1',
   'design_p1_review',
   'design_p2',
@@ -142,6 +144,7 @@ const STAGES = [
 ]
 const REVIEW_STAGES = [
   'clarification_review',
+  'simple_review',
   'design_p1_review',
   'design_p2_review',
   'code_review',

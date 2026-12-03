@@ -47,6 +47,15 @@ DeepSeek Harness 插件（Host bundle），由 opencode 版 `opencode-requiremen
   NFR 有目标/测量/设计措施、设计要点足以直接编码、假设与风险已列出；统一评审必须按 SM-01..06 逐项给出证据
   并**确认可行性**（`feasibilityConfirmed=true`）后才能进入开发；之后的代码评审、测试设计、测试代码评审、
   测试执行、GA 与 AGENTS.md 一致性检查**完全不变**。
+- **简易模式下的交接条件**（与标准模式不同的只有"设计依据是哪份文件"）：
+  - `simple_review` 评审要求修改后，作者（`req-designer-p2`）**重新提交 `simple-design`**（版本 +1），
+    哈希变化后评审意见才能闭环、评审才能再次批准。
+  - 代码评审要求返工时，作者（`req-developer`）可在 `code_review` 阶段**重新提交 `dev-report`**
+    （先重跑 `req_verify` 更新证据，再更新报告）。
+  - 代码评审与测试代码评审的**设计依据是 `design-simple.md`**（简易模式没有 `design-p2.md`），
+    插件按 `req_mode` 选材料，评审人不会拿到"该来源不存在"的空设计。
+  - 测试计划/测试报告的 **REQ/TP/NFR 注册表取自 `simple-design`**（简易模式没有 `clarification.md`
+    与 `design-p1.md`）；未知 TP/REQ、未关联、缺章节等校验规则不变，标准模式行为不变。
 - **切换限制**：只能在 `clarifying` 阶段、尚未提交澄清件/可行性时设置；开始工作后不能中途切换；热修不支持简易模式。
 - **变更请求**：简易模式开 CR 会回到 `simple_design`（模式保留），关闭 CR 需要统一评审重新批准。
 
