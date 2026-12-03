@@ -9,6 +9,7 @@ import {
   DEFAULT_TECH_STACK_DENYLIST,
   NFR_CATEGORIES,
 } from "./constants.js";
+import type { MarkdownTable } from "./util.js";
 import {
   executionMode,
   extractIds,
@@ -175,6 +176,585 @@ const CLARIFICATION_ANGLE_IDS = Array.from(
   (_, index) => `ANG-${String(index + 1).padStart(2, "0")}`,
 );
 
+/** Fixed per-angle scope-bounding catalogue: the "明确不做什么" question for every angle. */
+export const SCOPE_ANGLE_IDS = CLARIFICATION_ANGLE_IDS;
+
+export interface ScopeCandidate {
+  name: string;
+  verdict: string;
+  reason: string;
+  link: string;
+  /** Tolerant match key derived from the capability name. */
+  keyword: string;
+}
+
+export interface ScopeAngleNotDo {
+  angle: string;
+  text: string;
+  reason: string;
+}
+
+export interface ScopeBoundingData {
+  candidates: ScopeCandidate[];
+  angleRows: ScopeAngleNotDo[];
+  angleTableFound: boolean;
+}
+
+const SCOPE_VERDICTS = ["做", "不做", "下期"];
+const SCOPE_PLACEHOLDER = /^(无|暂无|待定|-|—|…|n\/a|none)$/i;
+const SCOPE_SECTION_NAMES = ["范围框定", "候选能力清单"];
+const SCOPE_OUT_OF_SCOPE_NAMES = ["范围外", "范围外（明确不做）", "明确不做"];
+const SCOPE_DESIGN_NAMES = ["范围外", "范围外（明确不做）", "明确不做", "非目标"];
+const SCOPE_MIN_OUT_OF_SCOPE = 5;
+const SCOPE_MIN_ENTRY_CHARS = 8;
+const SCOPE_MIN_ANGLE_CHARS = 6;
+
+/**
+ * Lowercase and strip whitespace/punctuation before a containment test.
+ *
+ * The clarification may say 「导入/导出」 where the candidate is 「导入导出」; normalising both sides
+ * keeps that a match instead of a false error.
+ */
+function scopeNormalize(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/\s+/g, "")
+    .replace(/[，。；、,.;:：!！?？/\\|（）()\[\]{}【】“”"'`]/g, "");
+}
+
+/**
+ * Tolerant match key of one capability name.
+ *
+ * The parenthetical note is dropped and only the first segment (≤8 chars) is kept, so
+ * 「权限/多用户（管理员）」 matches an out-of-scope line saying 「不做多用户权限」. ASCII identifiers
+ * are matched whole (case-insensitively).
+ */
+export function scopeKeyword(name: string): string {
+  const stripped = name
+    .replace(/（[^）]*）/g, "")
+    .replace(/\([^)]*\)/g, "")
+    .trim();
+  const base = stripped || name.trim();
+  const first = base.split(/[\/\\、,，;；\s]+/).find((part) => part.length > 0) ?? base;
+  const key = /^[A-Za-z0-9_.-]+$/.test(first) ? first : first.slice(0, 8);
+  return scopeNormalize(key);
+}
+
+/**
+ * Match keys of a free-text not-do item.
+ *
+ * The negation prefix is dropped and the sentence is split on separators/connectives, so
+ * 「不做导入导出与历史版本」 yields 「导入导出」 and 「历史版本」. Any one of them is enough for the
+ * inheritance checks, which keeps synonyms from dominating the warnings.
+ */
+function scopeItemKeys(item: string): string[] {
+  const stripped = item
+    .replace(
+      /^(?:本期|暂|目前|当前)?(?:不|暂时不)(?:做|实现|提供|支持|接|接入|申请|引入|进行|考虑)/,
+      "",
+    )
+    .trim();
+  const base = stripped || item.trim();
+  const segments = base
+    .split(/[、,，;；\/]|以及|与|和|及/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  const source = segments.length > 0 ? segments : [base];
+  return [...new Set(source.map((part) => scopeKeyword(part)).filter((key) => key.length >= 2))];
+}
+
+function isScopePlaceholder(value: string): boolean {
+  return SCOPE_PLACEHOLDER.test(value.trim().replace(/[。；;，,\s]+$/, ""));
+}
+
+function parseAllTables(body: string): MarkdownTable[] {
+  const lines = body.replace(/\r\n/g, "\n").split("\n");
+  const tables: MarkdownTable[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!lines[index].trim().startsWith("|")) continue;
+    const start = index;
+    while (index < lines.length && lines[index].trim().startsWith("|")) index += 1;
+    const table = parseFirstTable(lines.slice(start, index).join("\n"));
+    if (table) tables.push(table);
+  }
+  return tables;
+}
+
+function findTable(
+  markdown: string,
+  predicate: (headers: string[]) => boolean,
+): MarkdownTable | undefined {
+  return parseAllTables(markdown).find((table) => predicate(table.headers));
+}
+
+/**
+ * One entry per 「范围外」 bullet; when the chapter is prose, one entry per non-empty line.
+ *
+ * Bullets win when present so a wrapped continuation line is not counted as its own (too short) item.
+ */
+export function scopeOutOfScopeEntries(markdown: string): string[] {
+  const body = sectionText(markdown, SCOPE_OUT_OF_SCOPE_NAMES);
+  const lines = body
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith(">"));
+  const bullets = lines.filter((line) => /^([-*+]|\d+[.)])\s+/.test(line));
+  const source = bullets.length > 0 ? bullets : lines.filter((line) => !line.startsWith("|"));
+  return source
+    .map((line) => line.replace(/^([-*+]|\d+[.)])\s+/, "").trim())
+    .filter((line) => line.length > 0);
+}
+
+/**
+ * Error-level quality bar for the 「范围外」 chapter (both execution modes).
+ *
+ * Each item must be concrete (≥8 chars, no 「无/暂无/待定」 placeholder) and at least five items are
+ * required, so a clarification cannot pass by naming one convenient non-goal.
+ */
+export function checkScopeOutOfScopeQuality(markdown: string, out: ValidationResult): void {
+  const entries = scopeOutOfScopeEntries(markdown);
+  if (entries.length === 0) return;
+  for (const entry of entries) {
+    if (isScopePlaceholder(entry)) {
+      out.errors.push(
+        `范围外条目「${entry}」是占位内容；请写具体的不做项（不能写“无/暂无/待定”）。`,
+      );
+      continue;
+    }
+    if (entry.length < SCOPE_MIN_ENTRY_CHARS) {
+      out.errors.push(
+        `范围外条目「${entry}」过短（至少 ${SCOPE_MIN_ENTRY_CHARS} 个字符）；请写成具体的不做项（含相邻能力）。`,
+      );
+    }
+  }
+  if (entries.length < SCOPE_MIN_OUT_OF_SCOPE) {
+    out.errors.push(
+      `范围外至少列出 ${SCOPE_MIN_OUT_OF_SCOPE} 条具体不做项（含相邻能力）；当前 ${entries.length} 条。`,
+    );
+  }
+}
+
+function scopeAngleTable(markdown: string): MarkdownTable | undefined {
+  return findTable(
+    markdown,
+    (headers) =>
+      headers.some((header) => normalizeTitle(header).includes("角度")) &&
+      headers.some((header) => normalizeTitle(header).includes("明确不做")),
+  );
+}
+
+function scopeAngleRows(markdown: string): ScopeAngleNotDo[] {
+  const table = scopeAngleTable(markdown);
+  if (!table) return [];
+  return table.rows.map((row) => ({
+    angle: cell(row, "角度").trim(),
+    text: cell(row, "明确不做").trim(),
+    reason: cell(row, "理由").trim() || cell(row, "不做的替代或影响").trim(),
+  }));
+}
+
+export function readScopeBounding(markdown: string): ScopeBoundingData {
+  const candidates: ScopeCandidate[] = [];
+  const section = findSection(markdown, SCOPE_SECTION_NAMES);
+  if (section) {
+    const candidateTable = parseAllTables(section.body).find((table) =>
+      table.headers.some((header) => normalizeTitle(header).includes("候选能力")),
+    );
+    for (const row of candidateTable?.rows ?? []) {
+      const name = cell(row, "候选能力").trim();
+      candidates.push({
+        name,
+        verdict: cell(row, "判定").trim(),
+        reason: cell(row, "理由").trim(),
+        link: cell(row, "关联").trim(),
+        keyword: scopeKeyword(name),
+      });
+    }
+  }
+  return {
+    candidates,
+    angleRows: scopeAngleRows(markdown),
+    angleTableFound: scopeAngleTable(markdown) !== undefined,
+  };
+}
+
+function checkScopeAngleRow(id: string, row: ScopeAngleNotDo, out: ValidationResult): void {
+  const text = row.text.trim();
+  if (!text) {
+    out.warnings.push(
+      `角度 ${id} 的「明确不做」为空；请写具体不做项（多条用分号），或写「不适用：理由」。`,
+    );
+    return;
+  }
+  if (isScopePlaceholder(text)) {
+    out.warnings.push(
+      `角度 ${id} 的「明确不做」是占位内容（无/暂无/待定）；请写具体不做项，或写「不适用：理由」。`,
+    );
+    return;
+  }
+  if (/^不适用/.test(text)) {
+    // The reason may sit in the 明确不做 cell or in the 理由/影响 column; accept either.
+    const reason = scopeNormalize(`${text.replace(/不适用/g, "")}${row.reason ?? ""}`);
+    if (reason.length < 2) {
+      out.warnings.push(`角度 ${id} 标注不适用但缺少理由；请写「不适用：理由」。`);
+    }
+    return;
+  }
+  if (scopeNormalize(text).length < SCOPE_MIN_ANGLE_CHARS) {
+    out.warnings.push(
+      `角度 ${id} 的「明确不做」过短（至少 ${SCOPE_MIN_ANGLE_CHARS} 个字符）：「${text}」；请写具体不做项。`,
+    );
+  }
+}
+
+/**
+ * The §10 scope-bounding artifact: candidate capabilities + the per-angle not-do table.
+ *
+ * Errors are the checkable half (missing chapter/table, <8 candidate rows, illegal verdict, a
+ * 不做/下期 capability absent from §4). Per-angle rows are a warning when missing/empty/short,
+ * because a partially filled table must not erase the work already recorded. Candidate↔angle
+ * alignment is also a warning only, and so is "the same capability marked 做 while a §4 line also
+ * contains its keyword": the keyword is the first ≤8 characters of the name (「权限/多用户」→「权限」),
+ * which is short enough to fire on a legitimate document, so it must not block the clarification.
+ */
+export function checkScopeBounding(markdown: string, out: ValidationResult): ScopeBoundingData {
+  const data = readScopeBounding(markdown);
+  const section = findSection(markdown, SCOPE_SECTION_NAMES);
+  if (!section) {
+    out.errors.push(
+      "缺少章节：§10 范围框定：候选能力清单（候选能力 | 判定（做/不做/下期）| 理由 | 关联）。",
+    );
+    return data;
+  }
+  const candidateTable = parseAllTables(section.body).find((table) =>
+    table.headers.some((header) => normalizeTitle(header).includes("候选能力")),
+  );
+  if (!candidateTable) {
+    out.errors.push("§10 范围框定缺少候选能力表（列：候选能力 | 判定 | 理由 | 关联）。");
+  } else {
+    for (const header of ["候选能力", "判定", "理由", "关联"]) {
+      if (
+        !candidateTable.headers.some((value) =>
+          normalizeTitle(value).includes(normalizeTitle(header)),
+        )
+      ) {
+        out.errors.push(`§10 候选能力表缺少列：${header}`);
+      }
+    }
+    if (candidateTable.rows.length < 8) {
+      out.errors.push(
+        `§10 候选能力清单至少需要 8 行（当前 ${candidateTable.rows.length} 行）；候选能力由需求原文与 ANG-04/05/06/07/10/11 派生。`,
+      );
+    }
+  }
+
+  const outOfScope = scopeNormalize(sectionText(markdown, SCOPE_OUT_OF_SCOPE_NAMES));
+  for (const candidate of data.candidates) {
+    if (!candidate.name) {
+      out.errors.push("§10 候选能力表存在空的能力名。");
+      continue;
+    }
+    const verdict = candidate.verdict;
+    if (!SCOPE_VERDICTS.includes(verdict)) {
+      out.errors.push(
+        `§10 候选能力「${candidate.name}」的判定「${verdict || "(空)"}」非法；只能是 做/不做/下期。`,
+      );
+    }
+    if (!candidate.reason || isScopePlaceholder(candidate.reason)) {
+      out.errors.push(
+        `§10 候选能力「${candidate.name}」缺少理由；请写清本期做/不做/下期的原因。`,
+      );
+    }
+    if (!candidate.link) {
+      out.errors.push(
+        `§10 候选能力「${candidate.name}」缺少关联（REQ-xxx / ANG-xx / 无）。`,
+      );
+    }
+    if (!candidate.keyword) continue;
+    if (verdict === "不做" || verdict === "下期") {
+      if (!outOfScope.includes(candidate.keyword)) {
+        out.errors.push(
+          `能力「${candidate.name}」判为${verdict}，但未写入 §4 范围外；请在范围外写上：${candidate.name}。`,
+        );
+      }
+    } else if (verdict === "做" && outOfScope.includes(candidate.keyword)) {
+      // Warning, not error: the keyword is only the first ≤8 characters of the capability name, so a
+      // legitimate clarification can hit it by accident (e.g. 「权限」 inside 「不做多用户权限」).
+      out.warnings.push(
+        `能力「${candidate.name}」判定为做，但范围外也出现该表述；请确认归属。`,
+      );
+    }
+  }
+
+  if (!data.angleTableFound) {
+    out.errors.push(
+      "缺少「按角度的不做项」表：请在 §10 用 ANG-01～ANG-14 逐角度记录需求提出人确认的明确不做项（角度 | 明确不做 | 理由 / 不做的替代或影响）。",
+    );
+    return data;
+  }
+  const missingAngles: string[] = [];
+  for (const id of SCOPE_ANGLE_IDS) {
+    const row = data.angleRows.find((entry) => entry.angle.includes(id));
+    if (!row) {
+      missingAngles.push(id);
+      continue;
+    }
+    checkScopeAngleRow(id, row, out);
+  }
+  if (missingAngles.length > 0) {
+    out.warnings.push(
+      `按角度不做项缺少角度：${missingAngles.join("、")}（必须 ANG-01～ANG-14 全部 14 行）；请补齐或写「不适用：理由」。`,
+    );
+  }
+  for (const candidate of data.candidates) {
+    if (candidate.verdict !== "不做" && candidate.verdict !== "下期") continue;
+    for (const match of candidate.link.matchAll(/ANG-\d{2}\b/g)) {
+      const id = match[0];
+      const row = data.angleRows.find((entry) => entry.angle.includes(id));
+      const text = row ? scopeNormalize(row.text) : "";
+      if (!candidate.keyword || !text.includes(candidate.keyword)) {
+        out.warnings.push(
+          `能力「${candidate.name}」判为${candidate.verdict}，但关联角度 ${id} 的逐角度不做项未提及；请对齐两处（或在关联列写「无」）。`,
+        );
+      }
+    }
+  }
+  return data;
+}
+
+/**
+ * Words too generic to be evidence of a scope conflict; they would otherwise fire on every document.
+ */
+const SCOPE_OVERLAP_STOPWORDS = new Set([
+  "功能",
+  "函数",
+  "数字",
+  "输入",
+  "输出",
+  "返回",
+  "提供",
+  "支持",
+  "实现",
+  "使用",
+  "调用",
+  "结果",
+  "系统",
+  "用户",
+  "处理",
+  "数据",
+  "内容",
+  "需求",
+  "设计",
+  "测试",
+  "时间",
+  "方式",
+  "一个",
+  "两个",
+  "可以",
+  "需要",
+  "以及",
+  "进行",
+  "通过",
+  "相关",
+  "主要",
+  "当前",
+  "本次",
+  "能力",
+  "场景",
+  "示例",
+  "错误",
+  "边界",
+  "参数",
+  "类型",
+  "方法",
+  "说明",
+  "描述",
+  "定义",
+  "要求",
+  "标准",
+  "范围",
+  "目标",
+  "the",
+  "and",
+  "for",
+  "with",
+]);
+
+/**
+ * Chinese bigrams and ASCII identifiers of the in-scope text, minus generic words and IDs.
+ *
+ * A bigram match is deliberately permissive: this check only warns, and a missed overlap is worse
+ * than a warning the author can dismiss.
+ */
+function scopeInScopeKeywords(text: string): string[] {
+  const keys = new Set<string>();
+  for (const match of text.matchAll(/[A-Za-z][A-Za-z0-9_.-]{1,}/g)) {
+    const token = match[0].toLowerCase();
+    if (/^(?:req|fp|tp|mod|wb|dtc|tc|bug|cr|q|ev|ang|fp)-\d+$/.test(token)) continue;
+    if (SCOPE_OVERLAP_STOPWORDS.has(token)) continue;
+    keys.add(token);
+  }
+  for (const match of text.matchAll(/[\u4e00-\u9fa5]{2,}/g)) {
+    const run = match[0];
+    for (let index = 0; index + 2 <= run.length; index += 1) {
+      const token = run.slice(index, index + 2);
+      if (SCOPE_OVERLAP_STOPWORDS.has(token)) continue;
+      keys.add(token);
+    }
+  }
+  return [...keys];
+}
+
+/**
+ * Soft cross-check between 「范围内」 and 「范围外」.
+ *
+ * Warning only: Chinese has no reliable noun segmentation here, so the rule reports a shared keyword
+ * and asks the author to confirm ownership rather than blocking a document on a synonym.
+ */
+export function checkScopeOverlap(markdown: string, out: ValidationResult): void {
+  const outOfScope = scopeNormalize(sectionText(markdown, SCOPE_OUT_OF_SCOPE_NAMES));
+  if (!outOfScope) return;
+  const functionTable = findTable(markdown, (headers) =>
+    headers.some((header) => normalizeTitle(header).includes("功能描述")),
+  );
+  const descriptions = (functionTable?.rows ?? []).map((row) => cell(row, "功能描述"));
+  const inScope = sectionText(markdown, ["范围内"]);
+  const keywords = scopeInScopeKeywords([...descriptions, inScope].join("\n"));
+  const hits = keywords.filter((keyword) => keyword.length >= 2 && outOfScope.includes(keyword));
+  for (const keyword of [...new Set(hits)]) {
+    out.warnings.push(
+      `关键词「${keyword}」同时出现在范围内与范围外，请确认归属（是范围内能力，还是范围外的不做项）。`,
+    );
+  }
+}
+
+function designScopeText(markdown: string): string {
+  return scopeNormalize(
+    SCOPE_DESIGN_NAMES.map((name) => sectionText(markdown, [name])).join("\n"),
+  );
+}
+
+/**
+ * Not-do items of the clarification, preferring the per-angle table when it is present.
+ *
+ * The angle table is the richer record (addendum: design inheritance should compare against it first);
+ * §4 entries are the fallback for designs/legacy clarifications without the table.
+ */
+function clarificationNotDoItems(markdown: string): string[] {
+  const data = readScopeBounding(markdown);
+  const angleItems = data.angleRows
+    .filter((row) => row.text && !/^不适用/.test(row.text.trim()) && !isScopePlaceholder(row.text))
+    .flatMap((row) => row.text.split(/[；;]/))
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  if (angleItems.length > 0) return [...new Set(angleItems)];
+  return scopeOutOfScopeEntries(markdown);
+}
+
+/**
+ * Warning-level inheritance check for a design artifact.
+ *
+ * Each clarification not-do item must be re-declared as 不做 in the design's 范围外/不做 chapter, or
+ * explicitly accepted with 「本期纳入（附理由）」. `missingSection` chooses the wording: `list`
+ * (standard P1) emits one actionable warning per item (max 10); `once` (P2) states the missing
+ * chapter once, as the base rule requires.
+ */
+export function checkDesignScopeInheritance(
+  designMarkdown: string,
+  clarificationMarkdown: string,
+  out: ValidationResult,
+  options: { label: string; missingSection: "list" | "once" },
+): void {
+  const items = clarificationNotDoItems(clarificationMarkdown);
+  if (items.length === 0) return;
+  const unique = [
+    ...new Set(items.map((item) => item.replace(/[。\s]+$/, "").trim()).filter((item) => item.length > 0)),
+  ];
+  const designText = designScopeText(designMarkdown);
+  const designNormalized = scopeNormalize(designMarkdown);
+  const included = /本期纳入/.test(designMarkdown);
+  const covered = (item: string): boolean => {
+    const keys = scopeItemKeys(item);
+    if (keys.length === 0) return true;
+    if (keys.some((key) => designText.includes(key))) return true;
+    return included && keys.some((key) => designNormalized.includes(key));
+  };
+  const advice = "请在设计件再次声明不做，或注明「本期纳入（附理由）」。";
+  if (!designText) {
+    if (options.missingSection === "once") {
+      out.warnings.push(
+        `${options.label}未声明范围外继承：请补「范围外/不做」章节，并逐条说明澄清阶段判为不做/下期的项如何继承，或注明「本期纳入（附理由）」。`,
+      );
+      return;
+    }
+    for (const item of unique.slice(0, 10)) {
+      out.warnings.push(`${options.label}未继承澄清阶段的不做项「${item}」：${advice}`);
+    }
+    return;
+  }
+  for (const item of unique.filter((entry) => !covered(entry)).slice(0, 10)) {
+    out.warnings.push(`${options.label}未继承澄清阶段的不做项「${item}」：${advice}`);
+  }
+}
+
+/**
+ * Simple-mode twin of the above: the merged design carries its own per-angle not-do table in §1.1.
+ *
+ * Warning only. Also flags a not-do capability that leaks into the §5.1 FP names or the §4 prototype,
+ * which is the usual sign that the design drifted past the frozen scope.
+ */
+export function checkSimpleDesignScopeInheritance(
+  markdown: string,
+  out: ValidationResult,
+): void {
+  const items = scopeAngleRows(markdown)
+    .filter((row) => row.text && !/^不适用/.test(row.text.trim()) && !isScopePlaceholder(row.text))
+    .flatMap((row) => row.text.split(/[；;]/))
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  if (items.length === 0) return;
+  const unique = [...new Set(items)];
+  const entriesText = scopeNormalize(scopeOutOfScopeEntries(markdown).join("\n"));
+  const covered = (item: string): boolean =>
+    scopeItemKeys(item).some((key) => entriesText.includes(key));
+  if (unique.filter(covered).length === 0) {
+    out.warnings.push(
+      `简易设计的范围外未覆盖澄清阶段判为不做/下期的能力：${unique.slice(0, 10).join("；")}。请在 §3 范围外逐条补齐，或注明「本期纳入（附理由）」。`,
+    );
+  }
+
+  const fpNames: string[] = [];
+  for (const table of parseAllTables(markdown)) {
+    const headers = table.headers.map((header) => normalizeTitle(header));
+    if (
+      headers.some((header) => header.includes("名称")) &&
+      (headers.some((header) => header.toLowerCase().includes("对应req")) ||
+        headers.some((header) => header.includes("测试点")))
+    ) {
+      for (const row of table.rows) fpNames.push(cell(row, "名称"));
+    }
+  }
+  const fpText = scopeNormalize(fpNames.join("\n"));
+  const prototype = scopeNormalize(sectionText(markdown, ["功能原型"]));
+  for (const item of unique) {
+    const keys = scopeItemKeys(item);
+    const fpKey = keys.find((key) => fpText.includes(key));
+    if (fpKey) {
+      out.warnings.push(
+        `疑似把范围外能力纳入实现：「${item}」出现在 §5.1 功能点名称（关键词「${fpKey}」）；请确认归属。`,
+      );
+      continue;
+    }
+    const prototypeKey = keys.find((key) => prototype.includes(key));
+    if (prototypeKey) {
+      out.warnings.push(
+        `疑似把范围外能力纳入实现：「${item}」出现在 §4 功能原型（关键词「${prototypeKey}」）；请确认归属。`,
+      );
+    }
+  }
+}
+
 /**
  * Conclusion text of one angle table row, with the angle label and question refs removed.
  *
@@ -236,6 +816,10 @@ export function checkSimpleDesignAngles(markdown: string, out: ValidationResult)
 export interface ClarificationData {
   requirements: string[];
   nfrIndicators: string[];
+  /** Capabilities the clarification explicitly judged 不做/下期 (the §10 candidate table). */
+  notDoCapabilities: string[];
+  /** Per-angle not-do rows of §10.1, the richer source for design inheritance checks. */
+  angleNotDo: ScopeAngleNotDo[];
 }
 
 export function validateClarification(
@@ -289,6 +873,9 @@ export function validateClarification(
   if (!outOfScopeText || /^(无|暂无|待定|-)+$/.test(outOfScopeText)) {
     out.errors.push("范围外必须明确列出本次不做的内容，不能写“无”或留空。");
   }
+  checkScopeOutOfScopeQuality(markdown, out);
+  const scopeBounding = checkScopeBounding(markdown, out);
+  checkScopeOverlap(markdown, out);
 
   checkAmbiguity(markdown, out);
   checkTechStack(markdown, out, denylist);
@@ -371,7 +958,14 @@ export function validateClarification(
 
   checkClarificationAngles(markdown, out);
 
-  out.data = { requirements, nfrIndicators } satisfies ClarificationData;
+  out.data = {
+    requirements,
+    nfrIndicators,
+    notDoCapabilities: scopeBounding.candidates
+      .filter((candidate) => candidate.verdict === "不做" || candidate.verdict === "下期")
+      .map((candidate) => candidate.name),
+    angleNotDo: scopeBounding.angleRows,
+  } satisfies ClarificationData;
   return out;
 }
 
@@ -662,6 +1256,11 @@ export function validateP1(
     }
   }
 
+  checkDesignScopeInheritance(markdown, clarificationMarkdown, out, {
+    label: "第一阶段设计",
+    missingSection: "list",
+  });
+
   out.data = { fps, tps, nfrIndicators, stateTransitions } satisfies P1Data;
   return out;
 }
@@ -862,6 +1461,11 @@ export function validateP2(
     }
   }
 
+  checkDesignScopeInheritance(markdown, clarificationMarkdown, out, {
+    label: "第二阶段设计",
+    missingSection: "once",
+  });
+
   out.data = { mods, wbs, dtcs, nfrIndicators } satisfies P2Data;
   return out;
 }
@@ -938,6 +1542,7 @@ export function validateSimpleDesign(markdown: string): ValidationResult {
   if (!outOfScopeText || /^(无|暂无|待定|-)+$/.test(outOfScopeText)) {
     out.errors.push("范围外必须明确列出本次不做的内容，不能写“无”或留空。");
   }
+  checkScopeOutOfScopeQuality(markdown, out);
 
   const prototype = sectionText(markdown, ["功能原型"]);
   const prototypeChecks: Array<[string, RegExp]> = [
@@ -1032,6 +1637,7 @@ export function validateSimpleDesign(markdown: string): ValidationResult {
 
   checkTechStackConfirmation(markdown, out);
   checkSimpleDesignAngles(markdown, out);
+  checkSimpleDesignScopeInheritance(markdown, out);
 
   out.data = {
     requirements,

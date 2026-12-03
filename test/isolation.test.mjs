@@ -36,6 +36,8 @@ const CLARIFICATION_CHECKLIST = {
     'CL-10',
     'CL-11',
     'CL-12',
+    'CL-13',
+    'CL-14',
   ],
 }
 

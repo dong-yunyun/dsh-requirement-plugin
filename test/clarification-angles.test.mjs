@@ -32,8 +32,8 @@ const ANGLE_IDS = Array.from({ length: 14 }, (_, index) => `ANG-${String(index +
 
 /** The clarification fixture plus the proposer-confirmed tech-stack chapter. */
 const CONFIRMED_CLARIFICATION = clarificationMd.replace(
-  "## 9. 范围冻结声明",
-  `## 9. 技术栈与运行环境（需求提出人确认）
+  "## 10. 范围冻结声明",
+  `## 10. 技术栈与运行环境（需求提出人确认）
 
 - 技术栈：Python 3.11 标准库
 - 运行时版本：Python 3.11
@@ -41,7 +41,7 @@ const CONFIRMED_CLARIFICATION = clarificationMd.replace(
 - 确认人：需求提出人
 - 确认时间：2026-12-03
 
-## 10. 范围冻结声明`,
+## 11. 范围冻结声明`,
 );
 
 // ------------------------------------------------------------------ 1. brief and persona
@@ -73,13 +73,18 @@ test("the clarifier brief and persona require all 14 clarification angles", () =
 test("the clarification template carries a full §9 angle table before the freeze", () => {
   const template = TEMPLATES.clarification;
   assert.match(template, /## 9\. 澄清角度覆盖（逐项回答或写「不适用：理由」）/);
-  const rows = template.split("\n").filter((line) => /^\| ANG-\d{2}\b/.test(line));
+  // §10.1 adds the per-angle not-do table, which also names ANG-01..ANG-14; scope this assertion to §9.
+  const section = template.slice(
+    template.indexOf("## 9. 澄清角度覆盖"),
+    template.indexOf("## 10. 范围框定"),
+  );
+  const rows = section.split("\n").filter((line) => /^\| ANG-\d{2}\b/.test(line));
   assert.equal(rows.length, 14, "the table must contain 14 angle rows");
   for (const id of ANGLE_IDS) {
     assert.ok(rows.some((line) => line.includes(id)), `the template table must contain ${id}`);
   }
   assert.ok(
-    template.indexOf("## 9. 澄清角度覆盖") < template.indexOf("## 10. 范围冻结声明"),
+    template.indexOf("## 9. 澄清角度覆盖") < template.indexOf("## 11. 范围冻结声明"),
     "the angle table must precede the freeze declaration",
   );
   assert.match(template, /本表由澄清人填写；与需求提出人确认后的结论为准/);
@@ -92,30 +97,33 @@ test("an incomplete angle table only warns and the existing fixture still valida
   assert.deepEqual(full.errors, [], "the complete fixture must stay valid");
   assert.deepEqual(full.warnings, [], "a complete table needs no angle warning");
 
-  const incomplete = ["ANG-13", "ANG-14"].reduce(
-    (markdown, id) => markdown.replace(new RegExp(`^\\| ${id}[^\\n]*\\n`, "m"), ""),
-    CONFIRMED_CLARIFICATION,
-  );
+  // Both the §8 coverage table and the §10.1 per-angle not-do table name the angles; remove both rows.
+  // ANG-14 stays in the §10.1 heading text 「ANG-01～ANG-14」, so use ANG-13 as the removable marker.
+  const incomplete = CONFIRMED_CLARIFICATION.replace(/^\| ANG-13[^\n]*\n/gm, "");
   const result = validateClarification(incomplete);
-  assert.deepEqual(result.errors, [], "missing angles must be warnings, never errors");
+  assert.deepEqual(result.errors, [], "missing angle rows must be warnings, never errors");
   const warning = result.warnings.find((item) => item.includes("澄清角度覆盖不完整"));
   assert.ok(warning, `expected an incomplete-coverage warning, got: ${result.warnings.join(" | ")}`);
   assert.match(warning, /ANG-13/);
-  assert.match(warning, /ANG-14/);
 });
 
 // --------------------------------------------------------------- 4. no angle markers at all
 
-test("a clarification without any angle marker only warns", () => {
-  const legacy = CONFIRMED_CLARIFICATION.replace(
-    /## 8\. 澄清角度覆盖[\s\S]*?(?=## 9\.)/,
-    "",
-  );
+test("a clarification without any angle marker warns and reports the missing per-angle table", () => {
+  const legacy = CONFIRMED_CLARIFICATION
+    // Drop §8 (angle coverage) and §10.1 (per-angle not-do table) entirely.
+    .replace(/## 8\. 澄清角度覆盖[\s\S]*?(?=## 9\.)/, "")
+    .replace(/### 9\.1[\s\S]*?(?=## 10\.)/, "");
   const result = validateClarification(legacy);
-  assert.deepEqual(result.errors, [], "a pre-rule clarification must still validate");
+  // The §8 coverage table is still a warning (legacy clarifications keep passing that rule)...
   assert.ok(
     result.warnings.some((item) => item.includes("未提供澄清角度覆盖表（ANG-01～ANG-14）")),
     `expected a missing-table warning, got: ${result.warnings.join(" | ")}`,
+  );
+  // ...but the §10.1 per-angle not-do table is now an explicit error, by design.
+  assert.ok(
+    result.errors.some((item) => item.includes("按角度的不做项")),
+    `expected the missing per-angle table error, got: ${result.errors.join(" | ")}`,
   );
 });
 
@@ -162,7 +170,10 @@ test("a simple design without angle coverage only warns", () => {
     `expected a missing-table warning, got: ${result.warnings.join(" | ")}`,
   );
 
-  const partial = TEMPLATES["simple-design"].replace("、ANG-14 术语与歧义", "");
+  const partial = TEMPLATES["simple-design"]
+    .replace("、ANG-14 术语与歧义", "")
+    .replace(/^\| ANG-14[^\n]*\n/m, "")
+    .replace("ANG-01～ANG-14 逐行", "ANG-01～ANG-13 逐行");
   const partialResult = validateSimpleDesign(partial);
   assert.deepEqual(partialResult.errors, []);
   const warning = partialResult.warnings.find((item) => item.includes("澄清角度覆盖不完整"));
@@ -192,12 +203,12 @@ test("the simple-design template asks for ANG coverage in §1.1 and validates cl
 // ------------------------------------------------- 9. review checklists and CL-12 rejection
 
 test("review checklists cover CL-12/SM-08 and reject a submission that omits CL-12", async () => {
-  const cl12 = CHECKLISTS.clarification.at(-1);
-  assert.equal(cl12.id, "CL-12", "CL-12 is appended after CL-11");
+  const cl12 = CHECKLISTS.clarification.find((item) => item.id === "CL-12");
+  assert.ok(cl12, "CL-12 stays in the clarification checklist");
   assert.match(cl12.item, /ANG-01～ANG-14/);
   assert.match(cl12.item, /不适用/);
-  const sm08 = CHECKLISTS["simple-design"].at(-1);
-  assert.equal(sm08.id, "SM-08", "SM-08 is appended after SM-07");
+  const sm08 = CHECKLISTS["simple-design"].find((item) => item.id === "SM-08");
+  assert.ok(sm08, "SM-08 stays in the simple-design checklist");
   assert.match(sm08.item, /ANG-01～ANG-14/);
   assert.match(sm08.item, /不适用/);
   assert.ok(checklistForStage("simple_review", "simple").some((item) => item.id === "SM-08"));
