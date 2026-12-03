@@ -169,6 +169,70 @@ function sectionText(markdown: string, names: string[]): string {
   return findSection(markdown, names)?.body ?? "";
 }
 
+/** Fixed clarification-angle catalogue (ANG-01 … ANG-14). */
+const CLARIFICATION_ANGLE_IDS = Array.from(
+  { length: 14 },
+  (_, index) => `ANG-${String(index + 1).padStart(2, "0")}`,
+);
+
+/**
+ * Conclusion text of one angle table row, with the angle label and question refs removed.
+ *
+ * The angle cell itself is excluded: it always carries the angle name, which would otherwise count as
+ * a conclusion. Placeholders such as `…` or `—` normalise to an empty string, so they warn.
+ */
+function angleConclusionText(row: string): string {
+  return row
+    .split("|")
+    .map((cell) => cell.trim())
+    .filter((cell) => cell && !/ANG-\d{2}/.test(cell))
+    .join(" ")
+    .replace(/Q-\d{3}/g, "")
+    .replace(/[\s|：:（）()、，,。.;；—\-…]/g, "");
+}
+
+/**
+ * Soft check: every fixed clarification angle is covered with a conclusion or an explicit N/A reason.
+ *
+ * Warning only, never an error: requirements already in flight and the existing fixtures predate the
+ * rule. Only table rows are judged for the per-angle conclusion, so prose that merely references an
+ * angle ID is not reported.
+ */
+export function checkClarificationAngles(markdown: string, out: ValidationResult): void {
+  const found = [
+    ...new Set([...markdown.matchAll(/ANG-\d{2}\b/g)].map((match) => match[0])),
+  ];
+  if (found.length === 0) {
+    out.warnings.push("未提供澄清角度覆盖表（ANG-01～ANG-14）。");
+    return;
+  }
+  const missing = CLARIFICATION_ANGLE_IDS.filter((id) => !found.includes(id));
+  if (missing.length > 0) {
+    out.warnings.push(
+      `澄清角度覆盖不完整：缺少 ${missing.join("、")}（应逐项回答或写不适用+理由）。`,
+    );
+  }
+  const unknown = found.filter((id) => !CLARIFICATION_ANGLE_IDS.includes(id));
+  if (unknown.length > 0) {
+    out.warnings.push(
+      `澄清角度编号未知：${unknown.join("、")}（有效范围 ANG-01～ANG-14）。`,
+    );
+  }
+  for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
+    if (!/^\s*\|/.test(line) || !/ANG-\d{2}/.test(line)) continue;
+    if (/不适用/.test(line)) continue;
+    if (angleConclusionText(line).length < 2) {
+      const id = /ANG-\d{2}/.exec(line)?.[0] ?? "ANG-??";
+      out.warnings.push(`${id} 未给出结论或不适合理由。`);
+    }
+  }
+}
+
+/** Same coverage rule for the merged simple design, where the table may live in §1.1 or §7. */
+export function checkSimpleDesignAngles(markdown: string, out: ValidationResult): void {
+  checkClarificationAngles(markdown, out);
+}
+
 export interface ClarificationData {
   requirements: string[];
   nfrIndicators: string[];
@@ -304,6 +368,8 @@ export function validateClarification(
       out.errors.push("至少需要一个适用的 NFR 指标。");
     }
   }
+
+  checkClarificationAngles(markdown, out);
 
   out.data = { requirements, nfrIndicators } satisfies ClarificationData;
   return out;
@@ -965,6 +1031,7 @@ export function validateSimpleDesign(markdown: string): ValidationResult {
   }
 
   checkTechStackConfirmation(markdown, out);
+  checkSimpleDesignAngles(markdown, out);
 
   out.data = {
     requirements,

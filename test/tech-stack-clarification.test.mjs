@@ -88,8 +88,8 @@ function save(state) {
 
 /** The clarification fixture plus the proposer-confirmed tech-stack chapter. */
 const CONFIRMED_CLARIFICATION = clarificationMd.replace(
-  "## 8. 范围冻结声明",
-  `## 8. 技术栈与运行环境（需求提出人确认）
+  "## 9. 范围冻结声明",
+  `## 9. 技术栈与运行环境（需求提出人确认）
 
 - 技术栈：Python 3.11 标准库
 - 运行时版本：Python 3.11
@@ -97,13 +97,13 @@ const CONFIRMED_CLARIFICATION = clarificationMd.replace(
 - 确认人：需求提出人
 - 确认时间：2026-12-03
 
-## 9. 范围冻结声明`,
+## 10. 范围冻结声明`,
 );
 
 /** The same chapter without any confirmation wording. */
 const UNCONFIRMED_CLARIFICATION = CONFIRMED_CLARIFICATION.replace(
-  "## 8. 技术栈与运行环境（需求提出人确认）",
-  "## 8. 技术栈",
+  "## 9. 技术栈与运行环境（需求提出人确认）",
+  "## 9. 技术栈",
 ).replace("- 确认人：需求提出人\n- 确认时间：2026-12-03\n", "");
 
 // ------------------------------------------------------------------ 1. clarifier asks, never decides
@@ -279,15 +279,17 @@ test("a simple design without a tech-stack record only warns", () => {
 
 test("the clarification and simple-review checklists gain the tech-stack items", () => {
   const clarificationIds = CHECKLISTS.clarification.map((item) => item.id);
-  assert.equal(clarificationIds.at(-1), "CL-11", "CL-11 is appended last");
-  const cl11 = CHECKLISTS.clarification.at(-1);
+  assert.equal(clarificationIds.at(-1), "CL-12", "CL-12 (angles) follows CL-11");
+  const cl11 = CHECKLISTS.clarification.find((item) => item.id === "CL-11");
+  assert.ok(cl11, "the tech-stack item stays in the checklist");
   assert.match(cl11.item, /技术栈/);
   assert.match(cl11.item, /阻塞问题/);
   assert.match(cl11.item, /推荐项与理由/);
 
   const simpleIds = CHECKLISTS["simple-design"].map((item) => item.id);
-  assert.equal(simpleIds.at(-1), "SM-07", "SM-07 is appended last");
-  const sm07 = CHECKLISTS["simple-design"].at(-1);
+  assert.equal(simpleIds.at(-1), "SM-08", "SM-08 (angles) follows SM-07");
+  const sm07 = CHECKLISTS["simple-design"].find((item) => item.id === "SM-07");
+  assert.ok(sm07, "the tech-stack item stays in the checklist");
   assert.match(sm07.item, /需求提出人确认的技术栈/);
   assert.match(sm07.item, /§1\.1/);
   assert.match(sm07.item, /与实现一致/);
@@ -297,7 +299,7 @@ test("the clarification and simple-review checklists gain the tech-stack items",
   // The reviewer brief carries the new item, so the reviewer can actually cover it.
   const simpleState = save({ ...stateFor(makeDir()), mode: "simple", stage: "simple_review" });
   assert.match(service.briefText(simpleState, "req-quality-reviewer"), /\[SM-07\]/);
-  assert.match(STAGE_BRIEFS.simple_review, /SM-01\.\.SM-07/);
+  assert.match(STAGE_BRIEFS.simple_review, /SM-01\.\.SM-08/);
 });
 
 test("a review submission covers CL-11 and rejects a checklist that omits it", async () => {
