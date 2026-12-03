@@ -105,19 +105,63 @@ function checkAmbiguity(markdown: string, out: ValidationResult): void {
   }
 }
 
+/**
+ * Markdown with every 「技术栈」 chapter removed.
+ *
+ * The confirmed stack now belongs in the clarification's 「技术栈与运行环境（需求提出人确认）」chapter,
+ * so that chapter is not scanned by the denylist: recording the proposer's stack there is required,
+ * while deciding a stack anywhere else is still an error.
+ */
+function withoutTechStackSections(markdown: string): string {
+  const kept: string[] = [];
+  let skipping = false;
+  for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
+    if (/^##\s+/.test(line)) skipping = normalizeTitle(line).includes("技术栈");
+    if (!skipping) kept.push(line);
+  }
+  return kept.join("\n");
+}
+
 function checkTechStack(
   markdown: string,
   out: ValidationResult,
   denylist: string[],
 ): void {
+  const scoped = withoutTechStackSections(markdown);
   for (const term of denylist) {
     const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const regex = /^[A-Za-z0-9.+#]+$/.test(term)
       ? new RegExp(`(^|[^A-Za-z0-9])${escaped}([^A-Za-z0-9]|$)`, "i")
       : new RegExp(escaped, "i");
-    if (regex.test(markdown)) {
-      out.errors.push(`澄清阶段不应涉及技术栈选型，命中：“${term}”。`);
+    if (regex.test(scoped)) {
+      out.errors.push(
+        `澄清阶段不得自行替需求提出人决定技术栈；技术栈应记录在 §技术栈与运行环境（需求提出人确认）。命中：“${term}”。`,
+      );
     }
+  }
+}
+
+const TECH_STACK_MISSING_WARNING =
+  "未记录需求提出人确认的技术栈；请先向需求提出人补问并记录后再进入设计。";
+const TECH_STACK_UNCONFIRMED_WARNING =
+  "技术栈小节存在，但没有「确认」记录（确认人/确认时间）；请先向需求提出人补问再进入设计。";
+
+/**
+ * Soft check: a clarification (or the merged simple design) records the proposer-confirmed stack.
+ *
+ * Warning only, never an error: requirements already in flight and the existing fixtures predate the
+ * rule, and blocking them mid-stage would break the workflow the change is meant to improve.
+ */
+function checkTechStackConfirmation(markdown: string, out: ValidationResult): void {
+  const section = findSection(markdown, ["技术栈与运行环境", "技术栈"]);
+  const hasKeyword = /技术栈/.test(markdown);
+  if (!section && !hasKeyword) {
+    out.warnings.push(TECH_STACK_MISSING_WARNING);
+    return;
+  }
+  const scope = section ? `${section.title}\n${section.body}` : markdown;
+  if (!/确认/.test(scope)) {
+    out.warnings.push(TECH_STACK_UNCONFIRMED_WARNING);
   }
 }
 
@@ -184,6 +228,7 @@ export function validateClarification(
 
   checkAmbiguity(markdown, out);
   checkTechStack(markdown, out, denylist);
+  checkTechStackConfirmation(markdown, out);
 
   const prototype = sectionText(markdown, ["功能原型"]);
   if (prototype.trim().length < 30) {
@@ -773,7 +818,8 @@ export interface SimpleDesignData {
  * (background, REQ table, out-of-scope, prototype, minimal design notes, >=4 NFR rows with design
  * responses, assumptions/risks, traceability + freeze declaration) and nothing more. Standard-mode
  * depth (DFX breakdown, WB/DTC case sets, per-interface error codes, a full state-machine table) is
- * explicitly NOT required. Choosing a tech stack is allowed here.
+ * explicitly NOT required. The tech stack is not the designer's choice: it is the proposer-confirmed
+ * stack recorded in §1.1, and a missing/unconfirmed record is a warning (never an error).
  */
 export function validateSimpleDesign(markdown: string): ValidationResult {
   const out = result();
@@ -917,6 +963,8 @@ export function validateSimpleDesign(markdown: string): ValidationResult {
   if (!/风险/.test(assumptions)) {
     out.errors.push("假设、风险与应对必须包含风险与应对说明。");
   }
+
+  checkTechStackConfirmation(markdown, out);
 
   out.data = {
     requirements,

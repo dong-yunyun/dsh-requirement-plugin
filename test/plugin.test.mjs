@@ -605,7 +605,7 @@ test('req_mode switches a fresh requirement into simple mode', async () => {
   const brief = await host.callTool(lead, 'req_brief', { role: 'req-designer-p2' })
   assert.match(brief, /轻量/)
   assert.match(brief, /200 行/)
-  assert.match(brief, /SM-0[1-6]/)
+  assert.match(brief, /SM-0[1-7]/)
   assert.match(brief, /执行模式：简易/)
 })
 

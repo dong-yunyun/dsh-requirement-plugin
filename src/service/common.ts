@@ -461,6 +461,18 @@ export function briefText(state: RequirementState, role: Role): string {
       "只做本角色产出，不越权修改其他交付件，不推进阶段。",
       "使用 req_artifact 提交交付件；校验失败按错误修正后重试。",
     );
+    if (role === "req-clarifier") {
+      instructions.push(
+        "提交澄清件前必须先问技术栈：把「预期编码技术栈」作为阻塞问题（req_question(action=\"add\")，由主控转达），给出 2–4 个候选 + 1 个推荐项 + 推荐理由，并把答复写入澄清件 §技术栈与运行环境（需求提出人确认）；不得自行替提出人决定。",
+      );
+    }
+    if (role === "req-designer-p1" || role === "req-designer-p2") {
+      instructions.push(
+        executionMode(state) === "simple"
+          ? "技术栈以 simple-design §1.1「技术栈（需求提出人确认）」为准；未覆盖时通过主控向提出人补问，不得默认沿用或自行选择。"
+          : "技术栈以澄清件 §技术栈与运行环境（需求提出人确认）为准；未记录时先反馈主控补问，不得自行决定或更换。",
+      );
+    }
     if (stage === "simple_design") {
       instructions.push(
         "简易模式：用 req_artifact(kind=simple-design) 提交一份轻量合并设计（design-simple.md，8 节、建议 ≤200 行、NFR ≥4 类），不要另行提交澄清件/可行性/design-p1/design-p2，也不要做标准模式的完整 DFX/WB/DTC/逐接口错误码。",
@@ -508,7 +520,8 @@ export function briefText(state: RequirementState, role: Role): string {
     "## 禁止事项",
     "- 不要新增未在澄清件中的功能。",
     "- 不要绕过评审或门禁。",
-    "- 不要在澄清件中做技术栈选型。",
+    "- 澄清阶段：不得自行替需求提出人决定技术栈，但必须把「预期编码技术栈」列为对提出人的阻塞问题（含 2–4 个候选与推荐项理由）并记录答复。",
+    "- 设计/开发阶段：必须遵循澄清件（简易模式为 design-simple.md §1.1）已确认的技术栈，偏离必须写明理由并经评审。",
     "- 不要把项目细节写入通用改进项。",
   ]
     .filter((line) => line !== "")
