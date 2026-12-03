@@ -4,8 +4,7 @@ import type { RequirementState, Role, Stage } from "../types.js";
 import type { ChecklistItem } from "../constants.js";
 import {
   ARTIFACT_FILE,
-  CHECKLISTS,
-  checklistKeyForStage,
+  checklistForStage,
   ROLE,
   ROLE_TOOLCHAIN,
   TOOLCHAIN_FALLBACK,
@@ -208,9 +207,10 @@ export function statusText(state: RequirementState): string {
     .join("\n");
 }
 
-function stageChecklist(stage: Stage): ChecklistItem[] {
-  const key = checklistKeyForStage(stage);
-  return key ? CHECKLISTS[key] ?? [] : [];
+function stageChecklist(state: RequirementState, stage: Stage): ChecklistItem[] {
+  // A simple-mode stage must not hand its reviewer standard-mode wording for an artifact that will
+  // never exist; the wording follows `executionMode`, never the files on disk.
+  return checklistForStage(stage, executionMode(state));
 }
 
 /** Simple mode has a merged-design variant of the test-plan template (standard output unchanged). */
@@ -375,7 +375,7 @@ export function briefText(state: RequirementState, role: Role): string {
   const meta = STAGE_META[stage];
   const isReviewer = (meta.reviewers ?? []).includes(role);
   const template = isReviewer ? undefined : artifactTemplate(state, stage);
-  const checklist = stageChecklist(stage);
+  const checklist = stageChecklist(state, stage);
   const stageBrief =
     executionMode(state) === "simple"
       ? STAGE_BRIEFS_SIMPLE[stage] ?? STAGE_BRIEFS[stage]

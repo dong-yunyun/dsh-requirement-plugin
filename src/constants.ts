@@ -866,6 +866,31 @@ export function checklistKeyForStage(stage: Stage): string | undefined {
   return undefined;
 }
 
+/**
+ * Simple-mode wording for the checklist items that name a design artifact.
+ *
+ * Only the text changes: IDs, count and order stay identical to the standard list, so both modes
+ * submit the same structured checklist contract. Anything not overridden keeps its standard text, and
+ * standard mode never reads this table.
+ */
+const CHECKLIST_SIMPLE_ITEM_OVERRIDES: Record<string, Record<string, string>> = {
+  "code-review": {
+    "CR-01": "代码实现简易设计件（design-simple.md）与需求",
+  },
+};
+
+/** One stage's checklist, worded for the execution mode that stage runs in. */
+export function checklistForStage(stage: Stage, mode: "standard" | "simple"): ChecklistItem[] {
+  const key = checklistKeyForStage(stage);
+  if (!key) return [];
+  const base = CHECKLISTS[key] ?? [];
+  const overrides = mode === "simple" ? CHECKLIST_SIMPLE_ITEM_OVERRIDES[key] : undefined;
+  if (!overrides) return base;
+  return base.map((item) =>
+    overrides[item.id] === undefined ? item : { ...item, item: overrides[item.id] },
+  );
+}
+
 export const ROLE_TOOLCHAIN: Record<Role, string[]> = {
   "req-lead": [
     "ci_status：确认 ast-grep/CodeGraph 是否可用",

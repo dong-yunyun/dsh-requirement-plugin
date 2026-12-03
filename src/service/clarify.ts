@@ -294,6 +294,9 @@ function allowedArtifacts(stage: RequirementState["stage"]): ArtifactKind[] {
       return ["dev-report", "agents-guide"];
     case "test_design":
     case "test_code_review":
+      // Neither stage gates AGENTS.md consistency, so the guide has nothing to rework here: the
+      // allow-list stays exactly the test deliverables the stage authors.
+      return ["test-plan", "test-report"];
     case "testing":
       // `testing` also runs the AGENTS.md consistency gate (CR-10), so the same re-submission rule
       // applies there: an out-of-sync guide would otherwise be unfixable inside the stage.

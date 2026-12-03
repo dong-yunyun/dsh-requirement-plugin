@@ -7,7 +7,7 @@ import type {
   Severity,
   Stage,
 } from "../types.js";
-import { CHECKLISTS, REVIEW_STAGES, STAGE_META, checklistKeyForStage } from "../constants.js";
+import { checklistForStage, REVIEW_STAGES, STAGE_META } from "../constants.js";
 import {
   latestReview,
   loadState,
@@ -18,7 +18,7 @@ import {
   withState,
   writeGenerated,
 } from "../store.js";
-import { nowIso } from "../util.js";
+import { executionMode, nowIso } from "../util.js";
 import {
   canAdvance,
   currentReviewHash,
@@ -128,8 +128,9 @@ export async function reviewSubmit(
   const currentHash = currentReviewHash(state, input.stage, artifactKind);
   if (!currentHash) throw new Error("缺少被评审交付件，无法评审。");
   if (!input.summary?.trim()) throw new Error("评审摘要不能为空。");
-  const checklistKey = checklistKeyForStage(input.stage);
-  const requiredChecklist = checklistKey ? CHECKLISTS[checklistKey] ?? [] : [];
+  // The same mode-worded list the brief hands the reviewer, so the text it approved is the text
+  // stored with the review.
+  const requiredChecklist = checklistForStage(input.stage, executionMode(state));
   if (requiredChecklist.length === 0) {
     throw new Error(`评审阶段 ${input.stage} 未配置检查清单。`);
   }
