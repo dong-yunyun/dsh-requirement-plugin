@@ -127,7 +127,9 @@ export async function changeAction(
           simple
             ? "已重新进入简易设计阶段（simple_design）；下游交付件已失效，执行模式保持简易。"
             : "已重新进入澄清阶段；下游交付件已失效。",
-          "下一步：澄清人更新澄清件，完成澄清评审后由主控关闭 CR。",
+          simple
+            ? "下一步：设计人（req-designer-p2）更新简易设计，完成简易评审（simple_review）后由主控关闭 CR。"
+            : "下一步：澄清人更新澄清件，完成澄清评审后由主控关闭 CR。",
         ].join("\n");
       }
 

@@ -278,9 +278,21 @@ export function buildReviewMaterial(
     // Defence in depth: nothing from a later stage can ever enter a review delivery.
     return file === undefined || isArtifactInScope(file, stage);
   });
-  const sources: string[] = ["state.json", "requirement.md", "qa.md"];
+  const qaFile = requirementFile(state.controlDir, state.id, "qa.md");
+  // The Q&A record only exists once a question was raised. Simple mode has no clarifying stage, so
+  // listing `qa.md` unconditionally would report a missing artifact that was never meant to exist.
+  const hasQa = existsSync(qaFile);
+  const sources: string[] = [
+    "state.json",
+    "requirement.md",
+    ...(hasQa ? ["qa.md"] : []),
+  ];
   const blocks: string[] = [];
-  const archivedFiles = ["requirement.md", "qa.md", ...designated.map((source) => ARTIFACT_FILE[source.kind])];
+  const archivedFiles = [
+    "requirement.md",
+    ...(hasQa ? ["qa.md"] : []),
+    ...designated.map((source) => ARTIFACT_FILE[source.kind]),
+  ];
 
   const reviewedFile = meta?.artifact
     ? path.basename(artifactFile(state.controlDir, state.id, meta.artifact))
@@ -298,7 +310,7 @@ export function buildReviewMaterial(
       `- 评审阶段：${stage}（${meta?.label ?? stage}）`,
       `- 你的角色：${ROLE_LABEL[reviewer] ?? reviewer}（${reviewer}）`,
       `- 被评审交付件：${reviewedFile} sha256=${reviewedHash}`,
-      `- 材料清单：原始需求、澄清问答、${designated.map((item) => item.title).join("、")}${
+      `- 材料清单：原始需求、${hasQa ? "澄清问答" : "（无澄清问答）"}、${designated.map((item) => item.title).join("、")}${
         stage === "code_review" ? "、代码改动 diff、AGENTS.md、验证证据" : ""
       }${stage === "test_code_review" ? "、测试代码 diff、全量改动文件路径" : ""}、归档状态`,
       "- 阶段边界：材料只包含本阶段及之前阶段的产物；后续阶段的设计、开发与测试产物不在评审范围内。",
@@ -333,7 +345,7 @@ export function buildReviewMaterial(
   }
 
   blocks.push(section("原始需求（requirement.md）", readText(requirementFile(state.controlDir, state.id, "requirement.md"))));
-  blocks.push(section("澄清问答（qa.md）", readText(requirementFile(state.controlDir, state.id, "qa.md"))));
+  blocks.push(section("澄清问答（qa.md）", hasQa ? readText(qaFile) : undefined));
 
   for (const source of designated) {
     const file = path.basename(artifactFile(state.controlDir, state.id, source.kind));
@@ -468,7 +480,16 @@ export async function reviewInput(
     partIndex,
   );
 
-  const next = partIndex + 1;
+  // "Complete" is a property of the delivery record, not of the page just returned: a reviewer may
+  // read pages out of order, so the next page is the smallest one still missing, and the banner
+  // never claims the material is complete while a gap remains.
+  const readParts = new Set(record.partsRead);
+  const missingParts = Array.from({ length: record.totalParts }, (_, index) => index).filter(
+    (index) => !readParts.has(index),
+  );
+  const nextPart = missingParts[0];
+  const complete =
+    record.partsRead.length === record.totalParts && missingParts.length === 0;
   const header = [
     stage === ANALYSIS_STAGE
       ? `[评审输入] 生命周期摘要 · ${stage}（${STAGE_META[stage]?.label ?? stage}）`
@@ -476,9 +497,9 @@ export async function reviewInput(
     `- 第 ${partIndex + 1}/${parts.length} 页，每页约 ${pageChars} 字符，全文 ${material.text.length} 字符`,
     `- 材料摘要 sha256=${record.digest.slice(0, 16)}`,
     `- 已取页：${record.partsRead.map((page) => page + 1).join("、") || "-"}`,
-    parts.length > 1 && next < parts.length
-      ? `- 继续取：req_review_input({"part": ${next}})`
-      : "- 材料已取完，可以开始评审",
+    complete
+      ? "- 材料已取完，可以开始评审"
+      : `- 继续取：req_review_input({"part": ${nextPart}})`,
     "",
     "",
   ].join("\n");

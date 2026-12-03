@@ -70,7 +70,9 @@ export async function questionAction(
       id,
       { actor: context.agent, action: "clarification.questions.add" },
       (state) => {
-        assertStage(state, ["clarifying", "clarification_review"]);
+        // Simple mode owns no clarifying stage, so a question raised while the merged design is
+        // being written must also be recordable there (otherwise it could never be asked).
+        assertStage(state, ["clarifying", "clarification_review", "simple_design"]);
         const questions = input.questions ?? [];
         if (questions.length === 0) throw new Error("至少提供一个澄清问题。");
         for (const question of questions) {
@@ -104,7 +106,14 @@ export async function questionAction(
     { actor: context.agent, action: "clarification.questions.answer" },
     (state) => {
       assertLeadSession(state, context);
-      assertStage(state, ["clarifying", "clarification_review"]);
+      // Answers stay recordable through the simple-mode design/review stages that replaced the
+      // clarifying stage; `clarifying` / `clarification_review` are unchanged.
+      assertStage(state, [
+        "clarifying",
+        "clarification_review",
+        "simple_design",
+        "simple_review",
+      ]);
       const answers = input.answers ?? [];
       if (answers.length === 0) throw new Error("至少提供一条回答。");
       const ambiguous = /随便|都行|你定|你们定|按你说的|不知道|不确定|无所谓|看情况/;
@@ -129,11 +138,14 @@ export async function questionAction(
         state.blockedOn = null;
       }
       writeQa(state);
+      const simpleStage = state.stage === "simple_design" || state.stage === "simple_review";
       return [
         `已记录 ${answers.length} 条回答。`,
         `剩余未回答阻塞问题：${open.length}`,
         open.length === 0
-          ? "下一步：主控向需求提出人确认范围与约束，然后调用 req_scope_confirm。"
+          ? simpleStage
+            ? "下一步：设计人（req-designer-p2）按回答更新简易设计（simple-design）并提交；统一评审通过后由主控推进。"
+            : "下一步：主控向需求提出人确认范围与约束，然后调用 req_scope_confirm。"
           : "请继续追问剩余问题。",
       ].join("\n");
     },
@@ -365,7 +377,12 @@ export async function artifactAction(
           current.testCodeFingerprint = "no-test-code";
         }
       }
-      if (input.kind === "design-p1" || input.kind === "design-p2" || input.kind === "test-plan") {
+      if (
+        input.kind === "design-p1" ||
+        input.kind === "design-p2" ||
+        input.kind === "simple-design" ||
+        input.kind === "test-plan"
+      ) {
         writeTraceability(current);
       }
       // Documents are versioned assets: mirror them into the code repository and commit them, so

@@ -15,9 +15,16 @@ import {
   STAGE_META,
   TEMPLATES,
 } from "../constants.js";
-import { canAdvance, executionMode, nextStage } from "../gates.js";
+import {
+  canAdvance,
+  currentReviewHash,
+  executionMode,
+  isReviewStage,
+  nextStage,
+} from "../gates.js";
 import {
   artifactFile,
+  latestReview,
   openFindings,
   readArtifact,
   requirementFile,
@@ -80,6 +87,32 @@ export function assertStageAuthor(state: RequirementState, role: Role): void {
   }
 }
 
+/**
+ * Reviewers of the current review stage that have not yet approved the current deliverable.
+ *
+ * "Pending" is exactly the set a review gate would block on: no submission yet, a
+ * `changes_requested` decision, or an approval bound to an older hash. Listing them keeps the
+ * status banner pointing at the people who still have work to do instead of at the author.
+ */
+function pendingReviewers(state: RequirementState): Role[] {
+  const meta = STAGE_META[state.stage];
+  const reviewers = meta.reviewers ?? [];
+  if (reviewers.length === 0) return [];
+  const currentHash = meta.artifact
+    ? currentReviewHash(state, state.stage, meta.artifact)
+    : undefined;
+  const review = latestReview(state, state.stage);
+  return reviewers.filter((reviewer) => {
+    const submissions = (review?.submissions ?? [])
+      .filter((submission) => submission.reviewer === reviewer)
+      .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
+    const latest = submissions[submissions.length - 1];
+    if (!latest) return true;
+    if (latest.decision !== "approved") return true;
+    return !currentHash || latest.artifactHash !== currentHash;
+  });
+}
+
 export function statusText(state: RequirementState): string {
   let checkText = "";
   try {
@@ -101,7 +134,30 @@ export function statusText(state: RequirementState): string {
     .filter(Boolean)
     .map((artifact) => `- ${artifact!.kind}: ${artifact!.path} (${artifact!.sha256.slice(0, 12)})`)
     .join("\n");
-  const nextRole = STAGE_META[state.stage].author;
+  // In a review stage the next actor is the reviewer who has not approved yet; the author only
+  // appears once the review is approved but open findings still need a rework.
+  const reviewStage = isReviewStage(state.stage);
+  const awaiting = reviewStage ? pendingReviewers(state) : [];
+  const author = STAGE_META[state.stage].author;
+  const reworkRole =
+    reviewStage && awaiting.length === 0 && openFindings(state, state.stage).length > 0
+      ? author
+      : undefined;
+  const reviewDone = reviewStage && awaiting.length === 0 && !reworkRole;
+  const nextRoles: Role[] = reviewStage
+    ? awaiting.length > 0
+      ? awaiting
+      : reworkRole
+        ? [reworkRole]
+        : []
+    : author
+      ? [author]
+      : [];
+  const nextRoleText = nextRoles.length
+    ? nextRoles.map((role) => `${role}（${ROLE_LABEL[role]}）`).join("、")
+    : reviewDone
+      ? "(评审已通过，等待主控推进)"
+      : "(无)";
   return [
     `# 需求状态 ${state.id}`,
     "",
@@ -114,7 +170,7 @@ export function statusText(state: RequirementState): string {
     `- 控制目录：${state.controlDir}`,
     `- 代码目录：${state.codeDir}`,
     `- 设计归档：${state.controlDir}/docs/${state.id}`,
-    `- 当前角色：${nextRole ? `${nextRole}（${ROLE_LABEL[nextRole]}）` : "(无)"}`,
+    `- 当前角色：${nextRoleText}`,
     `- 下一阶段：${nextStage(state) ?? "(无)"}`,
     state.blockedOn ? `- 等待真人：${state.blockedOn}` : "",
     "",
@@ -142,9 +198,11 @@ export function statusText(state: RequirementState): string {
       : "- 暂无",
     "",
     "## 下一步",
-    nextRole
-      ? `调用 req_brief 获取 ${nextRole} 的角色简报；完成后由主控调用 req_advance。`
-      : "需求已结束。",
+    nextRoles.length
+      ? `调用 req_brief 获取 ${nextRoles.join("、")} 的角色简报；完成后由主控调用 req_advance。`
+      : reviewDone
+        ? "评审已通过：请主控调用 req_advance 推进到下一阶段。"
+        : "需求已结束。",
   ]
     .filter(Boolean)
     .join("\n");
@@ -558,15 +616,18 @@ function rowCell(row: Record<string, string>, name: string): string {
 }
 
 export function traceabilityMarkdown(state: RequirementState): string {
-  const clarification = readArtifact(state.controlDir, state.id, "clarification") ?? "";
-  const p1 = readArtifact(state.controlDir, state.id, "design-p1") ?? "";
-  const p2 = readArtifact(state.controlDir, state.id, "design-p2") ?? "";
+  // The execution mode alone decides the source. Never infer simple mode from "clarification and
+  // design-p1 happen to be missing": in standard mode that would silently substitute the merged
+  // design for the required deliverables.
+  const simple = executionMode(state) === "simple";
+  const clarification = simple ? "" : (readArtifact(state.controlDir, state.id, "clarification") ?? "");
+  const p1 = simple ? "" : (readArtifact(state.controlDir, state.id, "design-p1") ?? "");
+  const p2 = simple ? "" : (readArtifact(state.controlDir, state.id, "design-p2") ?? "");
   const testPlan = readArtifact(state.controlDir, state.id, "test-plan") ?? "";
   // Simple mode has no clarification/design-p1; the merged design is then the REQ/FP/TP source.
-  const simpleDesign =
-    clarification.trim().length > 0 || p1.trim().length > 0
-      ? ""
-      : (readArtifact(state.controlDir, state.id, "simple-design") ?? "");
+  const simpleDesign = simple
+    ? (readArtifact(state.controlDir, state.id, "simple-design") ?? "")
+    : "";
   const simpleData = simpleDesign ? validateSimpleDesign(simpleDesign) : undefined;
 
   const reqs = simpleData
@@ -583,7 +644,13 @@ export function traceabilityMarkdown(state: RequirementState): string {
   const mods = (p2Data.data?.mods as string[] | undefined) ?? [];
   const wbs = (p2Data.data?.wbs as string[] | undefined) ?? [];
   const dtcs = (p2Data.data?.dtcs as string[] | undefined) ?? [];
-  const tpData = validateTestPlan(testPlan, clarification, p1, simpleDesign || undefined);
+  const tpData = validateTestPlan(
+    testPlan,
+    clarification,
+    p1,
+    simpleDesign || undefined,
+    simple ? "simple" : "standard",
+  );
   const tcs = (tpData.data?.tcs as string[] | undefined) ?? [];
 
   // Standard mode reads the FP/TP tables of design-p1; simple mode has a single FP→TP table in the

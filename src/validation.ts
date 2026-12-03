@@ -1,5 +1,6 @@
 import type {
   ArtifactKind,
+  ExecutionMode,
   RequirementState,
   Severity,
 } from "./types.js";
@@ -9,6 +10,7 @@ import {
   NFR_CATEGORIES,
 } from "./constants.js";
 import {
+  executionMode,
   extractIds,
   findSection,
   normalizeTitle,
@@ -965,23 +967,21 @@ interface TestRegistry {
 }
 
 /**
- * The REQ/TP/NFR registry a test artifact is checked against.
+ * The REQ/TP/NFR registry a test artifact is checked against, chosen by execution mode alone.
  *
  * Standard mode derives it from `clarification` (REQ + NFR) and `design-p1` (TP). Simple mode has
  * neither file: the merged `simple-design` carries both the REQ table and the FP→TP table, so it is
- * the registry source there. `simpleDesignMarkdown` is only supplied when both standard sources are
- * absent, which keeps the standard path unchanged and narrows the fallback to exactly the missing
- * case. The rules themselves are untouched: unknown TP/REQ still fail.
+ * the registry source there. The mode is passed in from `executionMode(state)`; it is never inferred
+ * from which file happens to exist. The rules themselves are untouched: unknown TP/REQ still fail.
  */
 function testRegistry(
   clarificationMarkdown: string,
   p1Markdown: string,
-  simpleDesignMarkdown?: string,
+  simpleDesignMarkdown: string | undefined,
+  mode: ExecutionMode,
 ): TestRegistry {
-  const standardSourcesPresent =
-    clarificationMarkdown.trim().length > 0 || p1Markdown.trim().length > 0;
-  if (!standardSourcesPresent && simpleDesignMarkdown !== undefined) {
-    const simple = validateSimpleDesign(simpleDesignMarkdown);
+  if (mode === "simple") {
+    const simple = validateSimpleDesign(simpleDesignMarkdown ?? "");
     return {
       requirements: (simple.data?.requirements as string[] | undefined) ?? [],
       tps: (simple.data?.tps as string[] | undefined) ?? [],
@@ -997,11 +997,34 @@ function testRegistry(
   };
 }
 
+/**
+ * Error text when the mode's registry deliverable is missing.
+ *
+ * Standard mode must fail loudly instead of quietly validating against a stray `simple-design`;
+ * simple mode must say which merged design is absent. Returns `undefined` when the source is there.
+ */
+function missingRegistrySource(
+  mode: ExecutionMode,
+  clarificationMarkdown: string,
+  p1Markdown: string,
+  simpleDesignMarkdown: string | undefined,
+): string | undefined {
+  if (mode === "simple") {
+    return (simpleDesignMarkdown ?? "").trim().length > 0
+      ? undefined
+      : "缺少简易设计交付件（simple-design），无法确定测试注册表。";
+  }
+  return clarificationMarkdown.trim().length > 0 || p1Markdown.trim().length > 0
+    ? undefined
+    : "缺少标准交付件（clarification / design-p1）：标准模式不能改用 simple-design 充当测试注册表。";
+}
+
 export function validateTestPlan(
   markdown: string,
   clarificationMarkdown: string,
   p1Markdown: string,
-  simpleDesignMarkdown?: string,
+  simpleDesignMarkdown: string | undefined,
+  mode: ExecutionMode,
 ): ValidationResult {
   const out = result();
   requireSections(
@@ -1014,7 +1037,19 @@ export function validateTestPlan(
     ],
     out,
   );
-  const registry = testRegistry(clarificationMarkdown, p1Markdown, simpleDesignMarkdown);
+  const missingSource = missingRegistrySource(
+    mode,
+    clarificationMarkdown,
+    p1Markdown,
+    simpleDesignMarkdown,
+  );
+  if (missingSource) out.errors.push(missingSource);
+  const registry = testRegistry(
+    clarificationMarkdown,
+    p1Markdown,
+    simpleDesignMarkdown,
+    mode,
+  );
   const requirements = registry.requirements;
   const nfrIndicators = registry.nfrIndicators;
   const tps = registry.tps;
@@ -1101,18 +1136,32 @@ export function validateTestReport(
     out,
   );
 
+  // The execution mode decides the registry source; a standard-mode report may never be checked
+  // against a stray merged design, and a simple-mode one never against absent standard artifacts.
+  const mode = executionMode(state);
   const clarificationMarkdown =
-    readArtifact(state.controlDir, state.id, "clarification") ?? "";
-  const p1Markdown = readArtifact(state.controlDir, state.id, "design-p1") ?? "";
+    mode === "simple"
+      ? ""
+      : (readArtifact(state.controlDir, state.id, "clarification") ?? "");
+  const p1Markdown =
+    mode === "simple" ? "" : (readArtifact(state.controlDir, state.id, "design-p1") ?? "");
   const simpleDesignMarkdown =
-    clarificationMarkdown.trim().length > 0 || p1Markdown.trim().length > 0
-      ? undefined
-      : (readArtifact(state.controlDir, state.id, "simple-design") ?? undefined);
+    mode === "simple"
+      ? (readArtifact(state.controlDir, state.id, "simple-design") ?? undefined)
+      : undefined;
+  const missingSource = missingRegistrySource(
+    mode,
+    clarificationMarkdown,
+    p1Markdown,
+    simpleDesignMarkdown,
+  );
+  if (missingSource) out.errors.push(missingSource);
   const testPlan = validateTestPlan(
     testPlanMarkdown,
     clarificationMarkdown,
     p1Markdown,
     simpleDesignMarkdown,
+    mode,
   );
   const tcs = (testPlan.data?.tcs as string[] | undefined) ?? [];
   const resultRows = tableRows(markdown, ["用例结果"]);
@@ -1141,6 +1190,7 @@ export function validateTestReport(
     clarificationMarkdown,
     p1Markdown,
     simpleDesignMarkdown,
+    mode,
   ).nfrIndicators;
   const nfrSection = sectionText(markdown, ["NFR 验证结果"]);
   if (nfrIndicators.length > 0) {
@@ -1249,14 +1299,18 @@ export function validateArtifact(
     case "agents-guide":
       return validateAgentsGuide(content);
     case "test-plan": {
-      const clarification = readArtifact(state.controlDir, state.id, "clarification") ?? "";
-      const p1 = readArtifact(state.controlDir, state.id, "design-p1") ?? "";
-      // Simple mode has no clarification/design-p1; only then is the merged design the registry.
+      // The execution mode alone selects the registry source (never simple-design as a fallback for
+      // a standard-mode requirement that is missing its own deliverables).
+      const mode = executionMode(state);
+      const clarification =
+        mode === "simple" ? "" : (readArtifact(state.controlDir, state.id, "clarification") ?? "");
+      const p1 =
+        mode === "simple" ? "" : (readArtifact(state.controlDir, state.id, "design-p1") ?? "");
       const simpleDesign =
-        clarification.trim().length > 0 || p1.trim().length > 0
-          ? undefined
-          : (readArtifact(state.controlDir, state.id, "simple-design") ?? undefined);
-      return validateTestPlan(content, clarification, p1, simpleDesign);
+        mode === "simple"
+          ? (readArtifact(state.controlDir, state.id, "simple-design") ?? undefined)
+          : undefined;
+      return validateTestPlan(content, clarification, p1, simpleDesign, mode);
     }
     case "test-report":
       return validateTestReport(

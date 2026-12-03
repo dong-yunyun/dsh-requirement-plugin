@@ -9,6 +9,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import type { RequirementState } from "./types.js";
+
+/**
+ * Execution mode of a requirement; states created before the field existed are standard.
+ *
+ * Kept in `util` (instead of `gates`) so both the gate layer and the validator can branch on it
+ * without a circular import; `gates` re-exports it for its existing callers.
+ */
+export function executionMode(state: RequirementState): "standard" | "simple" {
+  return state.mode === "simple" ? "simple" : "standard";
+}
 
 export function nowIso(): string {
   return new Date().toISOString();

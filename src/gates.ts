@@ -7,7 +7,7 @@ import {
   openFindings,
   readArtifact,
 } from "./store.js";
-import { readText, sha256 } from "./util.js";
+import { executionMode, readText, sha256 } from "./util.js";
 import {
   validateArtifact,
   validateClarification,
@@ -20,16 +20,14 @@ import {
   testCodeFingerprint,
 } from "./git.js";
 
+// `executionMode` lives in `util` so the validator can share it without importing `gates`.
+export { executionMode };
+
 export interface AdvanceCheck {
   ok: boolean;
   to?: Stage;
   blockers: string[];
   warnings: string[];
-}
-
-/** Execution mode of a requirement; states created before the field existed are standard. */
-export function executionMode(state: RequirementState): "standard" | "simple" {
-  return state.mode === "simple" ? "simple" : "standard";
 }
 
 export function nextStage(state: RequirementState): Stage | undefined {

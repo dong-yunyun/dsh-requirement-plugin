@@ -12,6 +12,7 @@ import {
   atomicWriteJson,
   atomicWrite,
   ensureDir,
+  findSection,
   monthStamp,
   normalizePattern,
   nowIso,
@@ -219,6 +220,41 @@ function extractTableColumn(
     .filter((value) => value && value !== "无" && value.length >= 2);
 }
 
+/**
+ * File paths named in the merged design's design-notes section (§5.3), e.g. `src/subtract.js`.
+ *
+ * Simple mode writes module/file notes as a bullet list rather than a table, so paths are picked
+ * from backticked tokens and from bare `src/…`-shaped words. Only path-shaped tokens qualify, so
+ * prose and code snippets such as `func(a, b)` are not turned into sensitive words.
+ */
+function extractSimpleDesignPaths(markdown: string | undefined): string[] {
+  if (!markdown) return [];
+  const section = findSection(markdown, ["设计要点"]);
+  if (!section) return [];
+  const filePath = /^(?:[A-Za-z]:)?[\\/]?(?:[\w@.$-]+[\\/])+[\w@.$-]*\.[A-Za-z0-9]+$/;
+  const directoryPath = /^(?:[\w@.$-]+[\\/])+(?:\*\*?)?$/;
+  const paths = new Set<string>();
+  for (const match of section.body.matchAll(/`([^`\n]{2,160})`/g)) {
+    const token = match[1].trim();
+    if (filePath.test(token) || directoryPath.test(token)) paths.add(token);
+  }
+  // The notes are prose, so a path may also be written without backticks.
+  for (const match of section.body.matchAll(
+    /(?:^|[\s（(、,:：])((?:[A-Za-z]:)?(?:\.{0,2}[\\/])?(?:src|tests?|lib|app|docs|scripts)[\\/][\w@.$\\/-]*\.[A-Za-z0-9]+)/g,
+  )) {
+    paths.add(match[1].trim());
+  }
+  return [...paths];
+}
+
+/**
+ * Sensitive, project-specific words that must never appear in a generic improvement item.
+ *
+ * Standard mode harvests feature names from `design-p1` and file paths from `design-p2`. Simple
+ * mode has neither: the merged `simple-design` carries the FP names (§5.1) and the file paths
+ * (§5.3), so those are added there. Existence (not the mode flag) decides, which keeps the
+ * standard-mode token set unchanged.
+ */
 export function sensitiveTokens(state: RequirementState): string[] {
   const tokens = new Set<string>();
   const add = (value?: string) => {
@@ -233,6 +269,9 @@ export function sensitiveTokens(state: RequirementState): string[] {
   for (const name of extractTableColumn(p1, ["功能点分解"], "名称")) add(name);
   const p2 = readArtifact(state.controlDir, state.id, "design-p2");
   for (const file of extractTableColumn(p2, ["模块与文件清单"], "路径")) add(file);
+  const simpleDesign = readArtifact(state.controlDir, state.id, "simple-design");
+  for (const name of extractTableColumn(simpleDesign, ["设计要点"], "名称")) add(name);
+  for (const file of extractSimpleDesignPaths(simpleDesign)) add(file);
   const clarification = readArtifact(state.controlDir, state.id, "clarification");
   if (clarification) {
     for (const req of [...clarification.matchAll(/\bREQ-\d{3}\b/g)]) add(req[0]);
