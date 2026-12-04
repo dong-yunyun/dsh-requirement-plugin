@@ -408,7 +408,13 @@ export function briefText(state: RequirementState, role: Role): string {
     if (baseline) {
       instructions.push(
         `你是「${STAGE_META[baseline.stage].label}」的作者：本次评审以上一阶段你自己的冻结产出（${baseline.files.join("、")}）为准。`,
-        "只判断被评审交付件是否忠实还原你的冻结件；不要引用、也不要假设任何后续阶段的设计产物。",
+        "只判断被评审交付件是否忠实还原你的冻结件（CR 范围内的部分还要检查是否已被正确扩展/修正）；不要引用、也不要假设任何后续阶段的设计产物。",
+        "未在 CR 范围内的冻结件保持不变；CR 打开时，CR 范围内的冻结件必须被检查是否已扩展。",
+        "CR 打开时：若被评审交付件没有就地扩展受影响模块、或没有「## 变更影响」小节，应提 major 意见。",
+      );
+    } else if (state.changes.some((change) => change.status === "open")) {
+      instructions.push(
+        "本次评审处于 CR 范围内：核对被评审设计件的「## 变更影响」矩阵，以及受影响的既有模块是否已在正文中就地扩展；缺失或只追加新章节时提 major 意见。",
       );
     }
     if (role === "req-code-reviewer") {

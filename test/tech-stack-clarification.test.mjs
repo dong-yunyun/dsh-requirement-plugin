@@ -299,7 +299,7 @@ test("the clarification and simple-review checklists gain the tech-stack items",
   // The reviewer brief carries the new item, so the reviewer can actually cover it.
   const simpleState = save({ ...stateFor(makeDir()), mode: "simple", stage: "simple_review" });
   assert.match(service.briefText(simpleState, "req-quality-reviewer"), /\[SM-07\]/);
-  assert.match(STAGE_BRIEFS.simple_review, /SM-01\.\.SM-10/);
+  assert.match(STAGE_BRIEFS.simple_review, /SM-01\.\.SM-11/);
 });
 
 test("a review submission covers CL-11 and rejects a checklist that omits it", async () => {

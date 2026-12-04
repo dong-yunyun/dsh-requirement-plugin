@@ -1995,30 +1995,82 @@ export function validateHotfixNote(markdown: string): ValidationResult {
   return out;
 }
 
+/** Section titles accepted for the CR change-impact matrix of a design artifact. */
+const CHANGE_IMPACT_SECTION_NAMES = ["变更影响", "变更影响分析", "变更影响矩阵"];
+
+const CHANGE_IMPACT_MISSING_WARNING =
+  "CR 打开但设计件缺少『变更影响』小节：请补「## 变更影响」矩阵（受影响条目 | 既有内容摘要 | 变更后内容 | 兼容性 | 需更新的既有测试）。";
+const CHANGE_IMPACT_IDS_WARNING =
+  "变更影响未列出受影响的 REQ/FP/MOD：请在「变更影响」矩阵中逐条写明受影响的既有条目。";
+const CHANGE_IMPACT_EXTEND_WARNING =
+  "变更影响未说明既有模块如何被扩展：请写明受影响的既有 MOD/文件如何就地修改/扩展（接口签名、字段、状态、错误分支、数据表）。";
+
+/**
+ * Soft check for the CR scenario: an open change request must be reflected in the design artifact.
+ *
+ * Warning only, and only while a change request is open: requirements without a CR are completely
+ * unaffected (zero warnings), so already-frozen designs stay valid. The caller decides the artifact
+ * kind; this function is applied to design deliverables only (`design-p1` / `design-p2` /
+ * `simple-design`).
+ */
+export function checkChangeImpact(
+  markdown: string,
+  state: RequirementState,
+  out: ValidationResult,
+): void {
+  const changes = state.changes ?? [];
+  if (!changes.some((change) => change.status === "open")) return;
+  const section = findSection(markdown, CHANGE_IMPACT_SECTION_NAMES);
+  if (!section) {
+    out.warnings.push(CHANGE_IMPACT_MISSING_WARNING);
+    return;
+  }
+  const text = `${section.title}\n${section.body}`;
+  if (!/\b(?:REQ|FP|MOD)-\d{3}\b/.test(text)) {
+    out.warnings.push(CHANGE_IMPACT_IDS_WARNING);
+    return;
+  }
+  const touchesModule =
+    /\bMOD-\d{3}\b/.test(text) ||
+    /[\w.-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|md)\b/.test(text) ||
+    /\bsrc[\\/]/.test(text);
+  if (touchesModule && !/(就地|修改|扩展)/.test(text)) {
+    out.warnings.push(CHANGE_IMPACT_EXTEND_WARNING);
+  }
+}
+
 export function validateArtifact(
   kind: ArtifactKind,
   content: string,
   state: RequirementState,
 ): ValidationResult {
+  let out: ValidationResult;
   switch (kind) {
     case "clarification":
-      return validateClarification(content);
+      out = validateClarification(content);
+      break;
     case "feasibility":
-      return validateFeasibility(content);
+      out = validateFeasibility(content);
+      break;
     case "simple-design":
-      return validateSimpleDesign(content);
+      out = validateSimpleDesign(content);
+      break;
     case "design-p1":
-      return validateP1(content, readArtifact(state.controlDir, state.id, "clarification") ?? "");
+      out = validateP1(content, readArtifact(state.controlDir, state.id, "clarification") ?? "");
+      break;
     case "design-p2":
-      return validateP2(
+      out = validateP2(
         content,
         readArtifact(state.controlDir, state.id, "design-p1") ?? "",
         readArtifact(state.controlDir, state.id, "clarification") ?? "",
       );
+      break;
     case "dev-report":
-      return validateDevReport(content);
+      out = validateDevReport(content);
+      break;
     case "agents-guide":
-      return validateAgentsGuide(content);
+      out = validateAgentsGuide(content);
+      break;
     case "test-plan": {
       // The execution mode alone selects the registry source (never simple-design as a fallback for
       // a standard-mode requirement that is missing its own deliverables).
@@ -2031,21 +2083,31 @@ export function validateArtifact(
         mode === "simple"
           ? (readArtifact(state.controlDir, state.id, "simple-design") ?? undefined)
           : undefined;
-      return validateTestPlan(content, clarification, p1, simpleDesign, mode);
+      out = validateTestPlan(content, clarification, p1, simpleDesign, mode);
+      break;
     }
     case "test-report":
-      return validateTestReport(
+      out = validateTestReport(
         content,
         readArtifact(state.controlDir, state.id, "test-plan") ?? "",
         state,
       );
+      break;
     case "hotfix-note":
-      return validateHotfixNote(content);
+      out = validateHotfixNote(content);
+      break;
     case "ga":
-      return { errors: [], warnings: [] };
+      out = { errors: [], warnings: [] };
+      break;
     default:
-      return { errors: [`未知交付件类型：${kind}`], warnings: [] };
+      out = { errors: [`未知交付件类型：${kind}`], warnings: [] };
   }
+  // The CR-scenario soft check is scoped to the design stages; every other artifact and every
+  // requirement without an open CR is untouched.
+  if (kind === "design-p1" || kind === "design-p2" || kind === "simple-design") {
+    checkChangeImpact(content, state, out);
+  }
+  return out;
 }
 
 export function formatValidation(out: ValidationResult): string {
