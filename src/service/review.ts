@@ -1,12 +1,15 @@
 import type {
+  ChecklistResult,
   Finding,
   FindingCategory,
   RequirementState,
+  ReviewChecklistItem,
   ReviewDecision,
   Role,
   Severity,
   Stage,
 } from "../types.js";
+import type { ChecklistItem } from "../constants.js";
 import { checklistForStage, REVIEW_STAGES, STAGE_META } from "../constants.js";
 import {
   latestReview,
@@ -90,6 +93,58 @@ function computeReviewStatus(
   return allApproved ? "approved" : "pending";
 }
 
+export type SubmittedChecklistItem = {
+  id: string;
+  item?: string;
+  result: ChecklistResult;
+  evidence: string;
+};
+
+/**
+ * Enforce one stage's checklist coverage on a submitted checklist.
+ *
+ * Every required item must be present with a valid result and verifiable evidence; unknown IDs are
+ * rejected. Exported so the same contract governs any list, not just the review stages — the tester's
+ * TS-01..TS-13 list belongs to `test_design`, which has no review submission of its own.
+ */
+export function normalizeChecklist(
+  requiredChecklist: ChecklistItem[],
+  submittedChecklist: SubmittedChecklistItem[],
+): ReviewChecklistItem[] {
+  if (submittedChecklist.length === 0) {
+    throw new Error(
+      `评审必须提交结构化检查清单（${requiredChecklist.map((item) => item.id).join("、")}），不能用空泛摘要批准。`,
+    );
+  }
+  const checklistById = new Map(submittedChecklist.map((item) => [item.id, item]));
+  for (const id of checklistById.keys()) {
+    if (!requiredChecklist.some((item) => item.id === id)) {
+      throw new Error(`未知检查项 ID：${id}`);
+    }
+  }
+  return requiredChecklist.map((required) => {
+    const entry = checklistById.get(required.id);
+    if (!entry) {
+      throw new Error(`缺少检查项 ${required.id}：${required.item}`);
+    }
+    if (!["pass", "fail", "na"].includes(entry.result)) {
+      throw new Error(`检查项 ${required.id} 的结果必须是 pass/fail/na。`);
+    }
+    const evidence = entry.evidence?.trim() ?? "";
+    if (evidence.length < 8 || !/[#：:\/.]|md/i.test(evidence)) {
+      throw new Error(
+        `检查项 ${required.id} 缺少可核查证据；请引用文件、章节、行号或指纹，例如 clarification.md#功能原型。`,
+      );
+    }
+    return {
+      id: required.id,
+      item: required.item,
+      result: entry.result as "pass" | "fail" | "na",
+      evidence,
+    };
+  });
+}
+
 export async function reviewSubmit(
   controlDir: string,
   context: { agent: string; sessionID: string },
@@ -134,39 +189,7 @@ export async function reviewSubmit(
   if (requiredChecklist.length === 0) {
     throw new Error(`评审阶段 ${input.stage} 未配置检查清单。`);
   }
-  const submittedChecklist = input.checklist ?? [];
-  if (submittedChecklist.length === 0) {
-    throw new Error(
-      `评审必须提交结构化检查清单（${requiredChecklist.map((item) => item.id).join("、")}），不能用空泛摘要批准。`,
-    );
-  }
-  const checklistById = new Map(submittedChecklist.map((item) => [item.id, item]));
-  for (const id of checklistById.keys()) {
-    if (!requiredChecklist.some((item) => item.id === id)) {
-      throw new Error(`未知检查项 ID：${id}`);
-    }
-  }
-  const normalizedChecklist = requiredChecklist.map((required) => {
-    const entry = checklistById.get(required.id);
-    if (!entry) {
-      throw new Error(`缺少检查项 ${required.id}：${required.item}`);
-    }
-    if (!["pass", "fail", "na"].includes(entry.result)) {
-      throw new Error(`检查项 ${required.id} 的结果必须是 pass/fail/na。`);
-    }
-    const evidence = entry.evidence?.trim() ?? "";
-    if (evidence.length < 8 || !/[#：:\/.]|md/i.test(evidence)) {
-      throw new Error(
-        `检查项 ${required.id} 缺少可核查证据；请引用文件、章节、行号或指纹，例如 clarification.md#功能原型。`,
-      );
-    }
-    return {
-      id: required.id,
-      item: required.item,
-      result: entry.result as "pass" | "fail" | "na",
-      evidence,
-    };
-  });
+  const normalizedChecklist = normalizeChecklist(requiredChecklist, input.checklist ?? []);
   if (input.decision === "approved") {
     const failed = normalizedChecklist.filter((item) => item.result === "fail");
     if (failed.length > 0) {

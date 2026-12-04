@@ -20,6 +20,7 @@ import * as service from "../lib/service/index.js";
 import { loadState, saveState } from "../lib/store.js";
 import { validateArtifact } from "../lib/validation.js";
 import { TEMPLATES } from "../lib/constants.js";
+import { testPlanTraversal } from "./fixtures.mjs";
 
 const SIMPLE_DESIGN = TEMPLATES["simple-design"];
 const SIMPLE_MARKER = "简易设计唯一来源标记 SIMPLE-DESIGN-MARKER";
@@ -169,14 +170,7 @@ const SIMPLE_PLAN = `# 测试计划
 
 简易模式没有 P2 用例，本套与开发用例做差异说明。
 
-## 6. 环境与数据
-
-本地 Node 运行时。
-
-## 7. 通过标准
-
-全部用例通过。
-`;
+${testPlanTraversal(["TC-001", "TC-002"])}`;
 
 /** A standard-mode clarification with the eight NFR indicators of the shared fixture. */
 const STANDARD_CLARIFICATION = `# 需求澄清：增加减法函数
@@ -325,14 +319,7 @@ const STANDARD_PLAN = `# 测试计划
 
 补充边界用例。
 
-## 6. 环境与数据
-
-本地 Node。
-
-## 7. 通过标准
-
-全部通过。
-`;
+${testPlanTraversal(["TC-001", "TC-002"])}`;
 
 // ----------------------------------------------------------------------------------- handoff
 

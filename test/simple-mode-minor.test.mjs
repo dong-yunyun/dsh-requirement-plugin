@@ -23,6 +23,7 @@ import { validateArtifact } from "../lib/validation.js";
 import { sensitiveTokens, validateGenericItem } from "../lib/improvements.js";
 import { TEMPLATES } from "../lib/constants.js";
 import { sha256 } from "../lib/util.js";
+import { testPlanTraversal } from "./fixtures.mjs";
 
 const lead = { agent: "req-lead", sessionID: "ses_minor_lead" };
 const clarifier = { agent: "req-clarifier", sessionID: "ses_minor_clarifier" };
@@ -129,14 +130,7 @@ const SIMPLE_PLAN = `# 测试计划
 
 简易模式没有 P2 用例，本套与开发用例做差异说明。
 
-## 6. 环境与数据
-
-本地 Node 运行时。
-
-## 7. 通过标准
-
-全部用例通过。
-`;
+${testPlanTraversal(["TC-001", "TC-002"])}`;
 
 const TEST_REPORT = `# 测试报告
 

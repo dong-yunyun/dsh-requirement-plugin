@@ -119,7 +119,7 @@ function requirementId(text) {
 }
 
 // Artifact fixtures shared with the isolation tests.
-import { clarificationMd, feasibilityMd } from "./fixtures.mjs";
+import { clarificationMd, feasibilityMd, testPlanTraversal } from "./fixtures.mjs";
 import { TEMPLATES } from "../lib/constants.js";
 
 const p1Md = `# 第一阶段需求设计
@@ -409,14 +409,7 @@ const testPlanMd = `# 测试计划
 
 补充了负数与小数边界；开发视角用例主要覆盖正常与非数字异常。
 
-## 6. 环境与数据
-
-本地 Node 运行时；无外部依赖。
-
-## 7. 通过标准
-
-全部用例通过，缺陷闭环，NFR 指标达标。
-`;
+${testPlanTraversal(["TC-001", "TC-002", "TC-003"])}`;
 
 test("full lifecycle reaches GA and records a generic improvement", async () => {
   const project = makeProject();

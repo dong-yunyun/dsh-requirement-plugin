@@ -1762,6 +1762,124 @@ function missingRegistrySource(
     : "缺少标准交付件（clarification / design-p1）：标准模式不能改用 simple-design 充当测试注册表。";
 }
 
+/** Fixed test-method catalogue (§8.1): every method must appear in the traversal table. */
+const TEST_METHOD_IDS = Array.from(
+  { length: 10 },
+  (_, index) => `M-${String(index + 1).padStart(2, "0")}`,
+);
+
+/** Fixed heuristic catalogue (§8.2): every heuristic must appear in the traversal table. */
+const TEST_HEURISTIC_IDS = Array.from(
+  { length: 22 },
+  (_, index) => `H-${String(index + 1).padStart(2, "0")}`,
+);
+
+/** All cells of one parsed row, joined, so an ID can be found wherever the author puts it. */
+function rowText(row: Record<string, string>): string {
+  return Object.values(row).join(" | ");
+}
+
+/** Human-readable row label: the first column (方法 / 启发式) or the row number. */
+function rowLabel(row: Record<string, string>, index: number): string {
+  const first = Object.values(row)[0]?.trim();
+  return first ? first : `第 ${index + 1} 行`;
+}
+
+/**
+ * Body of one `### x.y` subsection inside a `##` chapter body.
+ *
+ * `parseSections` splits only level-2 headings, so §8.1/§8.2 live in the same body as §8; the
+ * tables are located here by their sub-heading number or a keyword in the heading.
+ */
+function subsectionBody(body: string, markers: string[]): string | undefined {
+  const lines = body.replace(/\r\n/g, "\n").split("\n");
+  let start = -1;
+  let end = lines.length;
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!/^###\s+/.test(lines[index])) continue;
+    if (start < 0) {
+      const heading = lines[index].replace(/^###\s+/, "").trim();
+      if (markers.some((marker) => heading.includes(marker))) start = index + 1;
+    } else {
+      end = index;
+      break;
+    }
+  }
+  return start < 0 ? undefined : lines.slice(start, end).join("\n");
+}
+
+/**
+ * §8.1: M-01 … M-10 must each appear in the method table — a missing row is an error ("不允许跳行").
+ *
+ * Row-level gaps are warnings only: an empty 「是否适用」 or a row with neither a TC nor a
+ * 「不适用/无产出」 reason still needs completing, but the chapter structure is sound.
+ */
+function checkMethodTraversal(body: string, out: ValidationResult): void {
+  const table = parseFirstTable(subsectionBody(body, ["8.1", "测试方法"]) ?? "");
+  if (!table) {
+    out.errors.push("§8.1 缺少测试方法表格（M-01～M-10 逐条过一遍）。");
+    return;
+  }
+  const found = new Set<string>();
+  table.rows.forEach((row, index) => {
+    const text = rowText(row);
+    for (const id of TEST_METHOD_IDS) {
+      if (text.includes(id)) found.add(id);
+    }
+    const label = rowLabel(row, index);
+    const position = `§8.1 第 ${index + 1} 行（${label}）`;
+    if (!cell(row, "是否适用").trim()) {
+      out.warnings.push(`${position}缺少「是否适用」判断。`);
+    }
+    const tc = cell(row, "TC");
+    const reason = cell(row, "理由");
+    if (!/TC-\d{3}/.test(tc) && !/不适用|无产出/.test(reason)) {
+      out.warnings.push(`${position}既没有代表性 TC，也没有「不适用/无产出」理由。`);
+    }
+  });
+  for (const id of TEST_METHOD_IDS) {
+    if (!found.has(id)) out.errors.push(`§8.1 缺少方法 ${id}。`);
+  }
+}
+
+/**
+ * §8.2: H-01 … H-22 must each appear in the heuristic table — a missing row is an error.
+ *
+ * Row-level gaps are warnings only: empty 「是否适用」 / no TC and no 「不适用/无产出」 reason /
+ * empty 「触发问句」. The heuristic is a thinking prompt, so an empty trigger question means the row
+ * was never actually thought through even though the ID is present.
+ */
+function checkHeuristicTraversal(body: string, out: ValidationResult): void {
+  const table = parseFirstTable(subsectionBody(body, ["8.2", "启发式"]) ?? "");
+  if (!table) {
+    out.errors.push("§8.2 缺少启发式表格（H-01～H-22 逐类过一遍）。");
+    return;
+  }
+  const found = new Set<string>();
+  table.rows.forEach((row, index) => {
+    const text = rowText(row);
+    for (const id of TEST_HEURISTIC_IDS) {
+      if (text.includes(id)) found.add(id);
+    }
+    const label = rowLabel(row, index);
+    const position = `§8.2 第 ${index + 1} 行（${label}）`;
+    if (!cell(row, "是否适用").trim()) {
+      out.warnings.push(`${position}缺少「是否适用」判断。`);
+    }
+    const tc = cell(row, "TC");
+    const reason = cell(row, "理由");
+    if (!/TC-\d{3}/.test(tc) && !/不适用|无产出/.test(reason)) {
+      out.warnings.push(`${position}既没有产出 TC，也没有「不适用/无产出」理由。`);
+    }
+    if (!cell(row, "触发问句").trim()) {
+      out.warnings.push(`${position}缺少「触发问句」。`);
+    }
+  });
+  for (const id of TEST_HEURISTIC_IDS) {
+    if (!found.has(id)) out.errors.push(`§8.2 缺少启发式 ${id}。`);
+  }
+}
+
 export function validateTestPlan(
   markdown: string,
   clarificationMarkdown: string,
@@ -1777,9 +1895,19 @@ export function validateTestPlan(
       { label: "NFR 验证方案", aliases: ["NFR验证", "非功能验证"] },
       { label: "测试用例" },
       { label: "与开发视角用例差异", aliases: ["与 P2 用例差异", "与P2用例差异", "与开发用例差异"] },
+      { label: "测试方法与启发式遍历" },
+      { label: "覆盖矩阵与缺口" },
+      { label: "退出准则与风险" },
     ],
     out,
   );
+  // §8.1/§8.2 are graded separately: a missing chapter is already an error above, so the traversal
+  // tables are only inspected when the chapter exists (avoids ten duplicate "missing method" errors).
+  const traversal = findSection(markdown, ["测试方法与启发式遍历"]);
+  if (traversal) {
+    checkMethodTraversal(traversal.body, out);
+    checkHeuristicTraversal(traversal.body, out);
+  }
   const missingSource = missingRegistrySource(
     mode,
     clarificationMarkdown,
