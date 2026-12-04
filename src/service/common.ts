@@ -419,6 +419,9 @@ export function briefText(state: RequirementState, role: Role): string {
     }
     if (role === "req-code-reviewer") {
       instructions.push("代码评审还要确认代码目录根 AGENTS.md 已提交且与项目一致（CR-10）。");
+      instructions.push(
+        "逐项给证据；CR-11（内聚）、CR-12（耦合）、CR-13（复用）必须引用 dev-report §7「架构与复用」的具体行（模块/职责与行数、依赖方向、复用文件:行号、重复实现检查），只写「合理/已检查」不算证据。",
+      );
     }
   } else if (role === "req-developer") {
     const simple = executionMode(state) === "simple";
@@ -429,6 +432,7 @@ export function briefText(state: RequirementState, role: Role): string {
       "提交所有代码（含 AGENTS.md），确保工作区干净。",
       "调用 req_verify 跑 build/unit/functional，必须全部通过。",
       "用 req_artifact 提交 dev-report，变更文件包含 AGENTS.md。",
+      "dev-report 必须写 §7「架构与复用」：模块/职责与行数、依赖方向、复用文件:行号、新增公共逻辑、重复实现检查、耦合权衡；代码评审按 CR-11～CR-13 核对。",
       simple
         ? "实质偏差回改简易设计（simple-design）并重审；细节偏差写入开发报告。"
         : "实质偏差回改二阶段设计并重审；细节偏差写入开发报告。",

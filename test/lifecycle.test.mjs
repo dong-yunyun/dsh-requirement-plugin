@@ -51,7 +51,7 @@ const CHECKLIST_IDS = {
   simple_review: ["SM-01", "SM-02", "SM-03", "SM-04", "SM-05", "SM-06", "SM-07", "SM-08", "SM-09", "SM-10", "SM-11"],
   design_p1_review: ["P1-01", "P1-02", "P1-03", "P1-04", "P1-05", "P1-06", "P1-07", "P1-08", "P1-09", "P1-10", "P1-11"],
   design_p2_review: ["P2-01", "P2-02", "P2-03", "P2-04", "P2-05", "P2-06", "P2-07", "P2-08", "P2-09", "P2-10", "P2-11"],
-  code_review: ["CR-01", "CR-02", "CR-03", "CR-04", "CR-05", "CR-06", "CR-07", "CR-08", "CR-09", "CR-10"],
+  code_review: ["CR-01", "CR-02", "CR-03", "CR-04", "CR-05", "CR-06", "CR-07", "CR-08", "CR-09", "CR-10", "CR-11", "CR-12", "CR-13"],
   test_code_review: ["TR-01", "TR-02", "TR-03", "TR-04", "TR-05"],
 };
 
@@ -655,6 +655,26 @@ ${state.codeFingerprint}
 ## 6. 提交/版本
 
 HEAD 已提交，工作区干净。
+
+## 7. 架构与复用
+
+### 7.1 模块与职责
+- index.js 只承载算术函数，单文件 12 行，最大函数 subtract 5 行。
+
+### 7.2 依赖方向
+- 新增依赖：test/subtract.test.js → index.js（单向，无反向依赖）。
+
+### 7.3 复用清单
+- 复用 index.js:1 的既有 sum 模块边界，不新建平行实现。
+
+### 7.4 新增公共逻辑
+- 无新增公共逻辑（只有 1 处使用，不抽取）。
+
+### 7.5 重复实现检查
+- grep -rn "subtract" index.js test ⇒ 实现仅 1 处（index.js:5）。
+
+### 7.6 耦合风险与权衡
+- 测试直接 import 产品模块，属预期测试耦合，为压缩范围接受。
 `;
   await service.artifactAction(project, developer, {
     requirementId: id,

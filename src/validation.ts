@@ -1647,6 +1647,13 @@ export function validateSimpleDesign(markdown: string): ValidationResult {
   } satisfies SimpleDesignData;
   return out;
 }
+
+/**
+ * File-style reference used by the reuse checklist (path with a source extension, e.g. `src/dev.ts`).
+ * Line numbers are optional: the report may cite `src/service/dev.ts:42` or just the file.
+ */
+const REUSE_FILE_REFERENCE = /[A-Za-z0-9_./-]+\.(?:py|js|ts|go|java)\b/;
+
 export function validateDevReport(markdown: string): ValidationResult {
   const out = result();
   requireSections(
@@ -1657,6 +1664,7 @@ export function validateDevReport(markdown: string): ValidationResult {
       { label: "功能自测" },
       { label: "已知问题" },
       { label: "代码指纹" },
+      { label: "7. 架构与复用" },
     ],
     out,
   );
@@ -1670,6 +1678,20 @@ export function validateDevReport(markdown: string): ValidationResult {
   }
   if (!/AGENTS\.md/.test(markdown)) {
     out.warnings.push("开发报告未提及 AGENTS.md；请确认已在代码目录根交付并提交。");
+  }
+  const architecture = sectionText(markdown, ["7. 架构与复用", "架构与复用"]).trim();
+  if (architecture) {
+    // Soft checks: the chapter is required (error above), but the evidence inside it is graded.
+    if (!/\d/.test(architecture) && !/行/.test(architecture)) {
+      out.warnings.push(
+        "架构与复用未给出行数/数量证据；请写单文件行数、最大函数行数、复用次数等具体数字。",
+      );
+    }
+    if (/复用/.test(architecture) && !REUSE_FILE_REFERENCE.test(architecture)) {
+      out.warnings.push(
+        "复用清单未给出具体文件/位置；请写「文件:行号」（例如 src/service/dev.ts:42）。",
+      );
+    }
   }
   out.data = { evidenceIds } satisfies DevReportData;
   return out;
