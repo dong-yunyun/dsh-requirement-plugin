@@ -32,6 +32,12 @@ import {
   type DesignRegistry,
 } from "./design-registry.js";
 import { readArtifact, evidenceById } from "./store.js";
+import {
+  checkUiClarification,
+  checkUiP1,
+  checkUiP2,
+  checkUiSimpleDesign,
+} from "./ui-validation.js";
 
 export interface ValidationResult {
   errors: string[];
@@ -1075,6 +1081,7 @@ export function validateClarification(
   }
 
   checkClarificationAngles(markdown, out);
+  checkUiClarification(markdown, out);
 
   out.data = {
     requirements,
@@ -1380,6 +1387,7 @@ export function validateP1(
     label: "第一阶段设计",
     missingSection: "list",
   });
+  checkUiP1(markdown, clarificationMarkdown, out);
 
   const designRegistry = buildDesignRegistry({
     mode: "standard",
@@ -1592,6 +1600,7 @@ export function validateP2(
     label: "第二阶段设计",
     missingSection: "once",
   });
+  checkUiP2(markdown, clarificationMarkdown, out);
 
   const designRegistry = buildDesignRegistry({
     mode: "standard",
@@ -1773,6 +1782,7 @@ export function validateSimpleDesign(markdown: string): ValidationResult {
   checkTechStackConfirmation(markdown, out);
   checkSimpleDesignAngles(markdown, out);
   checkSimpleDesignScopeInheritance(markdown, out);
+  checkUiSimpleDesign(markdown, out);
 
   const designRegistry = buildDesignRegistry({ mode: "simple", simpleDesignMarkdown: markdown });
   out.errors.push(...designRegistry.errors);

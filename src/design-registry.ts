@@ -19,6 +19,12 @@ import {
   parseSections,
   tableCell,
 } from "./util.js";
+import {
+  extractPathTokens,
+  isUiRequirement,
+  uiDeliveryFileRows,
+  uiMappingRows,
+} from "./ui-design.js";
 
 export type DesignEntryKind =
   | "REQ"
@@ -65,8 +71,21 @@ export interface DesignEntry {
   refs: string[];
 }
 
+/**
+ * One file the design declares as a required delivery (module table path, UI delivery file list or
+ * UI mapping file column). The reconciliation gate checks these against the code directory; the
+ * reviewer scope uses them as the declared file list.
+ */
+export interface DesignFileEntry {
+  path: string;
+  source: DesignSource;
+  section: string;
+  refs: string[];
+}
+
 export interface DesignRegistry {
   entries: DesignEntry[];
+  files: DesignFileEntry[];
   errors: string[];
   counts: Record<DesignEntryKind, number>;
 }
@@ -107,12 +126,102 @@ export function designKindOfId(id: string): DesignEntryKind | undefined {
 
 interface RegistryBuilder {
   entries: DesignEntry[];
+  files: DesignFileEntry[];
+  fileSeen: Map<string, DesignFileEntry>;
   errors: string[];
   seen: Map<string, DesignEntry>;
 }
 
 function createBuilder(): RegistryBuilder {
-  return { entries: [], errors: [], seen: new Map() };
+  return { entries: [], files: [], fileSeen: new Map(), errors: [], seen: new Map() };
+}
+
+function addFile(builder: RegistryBuilder, entry: DesignFileEntry): void {
+  const normalized = entry.path.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!normalized || normalized.includes("..") || normalized.startsWith("/")) return;
+  const existing = builder.fileSeen.get(normalized);
+  if (existing) {
+    existing.refs = [...new Set([...existing.refs, ...entry.refs])];
+    return;
+  }
+  const stored: DesignFileEntry = { ...entry, path: normalized, refs: [...new Set(entry.refs)] };
+  builder.files.push(stored);
+  builder.fileSeen.set(normalized, stored);
+}
+
+/** Register the file paths of one parsed table column (a cell may hold several paths). */
+function addFileRows(
+  builder: RegistryBuilder,
+  rows: Array<Record<string, string>>,
+  columns: string[],
+  source: DesignSource,
+  section: string,
+  refColumns: string[] = [],
+): void {
+  for (const row of rows) {
+    let cellText = "";
+    for (const column of columns) {
+      cellText = tableCell(row, column);
+      if (cellText.trim()) break;
+    }
+    const refs: string[] = [];
+    for (const column of refColumns) refs.push(...extractDesignIds(tableCell(row, column)));
+    for (const path of extractPathTokens(cellText)) {
+      addFile(builder, { path, source, section, refs: [...new Set(refs)] });
+    }
+  }
+}
+
+function firstSectionTitle(markdown: string, names: string[]): string {
+  return matchingSections(markdown, names)[0]?.title ?? names[0];
+}
+
+function addModuleFiles(
+  markdown: string,
+  builder: RegistryBuilder,
+  source: DesignSource,
+  sectionNames: string[],
+  pathColumns: string[],
+): void {
+  for (const section of matchingSections(markdown, sectionNames)) {
+    for (const table of parseAllTables(section.body)) {
+      addFileRows(builder, table.rows, pathColumns, source, section.title);
+    }
+  }
+}
+
+/**
+ * UI mapping table + delivery file list: register every UI-NNN as a UI design entry (so the test
+ * plan must cover it) and every mapped/declared file as a required delivery file.
+ */
+function addUiDesignFiles(
+  markdown: string,
+  builder: RegistryBuilder,
+  source: DesignSource,
+  uiMode: boolean,
+): void {
+  if (!uiMode) return;
+  const mappingSection = firstSectionTitle(markdown, ["界面元素映射"]);
+  for (const row of uiMappingRows(markdown)) {
+    if (row.id) {
+      addEntry(builder, {
+        id: row.id,
+        kind: "UI",
+        source,
+        section: mappingSection,
+        refs: [],
+      });
+    }
+    for (const file of row.files) {
+      addFile(builder, { path: file, source, section: mappingSection, refs: row.id ? [row.id] : [] });
+    }
+  }
+  const fileSection = firstSectionTitle(markdown, ["交付文件清单"]);
+  for (const row of uiDeliveryFileRows(markdown)) {
+    for (const file of row.paths) {
+      addFile(builder, { path: file, source, section: fileSection, refs: row.refs });
+    }
+  }
 }
 
 function addEntry(builder: RegistryBuilder, entry: DesignEntry): void {
@@ -372,7 +481,7 @@ function extractP1(markdown: string, builder: RegistryBuilder): void {
   });
 }
 
-function extractP2(markdown: string, builder: RegistryBuilder): void {
+function extractP2(markdown: string, builder: RegistryBuilder, uiMode: boolean): void {
   extractSectionTable(markdown, builder, {
     source: "design-p2",
     sectionNames: ["模块与文件清单"],
@@ -382,6 +491,7 @@ function extractP2(markdown: string, builder: RegistryBuilder): void {
     idColumns: ["ID"],
     refColumns: ["对应FP"],
   });
+  addModuleFiles(markdown, builder, "design-p2", ["模块与文件清单"], ["路径"]);
   extractSectionTable(markdown, builder, {
     source: "design-p2",
     sectionNames: ["接口设计"],
@@ -410,6 +520,7 @@ function extractP2(markdown: string, builder: RegistryBuilder): void {
     refColumns: ["对应TP"],
   });
   extractContractTable(markdown, builder, "design-p2", CONTRACT_SECTION_NAMES);
+  addUiDesignFiles(markdown, builder, "design-p2", uiMode);
 }
 
 function extractSimple(markdown: string, builder: RegistryBuilder): void {
@@ -472,7 +583,15 @@ function extractSimple(markdown: string, builder: RegistryBuilder): void {
       kind: "MOD",
       idColumns: ["模块ID", "ID"],
     });
+    addFileRows(
+      builder,
+      table.rows,
+      ["文件/路径", "路径", "文件路径", "文件"],
+      "simple-design",
+      sectionTitle,
+    );
   }
+  addUiDesignFiles(markdown, builder, "simple-design", isUiRequirement(markdown));
 
   const contractTables = tables.filter(isContractTable);
   if (contractTables.length === 0) {
@@ -509,7 +628,7 @@ function finalizeRegistry(builder: RegistryBuilder): DesignRegistry {
       builder.entries.filter((entry) => entry.kind === kind).length,
     ]),
   ) as Record<DesignEntryKind, number>;
-  return { entries: builder.entries, errors: builder.errors, counts };
+  return { entries: builder.entries, files: builder.files, errors: builder.errors, counts };
 }
 
 /** Build the design-entry registry for one mode from the upstream deliverables present. */
@@ -524,7 +643,7 @@ export function buildDesignRegistry(input: DesignRegistryInput): DesignRegistry 
     const p2 = input.p2Markdown ?? "";
     if (clarification.trim()) extractRequirementEntries(clarification, "clarification", builder);
     if (p1.trim()) extractP1(p1, builder);
-    if (p2.trim()) extractP2(p2, builder);
+    if (p2.trim()) extractP2(p2, builder, isUiRequirement(clarification));
   }
   return finalizeRegistry(builder);
 }

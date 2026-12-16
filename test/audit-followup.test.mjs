@@ -206,7 +206,7 @@ test("the code-review checklist is worded for the execution mode", () => {
   const standardItems = checklistLines(standardBrief);
   const simpleItems = checklistLines(simpleBrief);
   assert.deepEqual([...simpleItems.keys()], [...standardItems.keys()]);
-  assert.equal(standardItems.size, 14);
+  assert.equal(standardItems.size, 16);
   for (const [id, text] of standardItems) {
     if (id === "CR-01") {
       assert.notEqual(simpleItems.get(id), text);

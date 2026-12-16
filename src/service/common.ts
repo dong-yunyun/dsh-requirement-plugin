@@ -422,6 +422,8 @@ export function briefText(state: RequirementState, role: Role): string {
       instructions.push(
         "逐项给证据；CR-11（内聚）、CR-12（耦合）、CR-13（复用）必须引用 dev-report §7「架构与复用」的具体行（模块/职责与行数、依赖方向、复用文件:行号、重复实现检查），只写「合理/已检查」不算证据。",
         "CR-14：逐个契约项（IF/接口字段/帧字段/界面元素）核对是否真实实现并断言了生产端→传输帧→消费端链路；仅测构造函数/纯函数不算覆盖，未接线即提 blocker/major。",
+        "CR-15：界面类需求或含前端/静态资源变更的交付必须有当前代码指纹下通过的 smoke 证据（日志含 SMOKE_HTTP_OK、SMOKE_ASSETS_OK、逐资源 SMOKE_ASSET_OK；有浏览器时 SMOKE_BROWSER_OK viewport=1280x800 interaction=...；无浏览器时须有真人 acceptedItems 接受 smoke:browser）；仅静态源码断言不算。",
+        "CR-16：核对设计与实现文件清单一致——二阶段设计/简易设计声明的 MOD 路径、界面元素映射文件、交付文件清单均实际存在于代码目录且非空，界面元素/接口条目均已映射到实现文件与测试；缺失未获真人接受（file:<path>）或未经变更流程改写设计即提 blocker。",
       );
       if (stage === "test_code_review") {
         instructions.push(
@@ -437,6 +439,8 @@ export function briefText(state: RequirementState, role: Role): string {
       "源码完成后用 req_artifact(kind=agents-guide) 交付代码目录根 AGENTS.md。",
       "提交所有代码（含 AGENTS.md），确保工作区干净。",
       "调用 req_verify 跑 build/unit/functional，必须全部通过。",
+      "界面类需求或含前端/静态资源变更（html/css/js/jsx/tsx/vue/svelte 或设计声明的前端交付文件）时，必须让主控用 req_config(commands={smoke:\"...\"}) 配置界面冒烟命令，并用 req_verify(names=[\"smoke\"]) 产出当前代码指纹下 exit=0 的 smoke 证据：日志含 SMOKE_HTTP_OK、逐资源 SMOKE_ASSET_OK、汇总 SMOKE_ASSETS_OK；有浏览器时 SMOKE_BROWSER_OK viewport=1280x800 interaction=<动作>，无浏览器时须由真人 req_escalate(action=\"resolve\", acceptedItems=[\"smoke:browser\"]) 接受真实渲染风险。",
+      "设计声明的必需交付文件（MOD 路径、界面元素映射文件、交付文件清单）必须真实存在于代码目录且非空；缺失不得静默省略，必须实现，或由真人 req_escalate(action=\"resolve\", acceptedItems=[\"file:<path>\"]) 接受 / 走变更流程改写设计。",
       "用 req_artifact 提交 dev-report，变更文件包含 AGENTS.md。",
       "dev-report 必须写 §7「架构与复用」：模块/职责与行数、依赖方向、复用文件:行号、新增公共逻辑、重复实现检查、耦合权衡；代码评审按 CR-11～CR-13 核对。",
       simple
@@ -465,6 +469,7 @@ export function briefText(state: RequirementState, role: Role): string {
       "契约项（IF/字段/帧字段/界面元素）必须断言端到端链路并对应已有 TC；仅测构造函数/纯函数不算覆盖；设计要求无契约项时 test-plan 写「不适用：无接口/帧/界面字段」。",
       "未覆盖/未自动化/人工走查/无法测量条目不得只写进风险：test-report 必须有「计划 vs 实际执行」（全部计划 TC 的结果与证据ID）和「未覆盖/未自动化条目」（每行填升级ID ESC-xxx，指向已由真人 req_escalate(action=\"resolve\", acceptedItems=[...]) 解决并明确接受的记录），否则 testing/GA 门禁阻断。",
       "新增自动化测试代码放在测试目录；测试代码评审通过后再执行。",
+      "界面类/含前端静态资源变更的交付必须执行 smoke 命令并留存当前代码指纹下 exit=0 的 smoke 证据（req_verify(names=[\"smoke\"])；日志含 SMOKE_HTTP_OK、SMOKE_ASSETS_OK、逐资源 SMOKE_ASSET_OK；有浏览器时 SMOKE_BROWSER_OK viewport=1280x800 interaction=...；无浏览器时须有真人 acceptedItems 接受 smoke:browser）；仅源码静态断言不算覆盖（TS-18）。",
       "调用 req_verify 执行功能回归；用 req_defect 提缺陷/验证缺陷。",
       "所有缺陷闭环、NFR 有证据后，用 req_artifact 提交 test-report。",
     );
@@ -484,6 +489,7 @@ export function briefText(state: RequirementState, role: Role): string {
     if (role === "req-clarifier") {
       instructions.push(
         "提交澄清件前必须先问技术栈：把「预期编码技术栈」作为阻塞问题（req_question(action=\"add\")，由主控转达），给出 2–4 个候选 + 1 个推荐项 + 推荐理由，并把答复写入澄清件 §技术栈与运行环境（需求提出人确认）；不得自行替提出人决定。",
+        "界面类需求判定与交付：在澄清件显式写「界面类需求：是/否」（或功能需求/功能原型含前端/GUI/页面/界面/浏览器/DOM/CSS/视口关键词）；为「是」时必须完成 §12：低保真界面示意图/页面流向图（可验证的 mermaid/ASCII 图代码块或图片引用）+ 界面元素清单（元素ID | 区域 | 必需元素 | 状态 | 操作路径 | 目标视口；元素ID 用 UI-NNN）；缺图或元素清单校验 error（CL-15）。",
       );
     }
     if (role === "req-designer-p1" || role === "req-designer-p2") {
@@ -491,6 +497,11 @@ export function briefText(state: RequirementState, role: Role): string {
         executionMode(state) === "simple"
           ? "技术栈以 simple-design §1.1「技术栈（需求提出人确认）」为准；未覆盖时通过主控向提出人补问，不得默认沿用或自行选择。"
           : "技术栈以澄清件 §技术栈与运行环境（需求提出人确认）为准；未记录时先反馈主控补问，不得自行决定或更换。",
+        executionMode(state) === "simple"
+          ? "界面类需求（simple-design 声明「界面类需求：是」或功能需求/功能原型命中界面关键词）必须补齐 §9 界面示意图与元素清单、§10 界面布局与状态矩阵（区域位置与层级/尺寸或栅格/最小视口/滚动策略/颜色/字体规范/状态样式；状态|触发|界面表现|操作|下一状态）、§11 界面元素映射表（UI-NNN | DOM选择器/CSS | 文件 | 接口字段/帧字段）与交付文件清单（文件路径 | 职责 | 对应元素/区域），缺任一校验 error（SM-12）。"
+          : role === "req-designer-p1"
+            ? "界面类需求（澄清件声明或功能需求/功能原型命中界面关键词）必须补齐 §11：详细线框图/布局图（区域位置与层级、固定尺寸或栅格、最小视口、滚动策略、颜色/字体规范、状态样式）与交互流程状态矩阵（状态 | 触发 | 界面表现 | 操作 | 下一状态），缺任一校验 error（P1-12）。"
+            : "界面类需求必须补齐 §3.2 界面元素映射表（澄清件界面元素清单每个 UI-NNN 映射到 DOM选择器/CSS/真实实现文件/接口字段/帧字段/状态）与 §3.3 交付文件清单（真实相对文件路径 | 职责 | 对应元素/区域 UI-NNN）；UI 元素不要重复写进 §3.1 契约表；缺映射/缺文件或元素未映射校验 error（P2-12）。写出的交付文件路径会在开发/代码评审/测试/GA 门禁与代码目录核对。",
       );
     }
     if (stage === "simple_design") {

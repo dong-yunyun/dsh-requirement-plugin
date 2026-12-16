@@ -356,7 +356,8 @@ function toolDefinitions(config) {
     }),
     tool({
       toolName: 'req_config',
-      description: '配置构建/单测/功能测试命令，或重新自动探测。仅主控可调用。',
+      description:
+        '配置构建/单测/功能测试/界面冒烟命令，或重新自动探测。仅主控可调用。界面类需求或含前端/静态资源变更的交付必须在开发/代码评审/测试/GA 前有当前代码指纹下通过的 smoke 证据（req_verify(names=["smoke"])）。',
       parameters: params({
         requirementId: requirementIdParam,
         commands: obj({
@@ -365,6 +366,7 @@ function toolDefinitions(config) {
           functional: str('功能/集成测试命令'),
           lint: str('静态检查命令'),
           nfr: str('NFR 验证命令'),
+          smoke: str('界面冒烟命令：启动真实服务后 GET 页面并断言 SMOKE_HTTP_OK、逐个断言页面引用的静态资源（SMOKE_ASSET_OK）与汇总（SMOKE_ASSETS_OK）、有浏览器时无头浏览器 1280x800 渲染并至少一次关键交互（SMOKE_BROWSER_OK viewport=1280x800 interaction=...）'),
         }),
         redetect: bool('重新自动探测命令'),
       }),
@@ -531,11 +533,11 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_verify',
       description:
-        '实际执行配置中的构建/单测/功能测试命令，记录退出码、日志、耗时与代码指纹。开发或测试可调用；代码评审（test_code_review）返工时由本阶段作者重跑。',
+        '实际执行配置中的构建/单测/功能测试/界面冒烟命令，记录退出码、日志、耗时与代码指纹。names 支持 build、unit、functional、lint、nfr、smoke；smoke 证据以 kind="smoke" 记录，界面类/前端静态资源交付在开发/代码评审/测试/GA 前必须有当前指纹下通过的 smoke 证据。开发或测试可调用；代码评审（test_code_review）返工时由本阶段作者重跑。',
       parameters: params(
         {
           requirementId: requirementIdParam,
-          names: arr(str(), '命令名，例如 build、unit、functional、nfr'),
+          names: arr(str(), '命令名，例如 build、unit、functional、nfr、smoke'),
         },
         ['names'],
       ),

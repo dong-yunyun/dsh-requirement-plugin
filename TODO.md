@@ -2,7 +2,7 @@
 
 > 来源：REQ-20261214-001 使用反馈与排查（2026-12-15）。这些是插件自身需要修复/增强的地方；已归档的通用改进项在 `improvements/index.json`，但归档不等于已落地，修复后请回查本表。
 >
-> 说明：记录日期 2026-12-15。**2026-12-16 已完成第 1、4、6、7、8、13 项**（测试设计来自设计条目注册表、契约生产—传输—消费接线校验、未自动化/人工走查风险结构化真人接受、人工裁决结构化动作、基线表格全量解析与声明条数校验、git 交付产物甄别）；其余条目（含第 11、12 项）仍为**待修**状态。已归档改进项的实际落地状态以本表为准。
+> 说明：记录日期 2026-12-15。**2026-12-16 已完成第 1、2、3、4、5、6、7、8、13 项**（测试设计来自设计条目注册表、界面类需求的示意图/元素清单/线框/状态矩阵/元素映射/交付文件清单、界面类交付真实入口 smoke 证据、契约生产—传输—消费接线校验、设计与实现/测试对账、未自动化/人工走查风险结构化真人接受、人工裁决结构化动作、基线表格全量解析与声明条数校验、git 交付产物甄别）；其余条目（含第 9、10、11、12 项）仍为**待修**状态。已归档改进项的实际落地状态以本表为准。
 
 ## P0
 
@@ -28,7 +28,7 @@
 
 ### 2. 前端/GUI 类需求必须把示意图作为正式设计交付物
 
-- 状态：待修
+- 状态：已完成（2026-12-16）
 - 问题：前端需求只有文字/表格描述，没有正式的线框/分区/状态图；实现阶段可自由简化（漏文件、漏区域、漏交互）。
 - 修复要求：
   - 澄清阶段：输出低保真界面示意图或页面流向图 + 界面元素清单（区域/必需元素/状态/操作路径/目标视口），锁定用户可见目标；
@@ -37,10 +37,15 @@
   - 澄清/设计/测试模板中增加相应强制章节；校验器检查章节存在、元素 ID 能映射到设计/实现文件/测试；评审清单逐条核对；缺图或图与实现不一致即阻断。
 - 目标位置：`src/validation.ts`、`src/constants.ts`、`src/service/common.ts`、`roles.js`、`index.js`（工具提示词如有需要）、`src/gates.ts`。
 - 验收：UI/GUI 类需求无示意图或示意图元素无映射/无测试时不能通过相应阶段门禁。
+- 实现位置：
+  - `src/ui-design.ts`（新增）：确定性 UI 判定（`界面类需求：是/否` 显式声明优先；无声明时按「功能需求/功能原型」章节关键词/界面章节/UI-NNN 兜底，范围外/范围框定不参与，避免「不做 GUI」误判）；澄清件/简易设计校验（§12/§9 低保真示意图或页面流向图的可验证图代码块/图片引用 + 界面元素清单 `元素ID | 区域 | 必需元素 | 状态 | 操作路径 | 目标视口`，UI-NNN 不重复、目标视口须明确尺寸）；一阶段设计/简易设计校验（线框图/布局图含区域位置与层级、尺寸/栅格、最小视口、滚动策略、颜色/字体、状态样式 + 状态矩阵 `状态 | 触发 | 界面表现 | 操作 | 下一状态`）；二阶段设计/简易设计校验（界面元素映射表 `元素ID | 区域/元素 | DOM选择器/CSS | 文件 | 接口字段/帧字段 | 状态` + 交付文件清单 `文件路径 | 职责 | 对应元素/区域`，澄清元素清单每个 UI-NNN 必须映射且被文件清单覆盖，映射文件须列入文件清单）；非 UI 需求不强制。
+  - `src/design-registry.ts`：界面元素映射表的 UI-NNN 作为 `UI` 设计条目进入注册表（测试计划 §6/§7/§11 强制覆盖），并抽取必需交付文件（MOD 路径、映射表文件列、交付文件清单）到 `files`；`src/design-registry.ts` 的 standard/simple 两种模式都生效。
+  - `src/validation.ts`：`validateClarification`/`validateP1`/`validateP2`/`validateSimpleDesign` 接入上述校验；`src/constants.ts` 模板新增澄清 §12、P1 §11、P2 §3.2/§3.3、simple-design §9～§11 与「界面类需求：否」声明；`src/service/common.ts`、`roles.js` 同步 CL-15/P1-12/P2-12/SM-12 与检查清单范围 `CL-01..CL-15`/`P1-01..P1-12`/`P2-01..P2-12`/`SM-01..SM-12`；`docs/SPEC.md`、`README.md` 同步契约。
+- 测试：`test/ui-design-deliverables.test.mjs`（显式声明/关键词/范围外不误判；模板与检查项/persona/brief；澄清+简易设计缺示意图/元素清单/状态矩阵/映射表/交付文件清单/元素未映射均 error、完整通过；标准 P1/P2 章节校验；UI-001 进入注册表，删测试计划 UI-001 覆盖行时 `test_design` 门禁阻断、恢复后通过）。
 
 ### 3. 界面类交付必须有真实入口冒烟证据
 
-- 状态：待修
+- 状态：已完成（2026-12-16）
 - 问题：只做源码静态断言（grep id/字符串、纯函数单测），不启动真实服务、不请求 HTML 引用的静态资源、不看真实浏览器渲染；资源 404、无布局、按钮内容错误、点击无效等可全部漏过。
 - 修复要求：
   - `req_config` 增加/扩展界面冒烟命令槽位（例如 `smoke`，或明确要求 `functional` 必须包含）；
@@ -48,6 +53,12 @@
   - 环境没有浏览器时前两层也必须执行并留证，真实渲染风险需显式升级，不能仅凭静态断言放行。
 - 目标位置：`index.js`/`src/types.ts`（命令槽位 schema）、`src/service/**`（配置/验证）、`src/gates.ts`、模板与评审清单。
 - 验收：故意将页面引用的 CSS/JS 路径改错或删除布局文件时，界面冒烟证据失败并阻断推进。
+- 实现位置：
+  - 命令槽位：`index.js` 的 `req_config.commands.smoke` 与 `req_verify` 描述；`src/service/create.ts` 的 `autoDetectCommands` 自动识别 `test:smoke`/`smoke`；`src/types.ts` 的 `VerificationCommandName`（含 smoke）；`req_verify(names=["smoke"])` 以 `kind="smoke"` 复用现有证据记录（退出码/日志/耗时/指纹）。
+  - 协议与校验：`src/smoke.ts`（新增）的 `analyzeSmokeLog` 与 `smokeEvidenceBlockers`：只解析日志 stdout/stderr 输出段，校验 `SMOKE_HTTP_OK url=... status=200 mime=...`、逐资源 `SMOKE_ASSET_OK url=... status=200 mime=... bytes=<n>`、汇总 `SMOKE_ASSETS_OK count=<n>`（与明细行数一致且至少一条）、`SMOKE_BROWSER_OK viewport=1280x800 interaction=<动作>`；无浏览器标记时必须有已 resolved 且 acceptedItems 接受 `smoke:browser` 的升级；证据须非基线、exit=0、指纹等于当前代码。
+  - 触发面：`src/smoke.ts` 的 `smokeRequirement` 判定界面类需求（澄清件/简易设计声明或关键词）或设计声明/diff 含前端静态资源（html/css/scss/vue/svelte/jsx/tsx，或 public/static/assets/web/frontend/client/ui/www 下 js/ts；后端 JS 不强制）。
+  - 门禁与文档：`src/gates.ts` 在 `development`/`code_review`/`test_code_review`/`testing`/`ga_analysis` 调用；`src/constants.ts`（dev-report 模板、TS-18、CR-15、角色简报）、`src/service/common.ts`、`roles.js`、`README.md`、`docs/SPEC.md` 同步协议与检查项（TS-01..TS-18、CR-01..CR-16）。
+- 测试：`test/ui-smoke-gate.test.mjs`（autoDetect `test:smoke`/`smoke`；日志缺 HTTP/资源明细/汇总/计数不一致/空资源/非 200/错误视口与交互均失败；UI 需求无 smoke 证据/exit!=0/日志缺资产标记阻断 development 门禁；完整浏览器证据通过；无浏览器日志无/有 `smoke:browser` 升级分别阻断/放行（无关 acceptedItems 仍阻断）；指纹过期/基线证据阻断；非 UI 后端需求不强制；`req_verify(names=["smoke"])` 记录 kind=smoke 且 fresh 证据过 gate；testing/code_review/GA 阶段同样检查）；`test/design-implementation-reconcile.test.mjs`（删除布局文件时阻断）。
 
 ### 4. 契约字段/帧/界面元素的生产—传输—消费接线校验
 
@@ -61,11 +72,16 @@
 
 ### 5. 设计文件/元素清单必须与实现和测试对账
 
-- 状态：待修
+- 状态：已完成（2026-12-16）
 - 问题：设计列出的必需文件（如布局样式文件）、页面区域、自检入口实际缺失或改用另一套结构；测试基线按实现现状维护，缺项静默通过。
 - 修复要求：校验器从设计清单抽取文件/页面元素/接口条目，与实际交付文件和测试计划逐项比对；缺失项必须通过 `req_escalate` 或变更流程显式登记并获得真人批准，否则阻断；评审清单必须核对“设计与实现文件清单一致性”。
 - 目标位置：`src/validation.ts`、`src/gates.ts`、`src/service/common.ts`、`roles.js`。
 - 归档对应：IMP-0042（accepted）。
+- 实现位置：
+  - `src/design-registry.ts`：在标准/简易模式把 MOD 表路径、界面元素映射表「文件」列、交付文件清单抽取为 `files` 必需交付文件（去重、规范相对路径、占位/通配忽略）；UI 元素/接口条目仍是注册表条目并进入测试计划覆盖。
+  - `src/reconcile.ts`（新增）：`reconciliationBlockers` 在 `development`/`code_review`/`test_design`/`test_code_review`/`testing`/`ga_analysis` 门禁逐个检查声明文件在 `codeDir` 存在且非空（目录需非空），非法路径（绝对/`..`）直接 blocker；缺失/为空为 blocker，除非存在已 resolved 且 acceptedItems 接受 `file:<path>` 的升级（记录 warning）或经变更流程改写设计清单；`src/gates.ts` 的 `canAdvance` 调用。
+  - 测试覆盖：test-plan §6/§7/§11 经注册表强制覆盖每个 UI-NNN/MOD/IF/FIELD/FRAME（缺项 error 并阻断 `test_design`/`test_code_review`）；评审检查项 CR-16（设计与实现文件清单一致）与代码评审 brief、`src/service/common.ts`、`roles.js` 同步；`README.md`/`docs/SPEC.md` 同步。
+- 测试：`test/design-implementation-reconcile.test.mjs`（设计声明 `layout.css` 但文件缺失 → development 门禁阻断；已 resolved 且 acceptedItems 接受 `file:<path>` → 放行并给 warning，无关 acceptedItems 仍阻断；文件存在且非空 → 通过；空文件 → 阻断；标准模式 design-p2 MOD 路径同样对账；UI 映射文件缺失阻断、被 `file:src/ui.js` 接受后放行；界面元素无映射被设计校验器拒绝）；`test/ui-design-deliverables.test.mjs`（删 UI-001 覆盖行 → test_design 阻断）。
 
 ### 6. 未自动化/人工走查风险不得默认转嫁给验收人
 
@@ -133,17 +149,17 @@
 |---|---|---|---|---|
 | IMP-0031 | 人工裁决自由文本关键词驱动状态迁移 | accepted | 结构化动作字段/独立取消入口驱动状态迁移，禁止自由文本正则匹配；补回归测试（见第 7 条） | 已完成（2026-12-16，见第 7 条） |
 | IMP-0032 | 基线冻结只解析首张表导致静默截断 | accepted | 基线解析收集全部区段/表格，声明条数 vs 解析条数一致性校验，不一致阻断（见第 8 条） | 已完成（2026-12-16，见第 8 条） |
-| IMP-0024（含 IMP-0033） | 可机械校验的追溯与格式预检 | accepted（0033 已并入 0024） | 提交前校验器自动做 REQ/FP/TP/TC 全覆盖、无孤儿、计数复算与编号格式检查；与第 1、5 条协同 | 已完成（2026-12-16，见第 1 条）：test-plan 校验器实现全覆盖/孤儿/重复/覆盖计数复算/3 位编号格式 error，设计件注册表提取同样校验非法/重复 ID 与孤儿引用；第 5 条设计文件与实现/测试对账仍待修 |
+| IMP-0024（含 IMP-0033） | 可机械校验的追溯与格式预检 | accepted（0033 已并入 0024） | 提交前校验器自动做 REQ/FP/TP/TC 全覆盖、无孤儿、计数复算与编号格式检查；与第 1、5 条协同 | 已完成（2026-12-16，见第 1、5 条）：test-plan 校验器实现全覆盖/孤儿/重复/覆盖计数复算/3 位编号格式 error，设计件注册表提取同样校验非法/重复 ID 与孤儿引用；第 5 条设计文件与实现/测试对账见第 5 条 |
 | IMP-0017（含 IMP-0034） | 设计新增基线外约束、悬置口径带入下游 | accepted（0034 已并入 0017） | 设计模板强制“继承自基线”与“新增/待定”分区；新增约束须标来源或发起澄清；悬置项非零须升级裁决，不得带入下游 | 待修 |
 | IMP-0021（含 IMP-0035） | 验收口径边界语义需在澄清阶段写死 | accepted（0035 已并入 0021） | 澄清模板增加可验证语义字段组（判定入口、边界条件、反证条件、阈值归属）；提交校验对不可判定条目阻断；评审清单对齐 | 待修 |
 | IMP-0036 | 非阻塞评审观察缺少结构化承接 | accepted | 意见表支持低优先级非阻塞观察条目，带负责人/阶段/状态/处置结论；阶段推进门禁校验其已处置 | 待修 |
-| IMP-0037 | 声明的模式/接口未接线到测试设计才暴露 | accepted | 合并落入第 1、4 条门禁：声明项枚举与代码引用比对、入口可达性检查、字段生产—传输—消费链路断言；代码评审必查端到端验证 | 部分完成（2026-12-16，见第 1、4 条）：设计条目枚举（REQ/FP/TP/MOD/IF/WB/DTC/契约项）、存在性/负向测试、契约生产—传输—消费接线矩阵与 TS-17/CR-14/TR-06 已落地；声明项与代码引用静态比对、入口可达性检查仍未实现（与第 3、5 条协同） |
+| IMP-0037 | 声明的模式/接口未接线到测试设计才暴露 | accepted | 合并落入第 1、4 条门禁：声明项枚举与代码引用比对、入口可达性检查、字段生产—传输—消费链路断言；代码评审必查端到端验证 | 已完成（2026-12-16，见第 1、3、4、5 条）：设计条目枚举（REQ/FP/TP/MOD/IF/WB/DTC/契约项/UI）、存在性/负向测试、契约生产—传输—消费接线矩阵与 TS-17/TS-18/CR-14/CR-15/TR-06 已落地；真实入口可达性由 smoke（GET 页面+静态资源+浏览器渲染/交互）强制执行；声明项与实现/测试的比对由第 5 条设计声明文件对账（`file:<path>`）+ 注册表驱动测试覆盖完成；未单独引入 AST 级符号引用静态分析，声明文件/元素映射对账为当前口径 |
 | IMP-0038 | 缺陷修复未按影响面重验全套验证 | accepted | 缺陷闭环（fix→verify）强制按影响面重跑全套验证；触及执行路径的修复要求 NFR 证据；测试脚本加进程清收与泄漏检查 | 待修 |
 | IMP-0027（含 IMP-0039） | 基线验证命令可行性与预期结果未前置确认 | accepted（0039 已并入 0027） | 开发启动前做验证配置自检（命令可解析、依赖就绪、基线失败结果标注预期/配置错误）；门禁区分“基线分诊已完成”与“变更后全绿” | 待修 |
-| IMP-0040 | 界面交付断言只检查源码存在性 | accepted | 三层界面冒烟门禁：真实服务资源校验、设计清单文件核对、无头浏览器渲染与交互（见第 3 条） | 待修 |
+| IMP-0040 | 界面交付断言只检查源码存在性 | accepted | 三层界面冒烟门禁：真实服务资源校验、设计清单文件核对、无头浏览器渲染与交互（见第 3 条） | 已完成（2026-12-16，见第 3 条）：`smoke` 命令槽位 + `SMOKE_HTTP_OK`/逐资源 `SMOKE_ASSET_OK`/`SMOKE_ASSETS_OK`/`SMOKE_BROWSER_OK` 协议 + 无浏览器须 `acceptedItems` 接受 `smoke:browser` 的 development/code_review/test_code_review/testing/GA 门禁；设计清单文件核对见第 5 条 |
 | IMP-0041 | 契约字段只在纯函数单测中验证 | accepted | 生产端→传输帧→前端消费端链路断言；设计字段/界面元素到测试的映射，缺失即失败（见第 4 条） | 已完成（2026-12-16，见第 4 条） |
-| IMP-0042 | 设计列出的界面文件与结构未与交付物对账 | accepted | 从设计清单生成必需文件与结构检查，缺失须显式登记获批（见第 5 条） | 待修 |
-| IMP-0043 | 用户体验验证留作人工走查却未执行 | accepted | 真实入口冒烟列为界面类交付必经门禁与证据；未自动化风险逐条转 `req_escalate`（见第 3、6 条） | 部分完成（2026-12-16，见第 6 条）：未自动化/人工走查/无法测量风险逐条转 `req_escalate` 并由 `acceptedItems` 结构化真人接受、否则阻断 testing/ga_analysis/评审与 GA 文档已落地；真实入口/浏览器冒烟门禁仍待第 3 条 |
+| IMP-0042 | 设计列出的界面文件与结构未与交付物对账 | accepted | 从设计清单生成必需文件与结构检查，缺失须显式登记获批（见第 5 条） | 已完成（2026-12-16，见第 5 条）：注册表抽取 MOD 路径/映射文件/交付文件清单为必需交付文件，`reconcile.ts` 在 development/code_review/test_design/test_code_review/testing/ga_analysis 门禁检查存在且非空；缺失须 `acceptedItems` 接受 `file:<path>` 或经变更流程改写设计，否则阻断 |
+| IMP-0043 | 用户体验验证留作人工走查却未执行 | accepted | 真实入口冒烟列为界面类交付必经门禁与证据；未自动化风险逐条转 `req_escalate`（见第 3、6 条） | 已完成（2026-12-16，见第 3、6 条）：第 6 条未自动化/人工走查/无法测量风险逐条转 `req_escalate` 并由 `acceptedItems` 结构化真人接受、否则阻断 testing/ga_analysis/评审与 GA 文档；第 3 条真实入口/浏览器冒烟门禁（smoke 证据 + 无浏览器须真人接受 `smoke:browser`）已落地 |
 | IMP-0044 | 迟到的连接关闭事件覆盖终态 | accepted | 题面为通用模板建议：终态入口守卫 + 状态迁移表 + 单元测试覆盖迟到/重复事件；真实连接层冒烟纳入回归（本需求相关条目，待落到模板/测试清单） | 待修 |
 
 ### 10. 生成代码仓时落实依赖/工具链构建原则（模板/角色指令）

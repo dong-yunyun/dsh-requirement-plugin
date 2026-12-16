@@ -296,11 +296,11 @@ test("the code-review checklist and brief add CR-11/CR-12/CR-13", () => {
   }
   for (const mode of ["standard", "simple"]) {
     const ids = checklistForStage("code_review", mode).map((item) => item.id);
-    for (const id of ["CR-11", "CR-12", "CR-13"]) {
+    for (const id of ["CR-11", "CR-12", "CR-13", "CR-15", "CR-16"]) {
       assert.ok(ids.includes(id), `${mode} mode must require ${id}`);
     }
   }
-  assert.match(STAGE_BRIEFS.code_review, /CR-01\.\.CR-14/);
+  assert.match(STAGE_BRIEFS.code_review, /CR-01\.\.CR-16/);
   assert.match(STAGE_BRIEFS.code_review, /dev-report §7/);
 });
 

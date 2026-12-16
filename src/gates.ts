@@ -20,6 +20,8 @@ import {
   isWorkingTreeClean,
   testCodeFingerprint,
 } from "./git.js";
+import { smokeEvidenceBlockers } from "./smoke.js";
+import { reconciliationBlockers } from "./reconcile.js";
 
 // `executionMode` lives in `util` so the validator can share it without importing `gates`.
 export { executionMode };
@@ -288,6 +290,12 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
     out.blockers.push(`当前等待真人处理：${state.blockedOn}`);
   }
   deliverableAuditGate(state, out);
+  // UI/front-end deliveries need real-entry smoke evidence, and every design-declared delivery
+  // file must exist in the code directory (or be explicitly accepted by a human escalation).
+  for (const blocker of smokeEvidenceBlockers(state)) out.blockers.push(blocker);
+  const reconciled = reconciliationBlockers(state);
+  out.blockers.push(...reconciled.blockers);
+  out.warnings.push(...reconciled.warnings);
   // Standard mode closes a CR only after the clarification review, so only those two stages may run
   // while it is open. Simple mode has no clarification stage: its change request reopens
   // `simple_design` and is closed after the unified `simple_review`, so both stages must stay

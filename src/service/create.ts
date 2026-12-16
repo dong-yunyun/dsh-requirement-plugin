@@ -61,6 +61,8 @@ export function autoDetectCommands(codeDir: string): Record<string, string> {
     else if (scripts["test:integration"]) commands.functional = "npm run test:integration";
     else if (scripts.test) commands.functional = "npm test";
     if (scripts.lint) commands.lint = "npm run lint";
+    if (scripts["test:smoke"]) commands.smoke = "npm run test:smoke";
+    else if (scripts.smoke) commands.smoke = "npm run smoke";
     return commands;
   }
   if (existsSync(path.join(codeDir, "pyproject.toml"))) {

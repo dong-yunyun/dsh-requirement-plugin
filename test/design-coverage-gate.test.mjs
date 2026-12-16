@@ -255,6 +255,10 @@ function save(state) {
 
 function standardProject(dir) {
   const state = save(stateFor(dir));
+  mkdirSync(state.codeDir, { recursive: true });
+  // The design's MOD-001 path declares index.js as a required delivery file; the reconciliation
+  // gate checks that it exists in the code directory.
+  writeFileSync(path.join(state.codeDir, "index.js"), "export const answer = 42;\n", "utf8");
   writeFact(state, "clarification.md", clarificationMd);
   writeFact(state, "design-p1.md", P1_MD);
   writeFact(state, "design-p2.md", P2_MD);

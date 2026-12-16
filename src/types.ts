@@ -242,6 +242,19 @@ export interface AutoDriveState {
   lastStage: Stage | "";
 }
 
+/**
+ * Verification command slots configured through `req_config`. `smoke` is the real-entry UI smoke
+ * command (HTTP page + referenced static assets + headless browser render/interaction); its
+ * evidence is recorded with `kind: "smoke"`.
+ */
+export type VerificationCommandName =
+  | "build"
+  | "unit"
+  | "functional"
+  | "lint"
+  | "nfr"
+  | "smoke";
+
 export interface RequirementConfig {
   commands: Record<string, string>;
   autoDetected: boolean;
