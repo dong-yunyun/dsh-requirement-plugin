@@ -37,7 +37,13 @@ function splitRequirementTables(intro = "本表共 2 条需求。") {
     "| REQ-002 | 输入非数字时抛出 TypeError 并给出期望类型 | 输入字符串或 null 抛出 TypeError；错误信息包含数字期望 | P0 |",
     "",
   ].join("\n");
-  return clarificationMd.replace(original, replacement);
+  const semanticsRow =
+    "| REQ-001 | 调用 subtract(a, b) 检查返回值 | 输入 5 和 3 返回 2；非数字抛 TypeError | 返回值不是差值或非数字不抛错判不通过 | 阈值归属：单次调用 |";
+  assert.ok(clarificationMd.includes(semanticsRow), "fixture semantics row changed");
+  const withSecondRow = `${semanticsRow}\n| REQ-002 | 调用 subtract 传入非数字并捕获异常 | 输入字符串或 null 抛 TypeError | 非数字未抛 TypeError 判不通过 | 阈值归属：单次调用 |`;
+  return clarificationMd
+    .replace(original, replacement)
+    .replace(semanticsRow, withSecondRow);
 }
 
 function makeProject() {

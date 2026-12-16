@@ -2,6 +2,7 @@ import type {
   ChecklistResult,
   Finding,
   FindingCategory,
+  Observation,
   RequirementState,
   ReviewChecklistItem,
   ReviewDecision,
@@ -10,11 +11,12 @@ import type {
   Stage,
 } from "../types.js";
 import type { ChecklistItem } from "../constants.js";
-import { checklistForStage, REVIEW_STAGES, STAGE_META } from "../constants.js";
+import { checklistForStage, REVIEW_STAGES, ROLE, ROLE_LABEL, STAGE_META } from "../constants.js";
 import {
   latestReview,
   loadState,
   nextFindingId,
+  nextObservationId,
   nextReviewRound,
   openFindings,
   readArtifact,
@@ -169,6 +171,13 @@ export async function reviewSubmit(
       description: string;
       suggestion: string;
     }>;
+    observations?: Array<{
+      location?: string;
+      description: string;
+      suggestion?: string;
+      ownerRole?: Role | string;
+      ownerStage?: Stage | string;
+    }>;
   },
 ): Promise<string> {
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
@@ -217,6 +226,32 @@ export async function reviewSubmit(
     const failed = normalizedChecklist.filter((item) => item.result === "fail");
     if (failed.length === 0) {
       throw new Error("changes_requested 至少需要一个检查项结果为 fail。");
+    }
+  }
+  const observations = input.observations ?? [];
+  const validRoles = new Set<string>(Object.keys(ROLE_LABEL));
+  const validStages = new Set<string>(Object.keys(STAGE_META));
+  for (const observation of observations) {
+    if (!observation.description?.trim()) {
+      throw new Error("非阻塞观察描述不能为空。");
+    }
+    if (!observation.location?.trim()) {
+      throw new Error("非阻塞观察位置不能为空。");
+    }
+    if (!observation.suggestion?.trim()) {
+      throw new Error("非阻塞观察建议不能为空。");
+    }
+    if (
+      observation.ownerRole !== undefined &&
+      !validRoles.has(String(observation.ownerRole))
+    ) {
+      throw new Error(`非阻塞观察负责人角色非法：${String(observation.ownerRole)}`);
+    }
+    if (
+      observation.ownerStage !== undefined &&
+      !validStages.has(String(observation.ownerStage))
+    ) {
+      throw new Error(`非阻塞观察承接阶段非法：${String(observation.ownerStage)}`);
     }
   }
   const findings = input.findings ?? [];
@@ -279,6 +314,7 @@ export async function reviewSubmit(
           requiredReviewers,
           submissions: [],
           findings: [],
+          observations: [],
           status: "pending",
           startedAt: nowIso(),
           updatedAt: nowIso(),
@@ -306,6 +342,27 @@ export async function reviewSubmit(
         review.findings.push(entry);
         createdFindingIds.push(entry.id);
       }
+      review.observations = review.observations ?? [];
+      const createdObservationIds: string[] = [];
+      for (const observation of observations) {
+        const entry: Observation = {
+          id: nextObservationId(current),
+          stage: input.stage,
+          ownerRole: (observation.ownerRole as Role | undefined) ?? ownerRole,
+          ownerStage:
+            (observation.ownerStage as Stage | undefined) ??
+            STAGE_META[input.stage].next ??
+            input.stage,
+          location: observation.location!.trim(),
+          description: observation.description.trim(),
+          suggestion: observation.suggestion!.trim(),
+          status: "open",
+          raisedBy: reviewer,
+          raisedAt: nowIso(),
+        };
+        review.observations.push(entry);
+        createdObservationIds.push(entry.id);
+      }
       const code =
         input.stage === "code_review" && current.baseCommit
           ? codeFingerprint(current.codeDir, current.baseCommit)
@@ -324,6 +381,9 @@ export async function reviewSubmit(
         testCodeFingerprint: testCode,
         feasibilityConfirmed: input.feasibilityConfirmed,
         findingIds: createdFindingIds,
+        ...(createdObservationIds.length > 0
+          ? { observationIds: createdObservationIds }
+          : {}),
         checklist: normalizedChecklist,
         inputDigest: delivery.digest,
       });
@@ -345,6 +405,7 @@ export async function reviewSubmit(
         `- 评审人：${reviewer}`,
         `- 评审轮次：r${review.round}`,
         `- 本轮意见：${createdFindingIds.length ? createdFindingIds.join("、") : "无"}`,
+        `- 本轮非阻塞观察：${createdObservationIds.length ? createdObservationIds.join("、") : "无"}`,
         `- 当前状态：${review.status}`,
         docLine,
         review.status === "approved"
@@ -360,8 +421,9 @@ export async function findingAction(
   context: { agent: string; sessionID: string },
   input: {
     requirementId?: string;
-    findingId: string;
-    action: "close" | "waive" | "dispute";
+    findingId?: string;
+    observationId?: string;
+    action: "close" | "waive" | "dispute" | "dispose";
     note: string;
   },
 ): Promise<string> {
@@ -372,9 +434,37 @@ export async function findingAction(
     {
       actor: context.agent,
       action: `finding.${input.action}`,
-      detail: { findingId: input.findingId },
+      detail: { findingId: input.findingId ?? null, observationId: input.observationId ?? null },
     },
     (state) => {
+      if (input.action === "dispose") {
+        if (!input.observationId?.trim()) {
+          throw new Error("处置非阻塞观察需要 observationId（OBS-xxx）。");
+        }
+        const review = state.reviews.find((entry) =>
+          (entry.observations ?? []).some((observation) => observation.id === input.observationId),
+        );
+        const observation = review?.observations?.find(
+          (entry) => entry.id === input.observationId,
+        );
+        if (!review || !observation) {
+          throw new Error(`评审观察不存在：${input.observationId}`);
+        }
+        const actor = context.agent as Role;
+        if (!input.note?.trim()) throw new Error("必须填写处置结论。");
+        if (actor !== observation.ownerRole && actor !== ROLE.lead) {
+          throw new Error(
+            `观察 ${observation.id} 只能由负责人 ${observation.ownerRole} 或主控处置；当前是 ${actor}。`,
+          );
+        }
+        observation.status = "disposed";
+        observation.disposition = input.note.trim();
+        observation.disposedBy = actor;
+        observation.disposedAt = nowIso();
+        review.updatedAt = nowIso();
+        writeReviewFile(state, review);
+        return `已处置观察 ${observation.id}：${observation.disposition}`;
+      }
       const review = state.reviews.find((entry) =>
         entry.findings.some((finding) => finding.id === input.findingId),
       );

@@ -5,6 +5,7 @@ import { AGENTS_MARKER, REVIEW_STAGES, STAGE_META } from "./constants.js";
 import {
   latestReview,
   openFindings,
+  openObservations,
   readArtifact,
 } from "./store.js";
 import { executionMode, readText, sha256 } from "./util.js";
@@ -320,6 +321,13 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
   ) {
     out.blockers.push("存在未关闭的变更请求 CR。");
   }
+  // Non-blocking observations never block approving a review, but they do block advancement until
+  // every one carries a recorded disposition (IMP-0036).
+  for (const observation of openObservations(state)) {
+    out.blockers.push(
+      `非阻塞评审观察 ${observation.id} 未处置（${observation.description}）；请通过 req_finding(action="dispose", observationId="${observation.id}", note="<处置结论>") 记录处置结论后再推进。`,
+    );
+  }
 
   switch (state.stage) {
     case "clarifying": {
@@ -356,7 +364,7 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
     case "simple_design": {
       const content = requireArtifact(state, "simple-design", out);
       if (content) {
-        const check = validateSimpleDesign(content);
+        const check = validateSimpleDesign(content, state);
         out.blockers.push(...check.errors);
         out.warnings.push(...check.warnings);
       }
@@ -400,6 +408,21 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
     case "development": {
       if (!state.developmentStartedAt) out.blockers.push("尚未调用 req_dev_start 开始开发。");
       if (!state.baseCommit) out.blockers.push("缺少 base commit。");
+      if (!state.baselineTriage) {
+        out.blockers.push(
+          "尚未完成基线分诊：请调用 req_dev_start 记录配置自检与基线结果（IMP-0027）。",
+        );
+      } else if (state.baselineTriage.configOk === false) {
+        out.blockers.push("验证配置自检未通过（baselineTriage.configOk=false），请修复配置后重新开始开发。");
+      } else if (!state.baselineTriage.completed) {
+        const pending = state.baselineTriage.failures
+          .filter((item) => !item.expected)
+          .map((item) => `${item.name}(exit=${item.exitCode})`)
+          .join("、");
+        out.blockers.push(
+          `基线分诊未完成：存在未标注的基线失败${pending ? `（${pending}）` : ""}；请通过 req_dev_start(baselineExpectedFailures=[...], baselineReason="...") 标注预期失败/配置错误后重新开始开发（IMP-0027）。`,
+        );
+      }
       agentsGuideConsistency(state, out);
       const content = requireArtifact(state, "dev-report", out);
       if (content) {

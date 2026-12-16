@@ -357,7 +357,7 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_config',
       description:
-        '配置构建/单测/功能测试/局部回归/界面冒烟命令，或重新自动探测。仅主控可调用。targeted 为缺陷局部回归命令（可含 {targets} 占位，执行时替换为受影响测试路径/名称；未含占位则追加 targets）。界面类需求或含前端/静态资源变更的交付必须在开发/代码评审/测试/GA 前有当前代码指纹下通过的 smoke 证据（req_verify(names=["smoke"])）。',
+        '配置构建/单测/功能测试/局部回归/界面冒烟命令，或重新自动探测。仅主控可调用。命令名与格式会自检（未知命令名、空命令、不可解析/找不到可执行工具、含换行或控制字符都会被拒绝）。targeted 为缺陷局部回归命令（可含 {targets} 占位，执行时替换为受影响测试路径/名称；未含占位则追加 targets）。界面类需求或含前端/静态资源变更的交付必须在开发/代码评审/测试/GA 前有当前代码指纹下通过的 smoke 证据（req_verify(names=["smoke"])）。',
       parameters: params({
         requirementId: requirementIdParam,
         commands: obj({
@@ -477,6 +477,19 @@ function toolDefinitions(config) {
               ['severity', 'category', 'location', 'description', 'suggestion'],
             ),
           ),
+          observations: arr(
+            obj(
+              {
+                location: str('位置，例如 src/core.ts:42'),
+                description: str('非阻塞观察描述'),
+                suggestion: str('建议/承接内容'),
+                ownerRole: str('负责人角色（如 req-developer / req-tester；缺省为本阶段作者）'),
+                ownerStage: str('承接阶段（如 development / testing；缺省为下一阶段）'),
+              },
+              ['location', 'description', 'suggestion'],
+            ),
+            '非阻塞评审观察（不阻塞评审批准，但未处置会阻断阶段推进；处置用 req_finding(action="dispose", observationId="OBS-xxx", note="处置结论")）',
+          ),
         },
         ['stage', 'decision', 'summary'],
       ),
@@ -485,15 +498,16 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_finding',
       description:
-        '处理评审意见：close 由作者关闭（交付件必须已变化）；waive 由提出人豁免（仅 minor 格式/表达）；dispute 由作者提出争议。',
+        '处理评审意见：close 由作者关闭（交付件必须已变化）；waive 由提出人豁免（仅 minor 格式/表达）；dispute 由作者提出争议；dispose 处置非阻塞评审观察（observationId=OBS-xxx，由负责人或主控记录处置结论，未处置观察会阻断阶段推进）。',
       parameters: params(
         {
           requirementId: requirementIdParam,
-          findingId: str('意见 ID'),
-          action: enumOf(['close', 'waive', 'dispute']),
-          note: str('处理说明'),
+          findingId: str('意见 ID（close/waive/dispute 必填）'),
+          observationId: str('非阻塞观察 ID（dispose 必填，OBS-xxx）'),
+          action: enumOf(['close', 'waive', 'dispute', 'dispose']),
+          note: str('处理说明/处置结论'),
         },
-        ['findingId', 'action', 'note'],
+        ['action', 'note'],
       ),
       run: (args, call) => service.findingAction(call.controlDir, call.service, args),
     }),
@@ -527,8 +541,16 @@ function toolDefinitions(config) {
     }),
     tool({
       toolName: 'req_dev_start',
-      description: '开始开发：建/切需求分支、记录 base commit、执行基线命令。开发或主控可调用。',
-      parameters: params({ requirementId: requirementIdParam }),
+      description:
+        '开始开发：建/切需求分支、记录 base commit、执行验证配置自检与基线命令并记录分诊（命令缺失/不可解析阻断；基线失败须用 baselineExpectedFailures 标注预期失败/配置错误，未标注则分诊未完成并阻断开发门禁）。开发或主控可调用。',
+      parameters: params({
+        requirementId: requirementIdParam,
+        baselineExpectedFailures: arr(
+          str(),
+          '基线中预期失败/配置错误的命令名（如 ["functional"]）；未列出的基线失败会让分诊保持未完成并阻断开发门禁',
+        ),
+        baselineReason: str('基线预期失败/配置错误的说明（记录到 baselineTriage.failures[].reason）'),
+      }),
       run: (args, call) => service.startDevelopment(call.controlDir, call.service, args),
     }),
     tool({
@@ -564,6 +586,9 @@ function toolDefinitions(config) {
           impactScope: enumOf(['local', 'global'], '修复影响面：local=局部修复（须先跑受影响测试 targeted，再全局一次）；global=全局影响（直接全局一次）；缺省按 global'),
           affectedTests: arr(str(), '局部修复的受影响测试路径/名称清单（impactScope="local" 时必填）'),
           impactAnalysis: str('影响面分析说明'),
+          touchesExecutionPath: bool(
+            '修复是否触及关键执行路径（性能/资源敏感）；为 true 或需求存在 NFR 指标时，缺陷验证前必须有当前指纹下通过、修复后的 nfr 证据',
+          ),
         },
         ['action'],
       ),

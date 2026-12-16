@@ -206,6 +206,7 @@ export function developmentState(options = {}) {
     },
     history: [],
     developmentStartedAt: now,
+    baselineTriage: { completed: true, configOk: true, failures: [] },
     ...(options.overrides ?? {}),
   };
 

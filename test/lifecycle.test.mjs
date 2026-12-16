@@ -47,10 +47,10 @@ const FIXTURE_COMMANDS = {
 };
 
 const CHECKLIST_IDS = {
-  clarification_review: ["CL-01", "CL-02", "CL-03", "CL-04", "CL-05", "CL-06", "CL-07", "CL-08", "CL-09", "CL-10", "CL-11", "CL-12", "CL-13", "CL-14", "CL-15"],
-  simple_review: ["SM-01", "SM-02", "SM-03", "SM-04", "SM-05", "SM-06", "SM-07", "SM-08", "SM-09", "SM-10", "SM-11", "SM-12"],
-  design_p1_review: ["P1-01", "P1-02", "P1-03", "P1-04", "P1-05", "P1-06", "P1-07", "P1-08", "P1-09", "P1-10", "P1-11", "P1-12"],
-  design_p2_review: ["P2-01", "P2-02", "P2-03", "P2-04", "P2-05", "P2-06", "P2-07", "P2-08", "P2-09", "P2-10", "P2-11", "P2-12"],
+  clarification_review: ["CL-01", "CL-02", "CL-03", "CL-04", "CL-05", "CL-06", "CL-07", "CL-08", "CL-09", "CL-10", "CL-11", "CL-12", "CL-13", "CL-14", "CL-15", "CL-16"],
+  simple_review: ["SM-01", "SM-02", "SM-03", "SM-04", "SM-05", "SM-06", "SM-07", "SM-08", "SM-09", "SM-10", "SM-11", "SM-12", "SM-13", "SM-14"],
+  design_p1_review: ["P1-01", "P1-02", "P1-03", "P1-04", "P1-05", "P1-06", "P1-07", "P1-08", "P1-09", "P1-10", "P1-11", "P1-12", "P1-13"],
+  design_p2_review: ["P2-01", "P2-02", "P2-03", "P2-04", "P2-05", "P2-06", "P2-07", "P2-08", "P2-09", "P2-10", "P2-11", "P2-12", "P2-13"],
   code_review: ["CR-01", "CR-02", "CR-03", "CR-04", "CR-05", "CR-06", "CR-07", "CR-08", "CR-09", "CR-10", "CR-11", "CR-12", "CR-13", "CR-14", "CR-15", "CR-16", "CR-17"],
   test_code_review: ["TR-01", "TR-02", "TR-03", "TR-04", "TR-05", "TR-06", "TR-07"],
 };
@@ -236,6 +236,13 @@ const p1Md = `# 第一阶段需求设计
 ## 10. 明确不涉及代码级实现
 
 本阶段只做功能、流程/状态、可靠性、DFX 与测试点设计。
+
+## 12. 约束继承与新增
+
+| 约束 | 分类（继承自基线/新增/待定） | 来源/依据 |
+|---|---|---|
+| subtract 非数字输入抛 TypeError | 继承自基线 | clarification.md#功能需求 REQ-001 |
+| 模块保持纯函数导出 | 新增 | 澄清件 REQ-001 验收标准 |
 `;
 
 const p2Md = `# 第二阶段需求设计
@@ -347,6 +354,13 @@ const p2Md = `# 第二阶段需求设计
 ## 13. 开放问题
 
 无
+
+## 14. 约束继承与新增
+
+| 约束 | 分类（继承自基线/新增/待定） | 来源/依据 |
+|---|---|---|
+| subtract 非数字输入抛 TypeError | 继承自基线 | clarification.md#功能需求 REQ-001 |
+| index.js 导出 subtract 签名 | 新增 | 一阶段设计 FP-001 |
 `;
 
 const agentsGuideMd = `# AGENTS.md
@@ -798,6 +812,18 @@ ${state.codeFingerprint}
 ## 8. 未覆盖/未自动化条目
 
 无。
+
+## 10. 进程清收与泄漏检查
+
+| 资源类型 | 清理结果 | 无残留断言 | 证据/备注 |
+|---|---|---|---|
+| 子进程 | 已清理 | 无残留进程 | ${testFunctionalEv.id} |
+| 端口 | 已释放 | 端口可重新绑定 | ${testFunctionalEv.id} |
+| 临时文件 | 已删除 | 路径不存在 | ${testFunctionalEv.id} |
+
+## 11. 异步生命周期与终态守卫
+
+不适用：无连接/会话/异步生命周期。
 `;
   await service.artifactAction(project, tester, {
     requirementId: id,

@@ -111,7 +111,7 @@ test("templates, checklists, briefs and personas declare the UI deliverables and
   assert.ok(checklistForStage("design_p2_review", "standard").some((entry) => entry.id === "P2-12"));
   assert.ok(checklistForStage("simple_review", "simple").some((entry) => entry.id === "SM-12"));
 
-  assert.match(STAGE_BRIEFS.clarification_review, /CL-01\.\.CL-15/);
+  assert.match(STAGE_BRIEFS.clarification_review, /CL-01\.\.CL-16/);
   assert.match(STAGE_BRIEFS.design_p1, /P1-12/);
   assert.match(STAGE_BRIEFS.design_p2, /P2-12/);
   assert.match(STAGE_BRIEFS_SIMPLE.development, /smoke/);

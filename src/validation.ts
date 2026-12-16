@@ -951,6 +951,209 @@ function checkDeclaredRequirementCounts(
   }
 }
 
+/** Placeholder values that cannot serve as a decidable acceptance-semantics field (IMP-0021). */
+const SEMANTICS_PLACEHOLDER =
+  /^(无|暂无|待定|待确认|再议|未定|视情况|看情况|tbd|todo|n\/?a|none|-|—|–|…|\.{2,})$/i;
+const SEMANTICS_AMBIGUOUS = /TBD|待定|视情况|看情况|再议/i;
+const SEMANTICS_SECTION_NAMES = ["验收口径语义", "验收判定语义"];
+const SEMANTICS_COLUMNS = ["判定入口", "边界条件", "反证条件", "阈值归属"] as const;
+
+/** Whether a semantics cell is a real, decidable description rather than a placeholder. */
+function isDecidableSemanticsValue(value: string): boolean {
+  const text = value.trim();
+  if (!text) return false;
+  if (SEMANTICS_PLACEHOLDER.test(text)) return false;
+  if (SEMANTICS_AMBIGUOUS.test(text)) return false;
+  return text.replace(/[\s,，。；;：:、（）()\-—–/\\]/g, "").length >= 2;
+}
+
+/**
+ * IMP-0021/IMP-0035: every REQ needs the verifiable semantics field group
+ * (判定入口 | 边界条件 | 反证条件 | 阈值归属) with decidable values. Missing rows, missing
+ * columns or placeholder values are errors so the boundary semantics are frozen at clarification
+ * time instead of being re-inferred during design.
+ */
+function checkAcceptanceSemantics(
+  markdown: string,
+  requirements: string[],
+  label: string,
+  out: ValidationResult,
+): void {
+  const section = findSection(markdown, SEMANTICS_SECTION_NAMES);
+  if (!section) {
+    out.errors.push(
+      `${label}缺少「验收口径语义」章节：每个 REQ 必须填写 判定入口 | 边界条件 | 反证条件 | 阈值归属（可判定、非占位）。`,
+    );
+    return;
+  }
+  const table = parseFirstTable(section.body);
+  if (!table) {
+    out.errors.push(
+      `${label}「验收口径语义」缺少 Markdown 表格（REQ | 判定入口 | 边界条件 | 反证条件 | 阈值归属）。`,
+    );
+    return;
+  }
+  for (const header of ["REQ", ...SEMANTICS_COLUMNS]) {
+    if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
+      out.errors.push(`${label}「验收口径语义」表格缺少列：${header}`);
+    }
+  }
+  const seen = new Set<string>();
+  for (const row of table.rows) {
+    const req = cell(row, "REQ").trim();
+    if (!req) {
+      out.errors.push(`${label}「验收口径语义」存在缺少 REQ 的行。`);
+      continue;
+    }
+    if (!/^REQ-\d{3}$/.test(req)) {
+      out.errors.push(`${label}「验收口径语义」REQ 编号非法：${req}。`);
+      continue;
+    }
+    if (requirements.length > 0 && !requirements.includes(req)) {
+      out.errors.push(`${label}「验收口径语义」引用了不存在的需求 ${req}。`);
+    }
+    if (seen.has(req)) {
+      out.errors.push(`${label}「验收口径语义」需求 ${req} 存在重复行。`);
+      continue;
+    }
+    seen.add(req);
+    for (const column of SEMANTICS_COLUMNS) {
+      const value = cell(row, column).trim();
+      if (!isDecidableSemanticsValue(value)) {
+        out.errors.push(
+          `${label}「验收口径语义」${req} 的「${column}」缺失、为占位或不可判定（当前：${value || "(空)"}）；必须填写可验证的判定口径。`,
+        );
+      }
+    }
+  }
+  for (const req of requirements) {
+    if (!seen.has(req)) {
+      out.errors.push(
+        `${label}「验收口径语义」缺少需求 ${req} 的判定口径（判定入口/边界条件/反证条件/阈值归属）。`,
+      );
+    }
+  }
+}
+
+const CONSTRAINT_SECTION_NAMES = ["约束继承与新增", "约束继承与新增分区"];
+const CONSTRAINT_CLASSIFICATIONS = ["继承自基线", "新增", "待定"] as const;
+const CONSTRAINT_PLACEHOLDER =
+  /^(无|暂无|待定|待确认|tbd|todo|n\/?a|none|-|—|–|…)$/i;
+
+/**
+ * Whether a resolved human escalation explicitly disposes the pending item: either `acceptedItems`
+ * accepts the row text (normalized substring) or the decision explicitly states the same item.
+ */
+function escalationDisposesPendingConstraint(
+  state: RequirementState | undefined,
+  texts: string[],
+): boolean {
+  if (!state) return false;
+  return (state.escalations ?? []).some((escalation) => {
+    if (escalation.status !== "resolved") return false;
+    for (const text of texts) {
+      if (escalationAcceptsText(escalation, text)) return true;
+      const decision = normalizeAcceptanceText(escalation.decision ?? "");
+      const target = normalizeAcceptanceText(text);
+      if (
+        decision.length >= 2 &&
+        target.length >= 2 &&
+        (decision.includes(target) || target.includes(decision))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
+/**
+ * IMP-0017/IMP-0034: design artifacts must partition constraints into inherited vs
+ * new/pending. New constraints need a provenance source; pending ones must be explicitly disposed
+ * by a resolved human escalation before they can enter a downstream stage.
+ */
+function checkConstraintInheritance(
+  markdown: string,
+  state: RequirementState | undefined,
+  label: string,
+  out: ValidationResult,
+): void {
+  const section = findSection(markdown, CONSTRAINT_SECTION_NAMES);
+  if (!section) {
+    out.errors.push(
+      `${label}缺少「约束继承与新增」章节：必须以分区表列出 约束 | 分类（继承自基线/新增/待定） | 来源/依据。`,
+    );
+    return;
+  }
+  const table = parseFirstTable(section.body);
+  if (!table) {
+    out.errors.push(
+      `${label}「约束继承与新增」缺少 Markdown 表格（约束 | 分类（继承自基线/新增/待定） | 来源/依据）。`,
+    );
+    return;
+  }
+  for (const header of ["约束", "分类", "来源"]) {
+    if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
+      out.errors.push(`${label}「约束继承与新增」表格缺少列：${header}`);
+    }
+  }
+  if (table.rows.length === 0) {
+    out.errors.push(`${label}「约束继承与新增」表格没有数据行。`);
+    return;
+  }
+  for (const row of table.rows) {
+    const constraint = cell(row, "约束").trim();
+    const classification = cell(row, "分类").trim();
+    const source =
+      cell(row, "来源/依据").trim() ||
+      cell(row, "来源").trim() ||
+      cell(row, "依据").trim();
+    if (!constraint) {
+      out.errors.push(`${label}「约束继承与新增」存在缺少约束内容的行。`);
+      continue;
+    }
+    const kind = CONSTRAINT_CLASSIFICATIONS.find((item) => classification.includes(item));
+    if (!kind) {
+      out.errors.push(
+        `${label}「约束继承与新增」约束「${constraint}」的分类非法或缺失（当前：${classification || "(空)"}）；只能是 继承自基线 / 新增 / 待定。`,
+      );
+      continue;
+    }
+    if (kind === "继承自基线") {
+      if (!source || CONSTRAINT_PLACEHOLDER.test(source)) {
+        out.errors.push(
+          `${label}「约束继承与新增」继承约束「${constraint}」缺少来源/依据（如澄清件 REQ-xxx）。`,
+        );
+      }
+      continue;
+    }
+    if (kind === "新增") {
+      if (
+        !source ||
+        CONSTRAINT_PLACEHOLDER.test(source) ||
+        !/(REQ-\d{3}|FP-\d{3}|ANG-\d{2}|Q-\d{3}|ESC-\d{3}|CR-\d{3}|澄清|提出人|确认|基线|文档|规范|既有|评审|一阶段设计|二阶段设计|设计件)/.test(
+          source,
+        )
+      ) {
+        out.errors.push(
+          `${label}「约束继承与新增」新增约束「${constraint}」必须标明来源（REQ/ANG/Q-/ESC-/澄清件/提出人确认/基线文档）或发起澄清。`,
+        );
+      }
+      continue;
+    }
+    // Pending constraint: must have been disposed by a resolved human escalation.
+    const rowText = `${constraint} ${source}`;
+    if (
+      !source.includes("ESC-") ||
+      !escalationDisposesPendingConstraint(state, [constraint, rowText])
+    ) {
+      out.errors.push(
+        `${label}「约束继承与新增」待定约束「${constraint}」未获真人裁决：请通过 req_escalate(action="resolve", acceptedItems=[...]) 接受该条目（并在来源列注明 ESC-xxx），待定项不得带入下游。`,
+      );
+    }
+  }
+}
+
 export function validateClarification(
   markdown: string,
   denylist = DEFAULT_TECH_STACK_DENYLIST,
@@ -990,6 +1193,7 @@ export function validateClarification(
   if (requirements.length === 0) {
     out.errors.push("至少需要一条功能需求。");
   }
+  checkAcceptanceSemantics(markdown, requirements, "澄清件", out);
   checkDeclaredRequirementCounts(markdown, requirements, out);
 
   const outOfScope = sectionText(markdown, ["范围外", "范围外（明确不做）", "明确不做"]).trim();
@@ -1208,6 +1412,7 @@ export interface P1Data {
 export function validateP1(
   markdown: string,
   clarificationMarkdown: string,
+  state?: RequirementState,
 ): ValidationResult {
   const out = result();
   requireSections(
@@ -1387,6 +1592,7 @@ export function validateP1(
     label: "第一阶段设计",
     missingSection: "list",
   });
+  checkConstraintInheritance(markdown, state, "第一阶段设计", out);
   checkUiP1(markdown, clarificationMarkdown, out);
 
   const designRegistry = buildDesignRegistry({
@@ -1411,6 +1617,7 @@ export function validateP2(
   markdown: string,
   p1Markdown: string,
   clarificationMarkdown: string,
+  state?: RequirementState,
 ): ValidationResult {
   const out = result();
   requireSections(
@@ -1429,7 +1636,7 @@ export function validateP2(
     ],
     out,
   );
-  const p1 = validateP1(p1Markdown, clarificationMarkdown);
+  const p1 = validateP1(p1Markdown, clarificationMarkdown, state);
   const fps = (p1.data?.fps as string[] | undefined) ?? [];
   const tps = (p1.data?.tps as string[] | undefined) ?? [];
   const nfrIndicators = (p1.data?.nfrIndicators as string[] | undefined) ?? [];
@@ -1600,6 +1807,7 @@ export function validateP2(
     label: "第二阶段设计",
     missingSection: "once",
   });
+  checkConstraintInheritance(markdown, state, "第二阶段设计", out);
   checkUiP2(markdown, clarificationMarkdown, out);
 
   const designRegistry = buildDesignRegistry({
@@ -1635,7 +1843,10 @@ export interface SimpleDesignData {
  * explicitly NOT required. The tech stack is not the designer's choice: it is the proposer-confirmed
  * stack recorded in §1.1, and a missing/unconfirmed record is a warning (never an error).
  */
-export function validateSimpleDesign(markdown: string): ValidationResult {
+export function validateSimpleDesign(
+  markdown: string,
+  state?: RequirementState,
+): ValidationResult {
   const out = result();
   requireSections(
     markdown,
@@ -1680,6 +1891,7 @@ export function validateSimpleDesign(markdown: string): ValidationResult {
   if (requirements.length === 0) {
     out.errors.push("至少需要一条功能需求。");
   }
+  checkAcceptanceSemantics(markdown, requirements, "简易设计", out);
 
   const outOfScope = sectionText(markdown, ["范围外", "范围外（明确不做）", "明确不做"]).trim();
   const outOfScopeText = outOfScope.replace(/^[-*]\s*/gm, "").trim();
@@ -1782,6 +1994,7 @@ export function validateSimpleDesign(markdown: string): ValidationResult {
   checkTechStackConfirmation(markdown, out);
   checkSimpleDesignAngles(markdown, out);
   checkSimpleDesignScopeInheritance(markdown, out);
+  checkConstraintInheritance(markdown, state, "简易设计", out);
   checkUiSimpleDesign(markdown, out);
 
   const designRegistry = buildDesignRegistry({ mode: "simple", simpleDesignMarkdown: markdown });
@@ -2215,9 +2428,59 @@ export function validateTestPlan(
       { label: "设计条目覆盖矩阵" },
       { label: "存在性/负向测试" },
       { label: "契约接线矩阵" },
+      { label: "进程清收与泄漏检查" },
+      { label: "异步生命周期与终态守卫" },
     ],
     out,
   );
+  // IMP-0038: test scripts must clean up child processes/ports/temp files and assert no residue.
+  const cleanup = sectionText(markdown, ["进程清收与泄漏检查"]);
+  if (cleanup.trim()) {
+    for (const keyword of ["子进程", "端口", "临时文件"]) {
+      if (!cleanup.includes(keyword)) {
+        out.errors.push(
+          `测试计划「进程清收与泄漏检查」缺少${keyword}的清理方式/无残留断言（IMP-0038/TS-20）。`,
+        );
+      }
+    }
+    if (!/(无残留|清理|释放|删除|回收)/.test(cleanup)) {
+      out.errors.push(
+        "测试计划「进程清收与泄漏检查」缺少清理方式或无残留断言（IMP-0038/TS-20）。",
+      );
+    }
+  }
+  // IMP-0044: requirements with connection/session/async lifecycle need terminal-state guard TCs
+  // covering late/duplicate/out-of-order events.
+  const lifecycleSource = [
+    clarificationMarkdown,
+    p1Markdown,
+    p2Markdown,
+    simpleDesignMarkdown ?? "",
+  ].join("\n");
+  const hasLifecycle = /(断线|断连|重连|连接层|连接事件|长连接|连接状态|连接关闭事件|关闭事件|websocket|socket|TCP|订阅事件|异步生命周期|会话生命周期|用户会话|会话状态|会话超时)/i.test(
+    lifecycleSource,
+  );
+  if (hasLifecycle) {
+    const lifecycleSection = sectionText(markdown, ["异步生命周期与终态守卫"]);
+    const tcRows = tableRows(markdown, ["测试用例"]);
+    const rowTexts = tcRows.map((row) => Object.values(row).join(" "));
+    const hasGuardTc = rowTexts.some(
+      (text) =>
+        /TC-\d{3}/.test(text) &&
+        /(迟到|重复|乱序|终态)/.test(text) &&
+        /(连接|会话|关闭|断线|回调|定时器|超时|状态|事件)/.test(text),
+    );
+    if (!hasGuardTc) {
+      out.errors.push(
+        "需求含连接/会话/异步生命周期：测试计划必须有覆盖迟到/重复/乱序事件与终态入口守卫的对应 TC（IMP-0044/TS-21）。",
+      );
+    }
+    if (lifecycleSection.trim() && /不适用/.test(lifecycleSection) && !hasGuardTc) {
+      out.errors.push(
+        "需求含连接/会话/异步生命周期，不能在「异步生命周期与终态守卫」中写「不适用」（IMP-0044/TS-21）。",
+      );
+    }
+  }
   // §8.1/§8.2 are graded separately: a missing chapter is already an error above, so the traversal
   // tables are only inspected when the chapter exists (avoids ten duplicate "missing method" errors).
   const traversal = findSection(markdown, ["测试方法与启发式遍历"]);
@@ -2580,9 +2843,15 @@ export function validateTestReport(
       { label: "代码指纹" },
       { label: "计划 vs 实际执行" },
       { label: "未覆盖/未自动化条目" },
+      { label: "进程清收与泄漏检查" },
+      { label: "异步生命周期与终态守卫" },
     ],
     out,
   );
+  const reportCleanup = sectionText(markdown, ["进程清收与泄漏检查"]);
+  if (reportCleanup.trim() && !/(清理|无残留|释放|删除|通过)/.test(reportCleanup)) {
+    out.errors.push("测试报告「进程清收与泄漏检查」缺少清理结果或无残留结论（IMP-0038/TS-20）。");
+  }
 
   // The execution mode decides the registry source; a standard-mode report may never be checked
   // against a stray merged design, and a simple-mode one never against absent standard artifacts.
@@ -2962,16 +3231,21 @@ export function validateArtifact(
       out = validateFeasibility(content);
       break;
     case "simple-design":
-      out = validateSimpleDesign(content);
+      out = validateSimpleDesign(content, state);
       break;
     case "design-p1":
-      out = validateP1(content, readArtifact(state.controlDir, state.id, "clarification") ?? "");
+      out = validateP1(
+        content,
+        readArtifact(state.controlDir, state.id, "clarification") ?? "",
+        state,
+      );
       break;
     case "design-p2":
       out = validateP2(
         content,
         readArtifact(state.controlDir, state.id, "design-p1") ?? "",
         readArtifact(state.controlDir, state.id, "clarification") ?? "",
+        state,
       );
       break;
     case "dev-report":

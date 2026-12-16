@@ -72,7 +72,7 @@
   「技术栈（需求提出人确认）」（含确认人/确认时间）；需求与提出人答复未覆盖时，通过主控向提出人补问
   （给 2–4 个候选 + 推荐项与理由），不得默认沿用或自行选择。
 - **简易评审材料**：`req_review_input` 交付 `simple-design`（另含原始需求、问答与归档状态）；
-  评审人必须先取完全部页面，按 SM-01..SM-12 轻量核对（范围/验收可判定、原型完整、FP→TP 与追踪一致、
+  评审人必须先取完全部页面，按 SM-01..SM-14 轻量核对（范围/验收可判定、原型完整、FP→TP 与追踪一致、
   NFR ≥4 类有目标/测量/措施、设计要点足以编码、§1.1 技术栈由提出人确认且与实现一致、SM-08 澄清角度
   覆盖 ANG-01～ANG-14、SM-09 范围外继承、SM-10 逐角度不做项、SM-11 变更影响就地扩展、SM-12 界面类需求的
   示意图/元素清单/布局状态/元素映射与交付文件清单），**不要求**标准模式的
@@ -196,9 +196,9 @@
 | 阶段 | 作者 | 关键门禁 |
 |---|---|---|
 | `clarifying` | 澄清人 | 澄清件+可行性校验、问题清零、范围冻结、技术栈已由需求提出人确认并记录、澄清角度覆盖表（ANG-01～ANG-14，CL-12）、范围框定（§10 候选能力清单 + §10.1 逐角度不做项 + §4 ≥5 条，CL-13/CL-14）、基线表格全量合并与声明条数一致、界面类需求声明与 §12 示意图/界面元素清单（CL-15） |
-| `clarification_review` | 质量评审人 | 评审材料取完、逐项证据（CL-01..CL-15）、批准、可行性确认、意见闭环 |
+| `clarification_review` | 质量评审人 | 评审材料取完、逐项证据（CL-01..CL-16）、批准、可行性确认、意见闭环 |
 | `simple_design` | 二阶段设计人 | 合并设计 `simple-design` 校验（REQ/原型/FP→TP/流程/MOD-IF/NFR/追踪/可行性/冻结声明/§1.1 技术栈确认/澄清角度覆盖 SM-08/范围框定与继承 SM-09、SM-10/界面类需求 SM-12） |
-| `simple_review` | 质量评审人（统一评审） | 材料取完、逐项证据（SM-01..SM-12，含 SM-08 澄清角度覆盖、SM-09 范围外继承、SM-10 逐角度不做项、SM-11 变更影响就地扩展、SM-12 界面类需求）、批准、可行性确认、意见闭环；不要求范围冻结；作者可重交 `simple-design` |
+| `simple_review` | 质量评审人（统一评审） | 材料取完、逐项证据（SM-01..SM-14，含 SM-08 澄清角度覆盖、SM-09 范围外继承、SM-10 逐角度不做项、SM-11 变更影响就地扩展、SM-12 界面类需求、SM-13 约束继承与新增、SM-14 验收口径语义）、批准、可行性确认、意见闭环；不要求范围冻结；作者可重交 `simple-design` |
 | `design_p1` | 一阶段设计人 | REQ→FP→TP、DFX、流程与状态、现状/复用分析；CR 打开时 P1-11 变更影响与就地扩展；界面类需求 §11 线框/布局图与状态矩阵（P1-12） |
 | `design_p1_review` | 澄清人 + 一阶段评审人 | 双批准、哈希一致、意见闭环；CR 打开时核对 P1-11；界面类需求核对 P1-12 |
 | `design_p2` | 二阶段设计人 | FP→MOD→WB、TP→DTC、接口/异常、流程与状态细化；CR 打开时 P2-11 变更影响与就地扩展；界面类需求 §3.2 界面元素映射表与 §3.3 交付文件清单（P2-12） |
@@ -295,7 +295,7 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
 - **检查项**：`clarification` 清单 CL-12「澄清角度覆盖表 ANG-01～ANG-14 齐全，每项有结论或
   『不适用：理由』」；简易评审清单 SM-08「简易设计已按 ANG-01～ANG-14 覆盖澄清角度（可集中在
   §1.1 澄清结论或 §7 假设），每项有结论或不适用+理由」。两份 brief 的清单范围分别写作
-  CL-01..CL-15 / SM-01..SM-12（CL-13/CL-14、SM-09/SM-10 见「范围框定」，SM-11 见「变更（CR）场景」，CL-15/SM-12 见「界面类需求的设计交付物」）。
+  CL-01..CL-16 / SM-01..SM-14（CL-13/CL-14、SM-09/SM-10 见「范围框定」，SM-11 见「变更（CR）场景」，CL-15/SM-12 见「界面类需求的设计交付物」，CL-16/SM-13/SM-14 见「设计约束继承与验收口径语义」）。
 - **软告警口径**（`checkClarificationAngles` / `checkSimpleDesignAngles`，接入
   `validateClarification` 与 `validateSimpleDesign` 末尾）：正文去重后没有任何 `ANG-\d{2}` 标记 →
   warning「未提供澄清角度覆盖表（ANG-01～ANG-14）」；去重计数 <14 → warning「澄清角度覆盖不完整：
@@ -344,7 +344,7 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
 范围外；范围外 ≥5 条具体项」、CL-14「已按 ANG-01～ANG-14 逐角度向需求提出人确认不做项，澄清件 §10 逐角度
 记录（每行有内容或『不适用：理由』）」；`simple-design` 追加 SM-09「简易设计 §3 范围外 ⊇ 澄清结论中的不做项
 （或 ≥5 条具体不做项），且未把不做能力写进 §5.1 功能点」、SM-10「简易设计 §3 或 §1.1 已按 ANG 逐角度记录
-提出人确认的不做项」。brief 的清单范围同步为「CL-01..CL-15」「SM-01..SM-12」；评审 pass 这些项时必须给出
+提出人确认的不做项」。brief 的清单范围同步为「CL-01..CL-16」「SM-01..SM-14」；评审 pass 这些项时必须给出
 证据（引用 §10 表行 / 简易设计 §1.1、§3；SM-11 引用「## 变更影响」表行；CL-15/SM-12 引用界面示意图与元素清单表行）。
 
 ### 变更（CR）场景
@@ -468,7 +468,7 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
 **CR-16**（设计—实现文件清单一致）、**CR-17**（检视目标仅当前阶段产品源码交付件，排除项已在材料说明，
 清单外源码改动已阻断或获 `scope:<path>` 接受），测试代码评审清单追加 **TR-06**
 （覆盖全部契约接线项与设计条目）、**TR-07**（检视范围仅测试源码交付件）。测试简报的清单范围同步写作
-`TS-01..TS-19`，代码评审写作 `CR-01..CR-17`，测试代码评审写作 `TR-01..TR-07`。
+`TS-01..TS-21`，代码评审写作 `CR-01..CR-17`，测试代码评审写作 `TR-01..TR-07`。
 
 **error / warning 口径**（`validateTestPlan`）：
 
@@ -539,8 +539,8 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
 - **注册表联动**：`design-registry.ts` 从界面元素映射表注册 **UI** 条目（进入 test-plan §6/§7/§11 强制覆盖），
   并把 MOD 表路径、映射表「文件」列、交付文件清单抽取为 `files` 必需交付文件；标准模式由澄清件判定 UI，
   简易模式由 `simple-design` 自身判定。
-- **检查项**：CL-15（澄清）、P1-12、P2-12、SM-12；范围编号 `CL-01..CL-15`、`P1-01..P1-12`、
-  `P2-01..P2-12`、`SM-01..SM-12`；brief/persona 同步。
+- **检查项**：CL-15（澄清）、P1-12、P2-12、SM-12；范围编号 `CL-01..CL-16`、`P1-01..P1-13`、
+  `P2-01..P2-13`、`SM-01..SM-14`；brief/persona 同步。
 
 ### 界面类交付的真实入口冒烟（smoke）与设计—实现对账
 
@@ -595,9 +595,65 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
 - **test-report 模板 §9「缺陷回归验证」**：`缺陷 | 影响面（local/global） | 局部证据（targeted） |
   全局证据（每轮一次） | 说明`，无缺陷写「无」。
 - **TS-19**（测试清单）：分层回归——局部优先、全局一次、轮次清晰；检查项/简报/persona 同步
-  （`TS-01..TS-19`、`CR-01..CR-17`、`TR-01..TR-07`）。
+  （`TS-01..TS-21`、`CR-01..CR-17`、`TR-01..TR-07`）。
 - 命令槽位、`req_verify`/`req_defect` 字段与判定规则见 §7「缺陷回归门禁（分层，TS-19）」与「缺陷分层命令
   与证据」。
+
+### 设计约束继承与验收口径语义（IMP-0017 / IMP-0021）
+
+- design-p1/design-p2/simple-design 模板含 `## 约束继承与新增` 分区表（`约束 | 分类（继承自基线/新增/待定） |
+  来源/依据`）。校验器（`validation.ts` 的 `checkConstraintInheritance`）对缺章节/缺表/分类非法/继承无来源/
+  新增无来源（须含 REQ/FP/ANG/Q-/ESC-/澄清/提出人确认/基线文档/一阶段设计等来源）→ error；
+  `待定` 项须在来源列注明 `ESC-xxx`，且存在 resolved 升级的 `acceptedItems` 接受该项或 `decision` 明确该项，
+  否则 error（`validateArtifact` 将 state 传入 validateP1/P2/SimpleDesign）。
+- clarification/simple-design 模板含 `## 验收口径语义` 表（`REQ | 判定入口 | 边界条件 | 反证条件 | 阈值归属`）；
+  `checkAcceptanceSemantics` 对缺章节/缺表/缺列/缺少某 REQ 行/任意单元格为空或占位（无/待定/TBD/视情况/看情况等）
+  → error。
+- 检查项 **P1-13 / P2-13 / SM-13**（约束继承与新增）、**CL-16 / SM-14**（验收口径语义）；brief/persona 同步。
+
+### 非阻塞评审观察（IMP-0036）
+
+- 类型：`Observation { id: OBS-NNN, stage, ownerRole, ownerStage, location, description, suggestion,
+  status: "open" | "disposed", disposition?, disposedBy?, disposedAt?, raisedBy, raisedAt }`，挂在
+  `ReviewCycle.observations`，`ReviewSubmission.observationIds` 关联提交时创建的观察。
+- `req_review_submit` 接受 `observations[]`（`location`/`description`/`suggestion` 必填，
+  `ownerRole`/`ownerStage` 缺省为本阶段作者/下一阶段）；批准时允许带观察（与 findings 不同）。
+- `req_finding(action="dispose", observationId="OBS-xxx", note="处置结论")` 由负责人角色或主控执行，
+  写入 `disposition` 并置终态 `disposed`。
+- `canAdvance` 对任何 `status="open"` 的观察输出 blocker（阶段推进门禁），不影响 `reviewSubmit` 批准；
+  评审材料/评审文档/status 展示观察与处置结论。
+
+### 开发启动前验证配置自检与基线分诊（IMP-0027）
+
+- `config-check.ts`：`validateVerificationCommands` 校验命令槽位白名单（build/unit/functional/lint/nfr/smoke/targeted）、
+  非空、单行且无控制字符、不以 shell 操作符开头、引号配对、可执行命令名可解析（PATH 或路径存在；内置命令除外）。
+  `req_config` 非 redetect 更新时拒绝不通过的命令；`req_dev_start` 要求 build/unit/functional 齐全并复检。
+- `RequirementState.baselineTriage { completed, configOk, failures[{name,exitCode,expected,reason?}], reason?, triagedAt? }`。
+  `req_dev_start` 支持 `baselineExpectedFailures?: string[]`、`baselineReason?: string`：失败命令在标注列表中 →
+  `expected=true`；全部失败已标注 → `completed=true` 并置 `developmentStartedAt`；否则 `completed=false`、
+  不置 `developmentStartedAt` 并返回未完成提示（可重试）。
+- `development` 门禁要求 `baselineTriage` 存在、`configOk`、`completed`（旧 state 缺字段按未分诊阻断）；
+  之后的 build/unit/functional 证据仍要求 `baseline=false`、exit=0、当前指纹。
+
+### 缺陷修复 NFR 证据与进程清收（IMP-0038）
+
+- `Defect.touchesExecutionPath?: boolean`，`req_defect(action="fix")` 接收同名参数（`impactAnalysis` 含
+  执行路径/关键路径/性能/热路径时也置 true）。`defectRequiresNfrEvidence(state, defect)` 为真当且仅当
+  `touchesExecutionPath===true` 或 `nfrIndicatorsFor(state)` 非空。
+- `req_defect(action="verify")` 在分层回归检查之后调用 `defectNfrEvidenceBlocker`：要求存在非 baseline、
+  `kind="nfr"`、exit=0、指纹=当前代码、`at >= fixedAt` 的证据，否则拒绝验证。
+- test-plan `## 12. 进程清收与泄漏检查`、test-report `## 10. 进程清收与泄漏检查`（校验关键词：子进程/端口/临时文件
+  与清理/无残留）；检查项 **TS-20**；TS-19 补充执行路径修复 NFR 证据要求。
+
+### 异步生命周期与终态守卫（IMP-0044）
+
+- design-p2 §7 与 simple-design §5.2 模板要求终态入口守卫、状态迁移表与迟到/重复/乱序事件（连接关闭、
+  异步回调、超时定时器）单测；test-plan `## 13. 异步生命周期与终态守卫`、test-report `## 11. 异步生命周期与
+  终态守卫`。
+- `validateTestPlan` 从澄清/设计件识别连接/会话/异步生命周期（断线/重连/连接层/连接事件/websocket/socket/
+  TCP/订阅事件/异步生命周期/会话生命周期等）：要求测试用例表存在覆盖迟到/重复/乱序/终态且命中连接/会话/
+  关闭/回调/定时器/状态/事件关键词的 TC，否则 error；该章节写「不适用」且无对应 TC 也 error；无此类生命周期
+  时允许「不适用」。检查项 **TS-21**。
 
 ## 8. 交付件目录
 

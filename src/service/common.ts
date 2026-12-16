@@ -179,6 +179,7 @@ export function statusText(state: RequirementState): string {
     "## 未决事项",
     `- 未回答澄清问题：${openQuestions.length}`,
     `- 未闭环评审意见：${findings.length}`,
+    `- 未处置非阻塞评审观察：${state.reviews.flatMap((review) => review.observations ?? []).filter((observation) => observation.status === "open").length}`,
     `- 未关闭缺陷：${defects.length}`,
     `- 未关闭变更：${state.changes.filter((change) => change.status === "open").length}`,
     "",
@@ -401,7 +402,7 @@ export function briefText(state: RequirementState, role: Role): string {
     const baseline = reviewerBaseline(state, role);
     instructions.push(
       "你是评审人。先调用 req_review_input 取完整材料（分页要取完），再按检查清单逐项评审；材料之外的事实一律不得假设。",
-      "使用 req_review_submit 提交结论与结构化意见。",
+      "使用 req_review_submit 提交结论与结构化意见；非阻塞观察写入 observations[]（带 ownerRole/ownerStage/description/location/suggestion），它不阻塞批准，但未处置会阻断阶段推进，由负责人或主控用 req_finding(action=\"dispose\", observationId=\"OBS-xxx\", note=\"处置结论\") 处置。",
       "minor 只能用于格式/表达问题；blocker/major 不能豁免。",
       "批准前必须确认所有意见已闭环，且交付件哈希未变化。",
     );
@@ -444,6 +445,7 @@ export function briefText(state: RequirementState, role: Role): string {
       "设计声明的必需交付文件（MOD 路径、界面元素映射文件、交付文件清单）必须真实存在于代码目录且非空；缺失不得静默省略，必须实现，或由真人 req_escalate(action=\"resolve\", acceptedItems=[\"file:<path>\"]) 接受 / 走变更流程改写设计。",
       "用 req_artifact 提交 dev-report，变更文件包含 AGENTS.md。",
       "dev-report 必须写 §7「架构与复用」：模块/职责与行数、依赖方向、复用文件:行号、新增公共逻辑、重复实现检查、耦合权衡；代码评审按 CR-11～CR-13 核对。",
+      "缺陷修复触及执行路径（性能/资源敏感）时须在 req_defect(action=\"fix\", touchesExecutionPath=true, impactAnalysis=\"...\") 标明；需求存在 NFR 指标时同理，缺陷验证前必须有当前指纹下通过、修复后的 nfr 证据（req_verify(names=[\"nfr\"])，IMP-0038）。",
       simple
         ? "实质偏差回改简易设计（simple-design）并重审；细节偏差写入开发报告。"
         : "实质偏差回改二阶段设计并重审；细节偏差写入开发报告。",
@@ -472,7 +474,7 @@ export function briefText(state: RequirementState, role: Role): string {
       "新增自动化测试代码放在测试目录；测试代码评审通过后再执行。",
       "界面类/含前端静态资源变更的交付必须执行 smoke 命令并留存当前代码指纹下 exit=0 的 smoke 证据（req_verify(names=[\"smoke\"])；日志含 SMOKE_HTTP_OK、SMOKE_ASSETS_OK、逐资源 SMOKE_ASSET_OK；有浏览器时 SMOKE_BROWSER_OK viewport=1280x800 interaction=...；无浏览器时须有真人 acceptedItems 接受 smoke:browser）；仅源码静态断言不算覆盖（TS-18）。",
       "调用 req_verify 执行功能回归；用 req_defect 提缺陷/验证缺陷。缺陷回归分层（TS-19）：局部修复先要求开发用 req_defect(action=\"fix\", impactScope=\"local\", affectedTests=[...]) 登记，再用 req_verify(scope=\"targeted\", targets=[...]) 跑受影响测试（目标须覆盖缺陷 linkedCase 与 affectedTests），局部通过后再执行一次全局验证（req_verify(names=[\"functional\"])）；全局修复直接全局一次；同一修复轮次（fixedAt+当前指纹）重复全局验证会被拒绝，需修复进入新一轮。test-report 必须有「缺陷回归验证」章节（缺陷/影响面/局部证据/全局证据（每轮一次）/说明）。",
-      "所有缺陷闭环、NFR 有证据后，用 req_artifact 提交 test-report。",
+      "所有缺陷闭环、NFR 有证据后，用 req_artifact 提交 test-report。缺陷触及执行路径或需求存在 NFR 指标时，缺陷验证前必须有当前指纹下通过、修复后的 nfr 证据（req_verify(names=[\"nfr\"])，IMP-0038）；测试脚本清理子进程/端口/临时文件并断言无残留（TS-20，计划 §12 / 报告 §10）；含连接/会话/异步生命周期的需求覆盖终态守卫与迟到/重复/乱序事件 TC 并把真实连接层冒烟纳入回归（TS-21，计划 §13 / 报告 §11）。",
     );
   } else if (role === "req-improvement-analyst") {
     instructions.push(
@@ -491,6 +493,7 @@ export function briefText(state: RequirementState, role: Role): string {
       instructions.push(
         "提交澄清件前必须先问技术栈：把「预期编码技术栈」作为阻塞问题（req_question(action=\"add\")，由主控转达），给出 2–4 个候选 + 1 个推荐项 + 推荐理由，并把答复写入澄清件 §技术栈与运行环境（需求提出人确认）；不得自行替提出人决定。",
         "界面类需求判定与交付：在澄清件显式写「界面类需求：是/否」（或功能需求/功能原型含前端/GUI/页面/界面/浏览器/DOM/CSS/视口关键词）；为「是」时必须完成 §12：低保真界面示意图/页面流向图（可验证的 mermaid/ASCII 图代码块或图片引用）+ 界面元素清单（元素ID | 区域 | 必需元素 | 状态 | 操作路径 | 目标视口；元素ID 用 UI-NNN）；缺图或元素清单校验 error（CL-15）。",
+        "验收口径语义：必须完成「验收口径语义」章节，逐条 REQ 填写 判定入口 | 边界条件 | 反证条件 | 阈值归属；四项必须可判定，不得写「无/待定/TBD/视情况」，缺行或占位校验 error（CL-16，IMP-0021）。",
       );
     }
     if (role === "req-designer-p1" || role === "req-designer-p2") {
@@ -499,10 +502,10 @@ export function briefText(state: RequirementState, role: Role): string {
           ? "技术栈以 simple-design §1.1「技术栈（需求提出人确认）」为准；未覆盖时通过主控向提出人补问，不得默认沿用或自行选择。"
           : "技术栈以澄清件 §技术栈与运行环境（需求提出人确认）为准；未记录时先反馈主控补问，不得自行决定或更换。",
         executionMode(state) === "simple"
-          ? "界面类需求（simple-design 声明「界面类需求：是」或功能需求/功能原型命中界面关键词）必须补齐 §9 界面示意图与元素清单、§10 界面布局与状态矩阵（区域位置与层级/尺寸或栅格/最小视口/滚动策略/颜色/字体规范/状态样式；状态|触发|界面表现|操作|下一状态）、§11 界面元素映射表（UI-NNN | DOM选择器/CSS | 文件 | 接口字段/帧字段）与交付文件清单（文件路径 | 职责 | 对应元素/区域），缺任一校验 error（SM-12）。"
+          ? "界面类需求（simple-design 声明「界面类需求：是」或功能需求/功能原型命中界面关键词）必须补齐 §9 界面示意图与元素清单、§10 界面布局与状态矩阵（区域位置与层级/尺寸或栅格/最小视口/滚动策略/颜色/字体规范/状态样式；状态|触发|界面表现|操作|下一状态）、§11 界面元素映射表（UI-NNN | DOM选择器/CSS | 文件 | 接口字段/帧字段）与交付文件清单（文件路径 | 职责 | 对应元素/区域），缺任一校验 error（SM-12）。必须新增 §12「验收口径语义」（逐条 REQ 判定入口/边界条件/反证条件/阈值归属，非占位，SM-14）与 §13「约束继承与新增」（约束 | 分类（继承自基线/新增/待定） | 来源/依据；新增须标来源，待定非零须经 req_escalate 获真人裁决并注明 ESC-xxx，SM-13）。"
           : role === "req-designer-p1"
-            ? "界面类需求（澄清件声明或功能需求/功能原型命中界面关键词）必须补齐 §11：详细线框图/布局图（区域位置与层级、固定尺寸或栅格、最小视口、滚动策略、颜色/字体规范、状态样式）与交互流程状态矩阵（状态 | 触发 | 界面表现 | 操作 | 下一状态），缺任一校验 error（P1-12）。"
-            : "界面类需求必须补齐 §3.2 界面元素映射表（澄清件界面元素清单每个 UI-NNN 映射到 DOM选择器/CSS/真实实现文件/接口字段/帧字段/状态）与 §3.3 交付文件清单（真实相对文件路径 | 职责 | 对应元素/区域 UI-NNN）；UI 元素不要重复写进 §3.1 契约表；缺映射/缺文件或元素未映射校验 error（P2-12）。写出的交付文件路径会在开发/代码评审/测试/GA 门禁与代码目录核对。",
+            ? "界面类需求（澄清件声明或功能需求/功能原型命中界面关键词）必须补齐 §11：详细线框图/布局图（区域位置与层级、固定尺寸或栅格、最小视口、滚动策略、颜色/字体规范、状态样式）与交互流程状态矩阵（状态 | 触发 | 界面表现 | 操作 | 下一状态），缺任一校验 error（P1-12）。必须新增「约束继承与新增」分区表（约束 | 分类（继承自基线/新增/待定） | 来源/依据）：新增约束标明来源或发起澄清，待定项非零须经 req_escalate 获真人裁决且在来源列注明 ESC-xxx，未裁决不得带入下游（P1-13）。"
+            : "界面类需求必须补齐 §3.2 界面元素映射表（澄清件界面元素清单每个 UI-NNN 映射到 DOM选择器/CSS/真实实现文件/接口字段/帧字段/状态）与 §3.3 交付文件清单（真实相对文件路径 | 职责 | 对应元素/区域 UI-NNN）；UI 元素不要重复写进 §3.1 契约表；缺映射/缺文件或元素未映射校验 error（P2-12）。写出的交付文件路径会在开发/代码评审/测试/GA 门禁与代码目录核对。必须新增「约束继承与新增」分区表（约束 | 分类（继承自基线/新增/待定） | 来源/依据）：新增约束标明来源或发起澄清，待定项非零须经 req_escalate 获真人裁决且注明 ESC-xxx，未裁决不得带入下游（P2-13）。",
       );
     }
     if (stage === "simple_design") {
@@ -646,6 +649,21 @@ export function reviewMarkdown(
     for (const finding of review.findings) {
       lines.push(
         `| ${finding.id} | ${finding.severity} | ${finding.category} | ${escapeCell(finding.location)} | ${escapeCell(finding.description)} | ${escapeCell(finding.suggestion)} | ${finding.ownerRole} | ${finding.status} | ${escapeCell(finding.closureNote ?? finding.waivedReason ?? "")} |`,
+      );
+    }
+  }
+  lines.push("", "## 非阻塞评审观察", "");
+  const observations = review.observations ?? [];
+  if (observations.length === 0) {
+    lines.push("无。");
+  } else {
+    lines.push(
+      "| ID | 负责人 | 承接阶段 | 位置 | 描述 | 建议 | 状态 | 处置结论 |",
+      "|---|---|---|---|---|---|---|---|",
+    );
+    for (const observation of observations) {
+      lines.push(
+        `| ${observation.id} | ${observation.ownerRole} | ${observation.ownerStage} | ${escapeCell(observation.location)} | ${escapeCell(observation.description)} | ${escapeCell(observation.suggestion)} | ${observation.status} | ${escapeCell(observation.disposition ?? "")} |`,
       );
     }
   }

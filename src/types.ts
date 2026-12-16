@@ -128,9 +128,37 @@ export interface ReviewSubmission {
   testCodeFingerprint?: string;
   feasibilityConfirmed?: boolean;
   findingIds: string[];
+  /** Non-blocking observations raised with this submission (IMP-0036). */
+  observationIds?: string[];
   checklist: ReviewChecklistItem[];
   /** Digest of the plugin-delivered review material this decision was made from. */
   inputDigest?: string;
+}
+
+/**
+ * Non-blocking review observation (IMP-0036).
+ *
+ * Unlike a finding it never blocks approving a review, but the stage gate refuses to advance while
+ * it is still `open`: every observation must carry a structured owner, target stage and a
+ * disposition conclusion recorded through `req_finding(action="dispose", observationId=...)`.
+ */
+export interface Observation {
+  id: string;
+  /** Review stage that raised the observation. */
+  stage: Stage;
+  /** Role accountable for disposing it. */
+  ownerRole: Role;
+  /** Stage that owns the follow-up work. */
+  ownerStage: Stage;
+  location: string;
+  description: string;
+  suggestion: string;
+  status: "open" | "disposed";
+  disposition?: string;
+  disposedBy?: string;
+  disposedAt?: string;
+  raisedBy: Role;
+  raisedAt: string;
 }
 
 /**
@@ -160,6 +188,8 @@ export interface ReviewCycle {
   requiredReviewers: Role[];
   submissions: ReviewSubmission[];
   findings: Finding[];
+  /** Non-blocking observations raised in this review cycle (absent on legacy reviews). */
+  observations?: Observation[];
   status: ReviewStatus;
   startedAt: string;
   updatedAt: string;
@@ -206,6 +236,12 @@ export interface Defect {
   affectedTests?: string[];
   /** Free-text impact analysis for the fix. */
   impactAnalysis?: string;
+  /**
+   * Whether the fix touches a critical execution path (performance/资源敏感). When true (or when
+   * the requirement declares NFR indicators) a passing post-fix `nfr` evidence is required before
+   * the defect can be verified (IMP-0038).
+   */
+  touchesExecutionPath?: boolean;
   raisedBy: Role;
   raisedAt: string;
   fixedBy?: string;
@@ -286,6 +322,28 @@ export interface GaAnalysis {
   attempts: number;
 }
 
+/** One baseline command result together with its triage disposition (IMP-0027). */
+export interface BaselineFailure {
+  name: string;
+  exitCode: number;
+  /** True when the operator explicitly annotated this failure as expected/config error. */
+  expected: boolean;
+  reason?: string;
+}
+
+/**
+ * Baseline triage recorded by `req_dev_start` (IMP-0027): verification commands were checked for
+ * resolvability before running, and every non-zero baseline result was either explicitly annotated
+ * as expected/config error or leaves `completed=false` (which blocks the development gate).
+ */
+export interface BaselineTriage {
+  completed: boolean;
+  configOk: boolean;
+  failures: BaselineFailure[];
+  reason?: string;
+  triagedAt?: string;
+}
+
 export interface RequirementState {
   schemaVersion: 1;
   id: string;
@@ -329,6 +387,8 @@ export interface RequirementState {
   changes: ChangeRequest[];
   escalations: Escalation[];
   config: RequirementConfig;
+  /** Baseline command self-check + triage; absent on legacy states means "not triaged". */
+  baselineTriage?: BaselineTriage;
   developmentStartedAt?: string;
   codeFingerprint?: string;
   testCodeFingerprint?: string;

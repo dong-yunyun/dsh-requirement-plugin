@@ -28,6 +28,7 @@ import {
   isWorkingTreeClean,
 } from "../git.js";
 import { briefText, statusText, assertRole, assertLeadSession } from "./common.js";
+import { validateVerificationCommands } from "../config-check.js";
 
 export interface CreateInput {
   description: string;
@@ -258,6 +259,13 @@ export async function configureCommands(
           state.config.commands[name] = command.trim();
         }
         state.config.autoDetected = false;
+      }
+      // IMP-0027: command self-check on configuration (known slot, parseable, executable present).
+      if (!input.redetect) {
+        const errors = validateVerificationCommands(input.commands ?? {}, state.codeDir);
+        if (errors.length > 0) {
+          throw new Error(`验证配置自检未通过：\n- ${errors.join("\n- ")}`);
+        }
       }
       return `已更新构建/测试命令：\n${JSON.stringify(state.config.commands, null, 2)}`;
     },

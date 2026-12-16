@@ -26,6 +26,11 @@ import {
   isWorkingTreeClean,
 } from "../git.js";
 import { assertLeadSession, assertRole, assertStage } from "./common.js";
+import {
+  missingRequiredCommands,
+  validateVerificationCommands,
+} from "../config-check.js";
+import { nfrIndicatorsFor } from "../gates.js";
 
 interface CommandResult {
   exitCode: number;
@@ -156,7 +161,11 @@ async function runConfiguredCommands(
 export async function startDevelopment(
   controlDir: string,
   context: { agent: string; sessionID: string },
-  input: { requirementId?: string },
+  input: {
+    requirementId?: string;
+    baselineExpectedFailures?: string[];
+    baselineReason?: string;
+  },
 ): Promise<string> {
   assertRole(context, [ROLE.developer, ROLE.lead]);
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
@@ -183,24 +192,79 @@ export async function startDevelopment(
       if (!isWorkingTreeClean(state.codeDir)) {
         throw new Error("工作区不干净。请先提交或清理未提交改动，再开始开发。");
       }
+      // IMP-0027: self-check verification configuration before running any baseline command.
+      const missing = missingRequiredCommands(state.config.commands);
+      const configErrors = validateVerificationCommands(state.config.commands, state.codeDir);
+      if (missing.length > 0 || configErrors.length > 0) {
+        state.baselineTriage = {
+          completed: false,
+          configOk: false,
+          failures: [],
+          reason: [...missing, ...configErrors].join("；"),
+          triagedAt: nowIso(),
+        };
+        throw new Error(
+          `验证配置自检未通过：\n- ${[...missing, ...configErrors].join("\n- ")}`,
+        );
+      }
       if (!state.baseCommit) {
         state.baseCommit = head(state.codeDir);
         if (state.branch) createBranch(state.codeDir, state.branch);
       } else if (state.branch && currentBranch(state.codeDir) !== state.branch) {
         git(state.codeDir, ["checkout", state.branch]);
       }
-      state.developmentStartedAt = nowIso();
+      const expectedFailures = new Set(
+        (input.baselineExpectedFailures ?? [])
+          .map((name) => String(name ?? "").trim())
+          .filter(Boolean),
+      );
+      const reason = input.baselineReason?.trim();
       const commands = Object.keys(state.config.commands);
-      const baseline = commands.length
-        ? await runConfiguredCommands(state, commands, true)
-        : [];
+      const baseline = await runConfiguredCommands(state, commands, true);
+      const failures = baseline
+        .filter((item) => item.exitCode !== 0)
+        .map((item) => {
+          const expected = expectedFailures.has(item.name);
+          return {
+            name: item.name,
+            exitCode: item.exitCode,
+            expected,
+            ...(expected
+              ? { reason: reason || "主控标注为预期失败/配置错误" }
+              : {}),
+          };
+        });
+      const completed = failures.every((item) => item.expected);
+      state.baselineTriage = {
+        completed,
+        configOk: true,
+        failures,
+        ...(reason ? { reason } : {}),
+        triagedAt: nowIso(),
+      };
+      if (!completed) {
+        return [
+          "基线分诊未完成：存在未标注的基线失败。",
+          `- 失败命令：${failures.filter((item) => !item.expected).map((item) => `${item.name}(exit=${item.exitCode})`).join("、")}`,
+          '请通过 req_dev_start(baselineExpectedFailures=[...], baselineReason="...") 标注预期失败或配置错误后重新执行；开发门禁在基线分诊完成前会阻断。',
+          ...baseline.map(
+            (item) => `- 基线 ${item.id} ${item.name} exit=${item.exitCode}`,
+          ),
+        ].join("\n");
+      }
+      state.developmentStartedAt = nowIso();
       return [
         `已开始开发。`,
         `- 分支：${state.branch}`,
         `- base commit：${state.baseCommit}`,
         `- 基线命令：${commands.length ? commands.join("、") : "无（开发门禁会因缺少命令失败）"}`,
         ...baseline.map(
-          (item) => `- 基线 ${item.id} ${item.name} exit=${item.exitCode}`,
+          (item) =>
+            `- 基线 ${item.id} ${item.name} exit=${item.exitCode}${
+              failures.some((failure) => failure.name === item.name && failure.expected)
+                ? "（预期失败/配置错误已标注）"
+                : ""
+            }`,
         ),
         "",
         "下一步：实现代码，编写单测与功能测试，然后调用 req_verify。",
@@ -571,6 +635,47 @@ export function globalVerifyPreflightBlocker(
   return undefined;
 }
 
+/** Whether verifying this defect requires a post-fix NFR evidence (IMP-0038). */
+export function defectRequiresNfrEvidence(
+  state: RequirementState,
+  defect: Pick<Defect, "touchesExecutionPath">,
+): boolean {
+  if (defect.touchesExecutionPath === true) return true;
+  return nfrIndicatorsFor(state).length > 0;
+}
+
+/**
+ * Blocker text when a defect needs NFR evidence but no passing, current, post-fix `nfr` evidence
+ * exists. Exported so the rule is unit-tested independently of the service wrapper.
+ */
+export function defectNfrEvidenceBlocker(
+  defect: { id: string; fixedAt?: string },
+  evidence: Array<{
+    kind?: string;
+    exitCode: number;
+    fingerprint: string;
+    at: string;
+    baseline?: boolean;
+  }>,
+  current: string,
+  required: boolean,
+): string | undefined {
+  if (!required) return undefined;
+  const fixedAt = defect.fixedAt ?? "";
+  const valid = evidence.filter(
+    (item) =>
+      !item.baseline &&
+      item.kind === "nfr" &&
+      item.exitCode === 0 &&
+      item.fingerprint === current &&
+      (!fixedAt || item.at >= fixedAt),
+  );
+  if (valid.length === 0) {
+    return `缺陷 ${defect.id} 触及执行路径或需求存在 NFR 指标：缺陷验证前必须有当前代码指纹下通过、修复后的 nfr 证据；请运行 req_verify(names=["nfr"])（IMP-0038）。`;
+  }
+  return undefined;
+}
+
 export async function defectAction(
   controlDir: string,
   context: { agent: string; sessionID: string },
@@ -589,6 +694,7 @@ export async function defectAction(
     impactScope?: "local" | "global";
     affectedTests?: string[];
     impactAnalysis?: string;
+    touchesExecutionPath?: boolean;
   },
 ): Promise<string> {
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
@@ -659,9 +765,17 @@ export async function defectAction(
             "局部修复（impactScope=local）必须提供非空 affectedTests（受影响测试路径/名称清单）。",
           );
         }
+        if (input.touchesExecutionPath !== undefined && typeof input.touchesExecutionPath !== "boolean") {
+          throw new Error("touchesExecutionPath 必须是布尔值。");
+        }
         defect.impactScope = impactScope;
         if (affectedTests.length > 0) defect.affectedTests = affectedTests;
         if (input.impactAnalysis !== undefined) defect.impactAnalysis = input.impactAnalysis.trim();
+        if (input.touchesExecutionPath !== undefined) {
+          defect.touchesExecutionPath = input.touchesExecutionPath;
+        } else if (input.impactAnalysis && /(执行路径|关键路径|性能|热路径)/.test(input.impactAnalysis)) {
+          defect.touchesExecutionPath = true;
+        }
         defect.status = "fixed";
         defect.fixedBy = context.agent;
         defect.fixNote = input.note?.trim();
@@ -687,6 +801,13 @@ export async function defectAction(
         }
         const blocker = defectRegressionLayeredBlocker(defect, state.evidence, current, baseCommit);
         if (blocker) throw new Error(blocker);
+        const nfrBlocker = defectNfrEvidenceBlocker(
+          defect,
+          state.evidence,
+          current,
+          defectRequiresNfrEvidence(state, defect),
+        );
+        if (nfrBlocker) throw new Error(nfrBlocker);
         defect.status = "verified";
         defect.verifiedBy = context.agent;
         defect.verifiedAt = nowIso();

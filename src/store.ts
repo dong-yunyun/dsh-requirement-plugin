@@ -4,6 +4,7 @@ import type {
   ArtifactKind,
   Evidence,
   Finding,
+  Observation,
   RequirementState,
   Stage,
 } from "./types.js";
@@ -378,6 +379,15 @@ export function nextFindingId(state: RequirementState): string {
   return `F-${String(count + 1).padStart(3, "0")}`;
 }
 
+/** Next non-blocking observation id, unique across all review cycles (OBS-NNN). */
+export function nextObservationId(state: RequirementState): string {
+  const count = state.reviews.reduce(
+    (total, review) => total + (review.observations?.length ?? 0),
+    0,
+  );
+  return `OBS-${String(count + 1).padStart(3, "0")}`;
+}
+
 export function nextDefectId(state: RequirementState): string {
   return `BUG-${String(state.defects.length + 1).padStart(3, "0")}`;
 }
@@ -403,6 +413,13 @@ export function openFindings(state: RequirementState, stage?: Stage): Finding[] 
     .flatMap((review) => review.findings)
     .filter((finding) => (stage ? finding.stage === stage : true))
     .filter((finding) => finding.status === "open" || finding.status === "disputed");
+}
+
+/** Non-blocking review observations that still need a disposition (blocks stage advancement). */
+export function openObservations(state: RequirementState): Observation[] {
+  return state.reviews
+    .flatMap((review) => review.observations ?? [])
+    .filter((observation) => observation.status === "open");
 }
 
 export function latestReview(
