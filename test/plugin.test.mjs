@@ -28,6 +28,7 @@ import {
   isWorkingTreeClean,
 } from '../lib/git.js'
 import { canAdvance } from '../lib/gates.js'
+import { commitRequirementDocs } from '../lib/docsync.js'
 import { loadState } from '../lib/store.js'
 import { TEMPLATES } from '../lib/constants.js'
 import { ROLES, roleForPreset } from '../roles.js'
@@ -667,7 +668,7 @@ test('req_mode rejects invalid callers, invalid modes and frozen modes', async (
   )
 })
 
-test('a simple design is delivered by the p2 designer and versioned in docs/', async () => {
+test('a simple design is delivered by the p2 designer and exported locally in docs/', async () => {
   const { project, host, lead, id } = await modeSetup('simple')
   const designer = host.createAgent({ preset: 'requirement-designer-p2', cwd: project })
   const text = await host.callTool(designer, 'req_artifact', {
@@ -676,11 +677,20 @@ test('a simple design is delivered by the p2 designer and versioned in docs/', a
     content: TEMPLATES['simple-design'],
   })
   assert.match(text, /已提交 simple-design/)
-  assert.match(text, /需求文档已提交/)
+  assert.match(text, /需求文档已导出到本地/)
 
   const docsFile = path.join(project, 'docs', id, 'design-simple.md')
-  assert.ok(existsSync(docsFile), 'the merged design is mirrored into the versioned copy')
-  assert.match(runGit(project, ['log', '--oneline']).stdout, new RegExp(`docs\\(${id}\\): simple-design v1`))
+  assert.ok(existsSync(docsFile), 'the merged design is mirrored into the local copy')
+  assert.equal(
+    runGit(project, ['ls-files', `docs/${id}`]).stdout.trim(),
+    '',
+    'the local document mirror never enters git',
+  )
+  assert.doesNotMatch(
+    runGit(project, ['log', '--oneline']).stdout,
+    new RegExp(`docs\\(${id}\\)`),
+    'no docs(<id>) commit is created',
+  )
   assert.equal(loadState(project, id).artifacts['simple-design'].version, 1)
 
   const advanced = await host.callTool(lead, 'req_advance', {})
@@ -812,35 +822,48 @@ async function clarifierSetup() {
   return { project, host, lead, clarifier, id }
 }
 
-test('an artifact submission commits the documents into the code repository', async () => {
+test('an artifact submission exports the documents locally without committing them', async () => {
   const { project, host, clarifier, id } = await clarifierSetup()
+  const headBefore = head(project)
 
   const text = await host.callTool(clarifier, 'req_artifact', {
     requirementId: id,
     kind: 'clarification',
     content: clarificationMd,
   })
-  assert.match(text, new RegExp(`- 需求文档已提交 docs/${id}（commit [0-9a-f]{7,}）`))
+  assert.match(
+    text,
+    new RegExp(`- 需求文档已导出到本地 docs/${id}/（过程产物，不提交 git；事实源 \\.requirements/${id}/）`),
+  )
+  assert.equal(head(project), headBefore, 'submitting an artifact creates no git commit')
 
   const docsDir = path.join(project, 'docs', id)
   assert.ok(existsSync(path.join(docsDir, 'clarification.md')), 'the clarification document is mirrored')
-  assert.ok(existsSync(path.join(docsDir, 'README.md')), 'the versioned copy carries an index')
+  assert.ok(existsSync(path.join(docsDir, 'README.md')), 'the local copy carries an index')
   assert.match(readFileSync(path.join(docsDir, 'README.md'), 'utf8'), new RegExp(`docs/${id}/`))
   assert.ok(!existsSync(path.join(docsDir, 'state.json')), 'state.json is run state, never a document')
   assert.ok(!existsSync(path.join(docsDir, 'events.jsonl')), 'the event log is not a document')
   assert.ok(!existsSync(path.join(docsDir, 'evidence')), 'evidence logs are not documents')
 
-  const tracked = runGit(project, ['ls-files', `docs/${id}`]).stdout
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-  assert.ok(tracked.includes(`docs/${id}/clarification.md`), `expected the document to be tracked: ${tracked.join(',')}`)
-  assert.ok(tracked.some((file) => file.endsWith('/README.md')))
-  assert.ok(!tracked.some((file) => /state\.json|events\.jsonl|evidence\//.test(file)))
-  assert.match(runGit(project, ['log', '--oneline']).stdout, new RegExp(`docs\\(${id}\\): clarification v1`))
+  assert.equal(
+    runGit(project, ['ls-files', `docs/${id}`]).stdout.trim(),
+    '',
+    'process document copies are never tracked',
+  )
+  assert.equal(
+    runGit(project, ['ls-files', '.requirements']).stdout.trim(),
+    '',
+    'workflow state is never tracked',
+  )
+  assert.doesNotMatch(
+    runGit(project, ['log', '--oneline']).stdout,
+    new RegExp(`docs\\(${id}\\)`),
+    'no docs(<id>) commit is created',
+  )
+  assert.equal(isWorkingTreeClean(project), true, 'local process artifacts do not dirty the worktree')
 })
 
-test('a docs-only commit never moves the code fingerprint', async () => {
+test('document exports never create commits and never move the code fingerprint', async () => {
   const { project, host, clarifier, id } = await clarifierSetup()
   await host.callTool(clarifier, 'req_artifact', {
     requirementId: id,
@@ -850,23 +873,23 @@ test('a docs-only commit never moves the code fingerprint', async () => {
   const fingerprintBefore = codeFingerprint(project)
   const headBefore = head(project)
 
-  // A second document version: feasibility is another artifact, so it is another docs commit.
+  // A second document export: feasibility is another artifact, exported locally only.
   const text = await host.callTool(clarifier, 'req_artifact', {
     requirementId: id,
     kind: 'feasibility',
     content: feasibilityMd,
   })
-  assert.match(text, /需求文档已提交/)
+  assert.match(text, /需求文档已导出到本地/)
 
-  assert.notEqual(head(project), headBefore, 'the document commit moved HEAD')
+  assert.equal(head(project), headBefore, 'document exports do not move HEAD')
   assert.equal(
     codeFingerprint(project),
     fingerprintBefore,
-    'document commits must not change the code fingerprint (head, diff or dirty state)',
+    'document exports must not change the code fingerprint (head, diff or dirty state)',
   )
 })
 
-test('the versioned copy masks complete API keys while the fact source keeps them', async () => {
+test('the local copy masks complete API keys while the fact source keeps them', async () => {
   const project = makeProject()
   const host = bootstrap()
   const lead = host.createAgent({ preset: 'requirement-lead', cwd: project })
@@ -888,29 +911,24 @@ test('the versioned copy masks complete API keys while the fact source keeps the
     kind: 'clarification',
     content: clarificationMd,
   })
-  assert.match(text, /需求文档已提交/)
+  assert.match(text, /需求文档已导出到本地/)
 
   const exported = readFileSync(path.join(project, 'docs', id, 'requirement.md'), 'utf8')
-  assert.match(exported, /sk-\*\*\*\*/, 'the versioned copy carries the masked form')
-  assert.doesNotMatch(exported, new RegExp(fakeKey), 'the complete key never enters docs/')
-  assert.match(
-    runGit(project, ['show', `HEAD:docs/${id}/requirement.md`]).stdout,
-    /sk-\*\*\*\*/,
-    'the committed blob is masked as well',
+  assert.match(exported, /sk-\*\*\*\*/, 'the local copy carries the masked form')
+  assert.doesNotMatch(exported, new RegExp(fakeKey), 'the complete key never enters the exported copy')
+  assert.equal(
+    runGit(project, ['ls-files', `docs/${id}`]).stdout.trim(),
+    '',
+    'no exported file is tracked in git',
   )
-  assert.doesNotMatch(runGit(project, ['show', `HEAD:docs/${id}/requirement.md`]).stdout, new RegExp(fakeKey))
-
-  // No exported file of this requirement may contain the complete key.
-  for (const file of runGit(project, ['ls-files', `docs/${id}`]).stdout.split('\n').filter(Boolean)) {
-    assert.doesNotMatch(
-      runGit(project, ['show', `HEAD:${file}`]).stdout,
-      new RegExp(fakeKey),
-      `${file} must not carry the complete key`,
-    )
-  }
+  assert.equal(
+    runGit(project, ['log', '--all', '--oneline', '--', `docs/${id}`]).stdout.trim(),
+    '',
+    'no exported file enters git history',
+  )
 })
 
-test('a repository that ignores docs keeps working, with a warning instead of a commit', async () => {
+test('a repository that ignores docs keeps working; the opt-in commit still warns', async () => {
   const project = makeProject()
   writeFileSync(path.join(project, '.gitignore'), 'docs/\n', 'utf8')
 
@@ -929,14 +947,18 @@ test('a repository that ignores docs keeps working, with a warning instead of a 
     kind: 'clarification',
     content: clarificationMd,
   })
-  assert.match(text, /- 警告：需求文档未提交 —— /)
-  assert.match(text, /忽略|check-ignore|\.gitignore/)
+  assert.match(text, /- 需求文档已导出到本地 docs\//)
   assert.equal(runGit(project, ['ls-files', `docs/${id}`]).stdout.trim(), '', 'nothing is committed')
   assert.ok(
     existsSync(path.join(project, 'docs', id, 'clarification.md')),
     'the mirror is still written on disk even when the repository ignores it',
   )
   assert.equal(loadState(project, id).artifacts.clarification.kind, 'clarification', 'the requirement still works')
+
+  // The ignore warning remains for the explicit opt-in path (default off).
+  const outcome = commitRequirementDocs(loadState(project, id), 'clarification v1', { allowCommit: true })
+  assert.match(outcome.warning, /忽略|check-ignore|\.gitignore/)
+  assert.equal(runGit(project, ['ls-files', `docs/${id}`]).stdout.trim(), '', 'opt-in still respects .gitignore')
 })
 
 test('mounts tools, sections and commands only on requirement presets', () => {

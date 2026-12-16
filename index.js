@@ -429,7 +429,7 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_review_input',
       description:
-        '取得评审材料：插件交付的、评审人唯一允许看到的本地材料（原始需求、澄清问答、被评审交付件与上游冻结件、代码 diff、验证证据、归档状态；GA 分析阶段为生命周期摘要）。分页返回，取完全部页面后才能提交评审；交付件或代码在取材料后变化会使材料失效。只有当前阶段的评审人可以调用。',
+        '取得评审材料：插件交付的、评审人唯一允许看到的本地材料（原始需求、澄清问答、被评审交付件与上游冻结件、代码 diff、验证证据、归档状态；GA 分析阶段为生命周期摘要与已有通用改进项清单）。分页返回，取完全部页面后才能提交评审；交付件或代码在取材料后变化会使材料失效。只有当前阶段的评审人可以调用。',
       parameters: params({
         requirementId: requirementIdParam,
         part: {
@@ -565,7 +565,7 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_escalate',
       description:
-        '真人裁决：open 由主控开启；resolve 由主控记录真人决定，可同时关闭/豁免某条评审意见。',
+        '真人裁决：open 由主控开启；resolve 由主控记录真人决定，可同时关闭/豁免某条评审意见。需求是否取消只由结构化字段 requirementAction 决定（默认 continue；仅显式 cancel 才把需求置为 cancelled），裁决正文 decision 中的“取消/cancel”等字样不影响需求状态。',
       parameters: params(
         {
           requirementId: requirementIdParam,
@@ -574,7 +574,11 @@ function toolDefinitions(config) {
           context: str('背景'),
           options: arr(str(), '可选方案'),
           escalationId: str('裁决 ID'),
-          decision: str('真人决定'),
+          decision: str('真人决定（自由文本，不驱动需求状态）'),
+          requirementAction: enumOf(
+            ['continue', 'cancel'],
+            '裁决后的需求动作：默认 continue（需求继续）；仅 cancel 会取消需求。正文中的取消/cancel 字样无效。',
+          ),
           note: str('说明'),
           findingId: str('关联评审意见'),
           findingAction: enumOf(['close', 'waive']),
@@ -611,7 +615,7 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_improvement',
       description:
-        'GA 通用改进项：submit（改进分析人，必须先取完 req_review_input 的生命周期摘要）、list（任意角色）、triage（主控）、fail（主控兜底）。只允许与项目无关的通用总结。',
+        'GA 通用改进项：submit（改进分析人，必须先取完 req_review_input 的生命周期摘要与已有改进项清单；与已有条目同属一个通用模式时在对应 item 上填 mergeInto 合并，不要新建编号）、list（任意角色）、triage（主控）、fail（主控兜底）。只允许与项目无关的通用总结。',
       parameters: params(
         {
           requirementId: requirementIdParam,
@@ -629,6 +633,7 @@ function toolDefinitions(config) {
                 priority: enumOf(['P0', 'P1', 'P2']),
                 maxSeverity: enumOf(SEVERITIES),
                 occurrences: num('出现次数'),
+                mergeInto: str('若与已有改进项同属一个通用模式，填写该条 ID（如 IMP-0001）以合并，不新建条目'),
               },
               [
                 'genericTitle',

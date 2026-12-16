@@ -1,7 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { sha256 } from "./util.js";
+import {
+  classifyDeliverable,
+  DELIVERABLE_IGNORE_PATTERNS,
+  DELIVERABLE_PATHSPEC_EXCLUDES,
+  deliverableCategoryLabel,
+  isForbiddenDeliverable,
+} from "./deliverables.js";
 
 export interface GitResult {
   code: number;
@@ -12,6 +19,8 @@ export interface GitResult {
 export interface GitWorkspaceInfo {
   initialized: boolean;
   baselineCommit?: string;
+  /** Process/result artifacts found before the baseline commit; kept local, never committed. */
+  excluded?: string[];
 }
 
 export function git(cwd: string, args: string[], allowFailure = false): GitResult {
@@ -55,13 +64,10 @@ export function hasHead(cwd: string): boolean {
   return git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], true).code === 0;
 }
 
-/** Directories the workflow writes that must never enter the baseline commit. */
-const WORKSPACE_EXCLUDES = [".requirements/", ".opencode/", ".codegraph/", "node_modules/"];
-
 /**
- * Keep workflow-generated directories out of the baseline commit without touching `.gitignore`.
- * `.git/info/exclude` is per-clone and local, so an existing project's tracked ignore rules stay
- * the project owner's business.
+ * Keep workflow-generated process/result artifacts out of the baseline commit without touching the
+ * project's `.gitignore`. `.git/info/exclude` is per-clone and local; the pattern list comes from
+ * the shared deliverable classifier (one source of truth for staging, status and audits).
  */
 function excludeWorkspaceOutputs(cwd: string): void {
   const infoDir = path.join(cwd, ".git", "info");
@@ -69,16 +75,66 @@ function excludeWorkspaceOutputs(cwd: string): void {
   const excludePath = path.join(infoDir, "exclude");
   const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
   const present = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
-  const missing = WORKSPACE_EXCLUDES.filter((entry) => !present.has(entry));
+  const missing = DELIVERABLE_IGNORE_PATTERNS.filter((entry) => !present.has(entry));
   if (missing.length === 0) return;
   const separator = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
   writeFileSync(excludePath, `${existing}${separator}${missing.join("\n")}\n`, "utf8");
+}
+
+function listZ(cwd: string, args: string[]): string[] {
+  return gitRaw(cwd, [...args, "-z"])
+    .split("\0")
+    .filter((entry) => entry.length > 0);
+}
+
+function chunks<T>(items: T[], size = 200): T[][] {
+  const out: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    out.push(items.slice(index, index + size));
+  }
+  return out;
+}
+
+/**
+ * Walk the working tree and report pre-existing forbidden deliverables. Matched directories are
+ * not descended into, so a huge `node_modules/` or `tests/evidence/` stays cheap.
+ */
+function collectExcludedDeliverables(cwd: string): string[] {
+  const found: string[] = [];
+  const walk = (relativeDir: string): void => {
+    const absolute = relativeDir ? path.join(cwd, relativeDir) : cwd;
+    let entries: Array<{ name: string; isDirectory(): boolean; isFile(): boolean }>;
+    try {
+      entries = readdirSync(absolute, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const relative = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
+      if (relative === ".git") continue;
+      if (entry.isDirectory()) {
+        if (isForbiddenDeliverable(`${relative}/`)) {
+          found.push(`${relative}/`);
+          continue;
+        }
+        walk(relative);
+      } else if (entry.isFile() && isForbiddenDeliverable(relative)) {
+        found.push(relative);
+      }
+    }
+  };
+  walk("");
+  return found.sort();
 }
 
 /**
  * Make `cwd` a usable git workspace for the workflow: initialize the repository when absent, and
  * create one baseline commit when it has no HEAD so `head()`, `createBranch()` and `base..HEAD`
  * diffs work. An existing repository with commits is left untouched.
+ *
+ * The baseline only stages files the deliverable classifier allows: pre-existing process/result
+ * artifacts (evidence, coverage, logs, node_modules, build outputs, ...) stay on disk but are kept
+ * out of the index and reported through `excluded`.
  */
 export function ensureGitWorkspace(cwd: string): GitWorkspaceInfo {
   let initialized = false;
@@ -88,7 +144,19 @@ export function ensureGitWorkspace(cwd: string): GitWorkspaceInfo {
   }
   if (hasHead(cwd)) return { initialized };
   excludeWorkspaceOutputs(cwd);
-  git(cwd, ["add", "-A"]);
+
+  // Tracked/index entries that are forbidden are unstaged rather than deleted from disk.
+  const trackedForbidden = listZ(cwd, ["ls-files"]).filter(isForbiddenDeliverable);
+  for (const batch of chunks(trackedForbidden)) {
+    git(cwd, ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...batch], true);
+  }
+  // Untracked non-ignored files plus index entries; only classifier-allowed paths are staged.
+  const candidates = listZ(cwd, ["ls-files", "-c", "-o", "--exclude-standard"]);
+  const allowed = candidates.filter((file) => !isForbiddenDeliverable(file));
+  for (const batch of chunks(allowed)) {
+    git(cwd, ["add", "-A", "--", ...batch]);
+  }
+  const excluded = collectExcludedDeliverables(cwd);
   git(cwd, [
     "-c",
     "commit.gpgsign=false",
@@ -98,11 +166,27 @@ export function ensureGitWorkspace(cwd: string): GitWorkspaceInfo {
     "-m",
     "chore: initialize git workspace for requirement workflow",
   ]);
-  return { initialized: true, baselineCommit: head(cwd) };
+  return { initialized: true, baselineCommit: head(cwd), excluded };
 }
 
-/** Pathspec that keeps the versioned document copy out of every code-oriented git query. */
-const CODE_PATHSPEC = ["--", ".", ":(exclude)docs"];
+/**
+ * Pathspec that keeps process/result artifacts out of every code-oriented git query.
+ *
+ * Besides the requirement document mirror (`docs/<id>/` and the whole `docs/` tree), root-level
+ * `.rust/`/`vendor/` caches and every classifier-forbidden path (test evidence, coverage, logs,
+ * node_modules, build outputs, ...) are excluded. Root `.rust`/`vendor` only: a nested
+ * `foo/vendor/...` path is still ordinary code. Consequence: a commit that only touches forbidden
+ * deliverables is invisible to `changedFiles`, `codeHead`, `codeFingerprint`, `diffStat` and
+ * `commitSummary`; only real deliverables move the code fingerprint.
+ */
+const CODE_PATHSPEC = [
+  "--",
+  ".",
+  ":(exclude)docs",
+  ":(exclude).rust",
+  ":(exclude)vendor",
+  ...DELIVERABLE_PATHSPEC_EXCLUDES,
+];
 
 /**
  * Extra `-c` arguments supplying a fallback commit identity when the repository (and the user's git
@@ -127,23 +211,41 @@ export function codeHead(cwd: string): string {
   return head || git(cwd, ["rev-parse", "HEAD"]).stdout;
 }
 
+/** Paths that never count as dirty code: docs, workflow state and forbidden deliverables. */
+function isIgnoredStatusPath(file: string): boolean {
+  const normalized = file.replace(/\\/g, "/");
+  if (
+    normalized === ".requirements" ||
+    normalized.startsWith(".requirements/") ||
+    normalized === ".opencode" ||
+    normalized.startsWith(".opencode/") ||
+    normalized === "docs" ||
+    normalized === "docs/" ||
+    normalized.startsWith("docs/") ||
+    normalized === ".codegraph" ||
+    normalized === ".codegraph/" ||
+    normalized.startsWith(".codegraph/")
+  ) {
+    return true;
+  }
+  return isForbiddenDeliverable(normalized);
+}
+
+function statusPath(line: string): string {
+  const raw = line.slice(3).trim();
+  const arrow = raw.indexOf(" -> ");
+  const value = arrow >= 0 ? raw.slice(arrow + 4) : raw;
+  return value.replace(/^"|"$/g, "");
+}
+
 function significantStatus(cwd: string): string {
-  return gitRaw(cwd, ["status", "--porcelain"])
+  // `--untracked-files=all` keeps nested evidence paths visible instead of collapsing them to a
+  // parent directory such as `?? tests/`, so the classifier can ignore them precisely.
+  return gitRaw(cwd, ["status", "--porcelain", "--untracked-files=all"])
     .split("\n")
     .filter((line) => {
-      const file = line.slice(3).trim();
-      return (
-        file !== ".requirements" &&
-        !file.startsWith(".requirements/") &&
-        file !== ".opencode" &&
-        !file.startsWith(".opencode/") &&
-        file !== "docs" &&
-        file !== "docs/" &&
-        !file.startsWith("docs/") &&
-        file !== ".codegraph" &&
-        file !== ".codegraph/" &&
-        !file.startsWith(".codegraph/")
-      );
+      if (line.length < 4) return false;
+      return !isIgnoredStatusPath(statusPath(line));
     })
     .join("\n")
     .trim();
@@ -219,4 +321,104 @@ export function diffStat(cwd: string, base: string): string {
 
 export function commitSummary(cwd: string, base: string): string {
   return git(cwd, ["log", "--oneline", `${base}..HEAD`, ...CODE_PATHSPEC], true).stdout;
+}
+
+export interface DeliverableViolation {
+  /** Repo-relative path of the forbidden artifact. */
+  path: string;
+  category: "process" | "output";
+  /** Human label of the artifact category (过程产物 / 结果产物). */
+  categoryLabel: string;
+  label: string;
+  rule: string;
+  /** Where the artifact was found: committed diff and/or the index. */
+  sources: Array<"diff" | "tracked">;
+  message: string;
+}
+
+export interface DeliverableAudit {
+  violations: DeliverableViolation[];
+  blockers: string[];
+  warnings: string[];
+}
+
+/**
+ * Audit the repository for forbidden deliverables:
+ * - every path changed in `base..HEAD` (full, unfiltered diff — never the code pathspec);
+ * - every path currently tracked in the index (`git ls-files`).
+ *
+ * Committed history is never rewritten: findings are blockers that tell the caller to
+ * `git rm --cached` the artifact (keeping the local file) and flag history cleanup for human
+ * arbitration. A deleted artifact is not reported again by the diff (deletions are filtered) once
+ * it leaves the index.
+ */
+export function auditGitDeliverables(codeDir: string, baseCommit?: string): DeliverableAudit {
+  const found = new Map<
+    string,
+    { category: "process" | "output"; label: string; rule: string; sources: Set<"diff" | "tracked"> }
+  >();
+  const warnings: string[] = [];
+
+  const add = (file: string, source: "diff" | "tracked"): void => {
+    const classification = classifyDeliverable(file);
+    if (classification.allowed) return;
+    const existing = found.get(classification.path);
+    if (existing) {
+      existing.sources.add(source);
+      return;
+    }
+    found.set(classification.path, {
+      category: classification.category ?? "process",
+      label: classification.label ?? "过程产物",
+      rule: classification.rule ?? "unknown",
+      sources: new Set([source]),
+    });
+  };
+
+  if (!isGitRepo(codeDir)) {
+    return { violations: [], blockers: [], warnings };
+  }
+
+  if (baseCommit) {
+    const diff = git(
+      codeDir,
+      ["diff", "--name-only", "-z", "--diff-filter=ACMR", `${baseCommit}..HEAD`, "--", "."],
+      true,
+    );
+    if (diff.code !== 0) {
+      warnings.push(`无法读取 base..HEAD 变更以审计交付产物：${diff.stderr || diff.stdout}`);
+    } else {
+      for (const file of diff.stdout.split("\0").filter(Boolean)) add(file, "diff");
+    }
+  }
+  for (const file of listZ(codeDir, ["ls-files"])) add(file, "tracked");
+
+  const violations: DeliverableViolation[] = [];
+  const blockers: string[] = [];
+  for (const [file, entry] of found) {
+    const categoryLabel = deliverableCategoryLabel(entry.category);
+    const both = entry.sources.has("diff") && entry.sources.has("tracked");
+    const where = both
+      ? "base..HEAD 改动包含且仓库已追踪"
+      : entry.sources.has("diff")
+        ? "base..HEAD 改动包含"
+        : "仓库已追踪";
+    const message =
+      `git 交付产物不合规：${where}禁止入库的${categoryLabel} ${file}` +
+      `（${entry.label}；规则 ${entry.rule}）。` +
+      `请执行 git rm --cached ${file}（保留本地文件）并提交移除；` +
+      "过程/结果产物不得进入 git 历史，已进入历史的部分不自动改写，需人工裁决。";
+    const violation: DeliverableViolation = {
+      path: file,
+      category: entry.category,
+      categoryLabel,
+      label: entry.label,
+      rule: entry.rule,
+      sources: [...entry.sources].sort(),
+      message,
+    };
+    violations.push(violation);
+    blockers.push(message);
+  }
+  return { violations, blockers, warnings };
 }

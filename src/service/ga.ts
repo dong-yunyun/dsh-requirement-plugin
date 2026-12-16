@@ -192,6 +192,8 @@ export async function escalateAction(
     escalationId?: string;
     decision?: string;
     note?: string;
+    /** Structured disposition; only an explicit `cancel` cancels the requirement. Default continue. */
+    requirementAction?: "continue" | "cancel";
     findingId?: string;
     findingAction?: "close" | "waive";
   },
@@ -226,9 +228,19 @@ export async function escalateAction(
       );
       if (!escalation) throw new Error(`未找到打开的升级：${input.escalationId ?? "(空)"}`);
       if (!input.decision?.trim()) throw new Error("裁决结果不能为空。");
+      // Requirement status is driven only by the structured action field. The free-text ruling may
+      // mention “取消/cancel” about a sub-item without cancelling the requirement itself.
+      const requirementAction = input.requirementAction ?? "continue";
+      if (requirementAction !== "continue" && requirementAction !== "cancel") {
+        throw new Error(`非法需求动作：${String(requirementAction)}；只支持 continue 或 cancel。`);
+      }
+      if (requirementAction === "cancel" && state.status !== "active") {
+        throw new Error(`需求状态是 ${state.status}，只有 active 需求可以取消。`);
+      }
       escalation.status = "resolved";
       escalation.decision = input.decision.trim();
       escalation.note = input.note?.trim();
+      escalation.requirementAction = requirementAction;
       escalation.resolvedAt = nowIso();
       if (input.findingId) {
         const finding = state.reviews
@@ -245,12 +257,25 @@ export async function escalateAction(
         finding.closedBy = context.agent;
         finding.closedAt = nowIso();
       }
-      if (/cancel|取消/.test(escalation.decision)) {
+      if (requirementAction === "cancel") {
+        const from = state.stage;
         state.status = "cancelled";
         state.stage = "cancelled";
+        state.history.push({
+          at: nowIso(),
+          from,
+          to: "cancelled",
+          actor: context.agent,
+          reason: `human escalation ${escalation.id} resolved: requirement cancelled (requirementAction=cancel)`,
+        });
       }
       if (state.blockedOn === "human_escalation") state.blockedOn = null;
-      return `已解决真人裁决 ${escalation.id}：${escalation.decision}`;
+      return [
+        `已解决真人裁决 ${escalation.id}：${escalation.decision}`,
+        requirementAction === "cancel"
+          ? "需求已按结构化 requirementAction=cancel 置为 cancelled。"
+          : "需求状态保持不变（requirementAction=continue）。",
+      ].join("\n");
     },
   );
 }

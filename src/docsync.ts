@@ -1,16 +1,19 @@
-// Requirement documents are versioned assets.
+// Requirement documents are local derived copies, not repository deliverables.
 //
 // The plugin writes the authoritative copies into `<controlDir>/.requirements/<id>/`; this module
-// mirrors the documents into `<codeDir>/docs/<id>/` and commits them with the code, so the git
-// history of that directory *is* the document version trail. `state.json`, `events.jsonl` and
-// `evidence/**` are run state and logs, never documents, and are deliberately left out.
+// mirrors the documents into `<codeDir>/docs/<id>/` for local reading. That mirror is a process
+// artifact: by default it is NOT committed to the code repository, so document history never
+// enters git. `commitRequirementDocs` only commits when a caller passes the explicit
+// `allowCommit` opt-in (default off). `state.json`, `events.jsonl` and `evidence/**` are run state
+// and logs, never documents, and are deliberately left out.
 //
-// The fact source keeps the original text (it is the audit trail); the versioned copy is written
-// with complete secret-shaped tokens masked, because it lands in a repository that must stay free
-// of credentials (requirement REQ-010: zero complete keys in repository-controlled files).
+// The fact source keeps the original text (it is the audit trail); the derived copy is written
+// with complete secret-shaped tokens masked, because it may be read alongside a repository that
+// must stay free of credentials (requirement REQ-010: zero complete keys in repository-controlled
+// files).
 //
 // The mirror is deterministic (no timestamps in the generated index), so re-exporting unchanged
-// documents produces no diff and therefore no commit.
+// documents produces no diff.
 
 import { copyFileSync, existsSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
@@ -107,6 +110,16 @@ export interface DocCommitOutcome {
   commit?: string;
   /** Human-readable reason the documents were *not* committed. */
   warning?: string;
+  /** True when the mirror is deliberately left uncommitted (the default: process artifact). */
+  skipped?: boolean;
+}
+
+export interface DocCommitOptions {
+  /**
+   * Explicit opt-in for committing `docs/<id>/`. Defaults to false: the document mirror is a
+   * process artifact and must not enter git history automatically.
+   */
+  allowCommit?: boolean;
 }
 
 /** The index page of a versioned copy; deterministic so an unchanged copy has no diff. */
@@ -126,7 +139,7 @@ export function docsIndexMarkdown(meta: DocMeta, files: string[]): string {
     `- 阶段：${meta.stage ?? "(未知)"}${stageLabel ? `（${stageLabel}）` : ""}`,
     `- 状态：${meta.status ?? "(未知)"}`,
     `- 事实源（权威）：\`.requirements/${meta.id}/\``,
-    `- 版本化副本（本目录）：\`docs/${meta.id}/\`，随代码提交，历史即版本`,
+    `- 本地导出副本（本目录）：\`docs/${meta.id}/\`（过程产物，默认不提交到代码仓库）`,
     "",
     "## 包含文件",
     "",
@@ -134,14 +147,16 @@ export function docsIndexMarkdown(meta: DocMeta, files: string[]): string {
     "|---|---|",
     ...rows,
     "",
-    "## 版本说明",
+    "## 说明",
     "",
-    `本目录是需求文档的**版本化交付副本**：\`.requirements/${meta.id}/\` 是插件写入的事实源，`,
-    "插件在每次交付件提交、评审提交与 GA 交付时把文档导出到这里并提交",
-    "（`docs(<需求ID>): <原因>` 形式的 commit）。查看文档演进用 `git log -- docs/" + meta.id + "`。",
+    `本目录是需求文档的**本地导出副本**：\`.requirements/${meta.id}/\` 是插件写入的事实源（权威），`,
+    "插件在交付件提交、评审提交与 GA 交付时把文档导出到这里供本地查阅（完整密钥已脱敏）。",
+    "",
+    "本目录属于**过程产物**，默认不自动提交到代码仓库（也不会产生 `docs(<需求ID>): …` 提交），",
+    `避免需求过程文件进入 git 历史。查看权威文档请直接读 \`.requirements/${meta.id}/\`。`,
     "",
     "`state.json`、`events.jsonl`、`scope-baseline.json`、`evidence/**` 是运行状态与证据日志，",
-    "不是文档资产，只存在于事实源目录，不进入版本库。",
+    "不是文档资产，只存在于事实源目录，不进入本目录。",
     "",
   ].join("\n");
 }
@@ -231,16 +246,28 @@ export function exportRequirementDocs(state: RequirementState): DocExport {
 }
 
 /**
- * Commit `docs/<id>` only. The pathspec keeps unrelated staged changes out, and a repository that
- * ignores `docs/` yields a warning instead of an error (the project's `.gitignore` is never edited).
+ * Optionally commit `docs/<id>` when the caller explicitly opted in (`allowCommit`). By default the
+ * mirror is a process artifact and stays out of git: the result is `{ skipped: true, warning }`
+ * and no `docs(<id>): …` commit is created.
  *
- * @returns `undefined` when nothing changed, `{ warning }` when the copy could not be committed.
+ * With the opt-in, the pathspec keeps unrelated staged changes out, and a repository that ignores
+ * `docs/` yields a warning instead of an error (the project's `.gitignore` is never edited).
+ *
+ * @returns `undefined` when nothing changed, `{ skipped }` by default, `{ warning }` when the copy
+ * could not be committed.
  */
 export function commitRequirementDocs(
   state: RequirementState,
   reason: string,
+  options: DocCommitOptions = {},
 ): DocCommitOutcome | undefined {
   const id = assertRequirementId(state.id);
+  if (!options.allowCommit) {
+    return {
+      skipped: true,
+      warning: `需求文档副本 docs/${id}/ 属于过程产物，默认不提交到代码仓库（仅本地导出；事实源 .requirements/${id}/ 为权威副本）。`,
+    };
+  }
   const cwd = state.codeDir;
   const relative = `docs/${id}`;
   try {
@@ -274,14 +301,22 @@ export function commitRequirementDocs(
 }
 
 /**
- * Export and commit the documents of one requirement, returning the line to append to the tool's
- * answer. Never throws: a documents failure is a warning, not a gate failure.
+ * Export the documents of one requirement locally and (only with explicit `allowCommit`) commit
+ * them, returning the line to append to the tool's answer. Never throws: a documents failure is a
+ * warning, not a gate failure.
  */
-export function syncRequirementDocs(state: RequirementState, reason: string): string {
+export function syncRequirementDocs(
+  state: RequirementState,
+  reason: string,
+  options: DocCommitOptions = {},
+): string {
   try {
     exportRequirementDocs(state);
-    const outcome = commitRequirementDocs(state, reason);
+    const outcome = commitRequirementDocs(state, reason, options);
     if (!outcome) return `- 需求文档无变化：docs/${state.id}`;
+    if (outcome.skipped) {
+      return `- 需求文档已导出到本地 docs/${state.id}/（过程产物，不提交 git；事实源 .requirements/${state.id}/）`;
+    }
     if (outcome.warning) return `- 警告：需求文档未提交 —— ${outcome.warning}`;
     return `- 需求文档已提交 docs/${state.id}（commit ${outcome.commit}）`;
   } catch (error) {

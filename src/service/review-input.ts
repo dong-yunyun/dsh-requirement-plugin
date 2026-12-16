@@ -29,6 +29,7 @@ import {
 import { artifactHash, currentReviewHash, executionMode } from "../gates.js";
 import { changedFiles, git, isGitRepo } from "../git.js";
 import { nowIso, sha256, truncate } from "../util.js";
+import { listImprovements } from "../improvements.js";
 import { assertRole, isArtifactInScope, reviewerBaseline } from "./common.js";
 
 /** Review stages whose reviewers consume plugin-delivered material. */
@@ -253,6 +254,42 @@ function analysisDigest(state: RequirementState): string {
   ].join("\n");
 }
 
+/** Escape a value for one markdown table cell, collapsing newlines. */
+function tableCell(value: string): string {
+  return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+}
+
+/**
+ * Existing generic improvements, shown to the GA analyst so a new session reuses an existing ID
+ * instead of filing a duplicate. The analyst reports the reuse through `mergeInto`.
+ */
+function existingImprovementsSection(): string {
+  const items = listImprovements({});
+  const lines = ["## 已有通用改进项（提交前请对照，避免重复）", ""];
+  if (items.length === 0) {
+    lines.push("（暂无已有改进项）");
+  } else {
+    lines.push(
+      "| ID | 阶段 | 类别 | 目标 | 状态 | 标题 | 通用模式摘要 |",
+      "|---|---|---|---|---|---|---|",
+    );
+    for (const item of items) {
+      const pattern =
+        item.genericPattern.length > 120
+          ? `${item.genericPattern.slice(0, 120)}…`
+          : item.genericPattern;
+      lines.push(
+        `| ${tableCell(item.id)} | ${tableCell(item.stage)} | ${tableCell(item.category)} | ${tableCell(item.target)} | ${tableCell(item.status)} | ${tableCell(item.genericTitle)} | ${tableCell(pattern)} |`,
+      );
+    }
+  }
+  lines.push(
+    "",
+    '> 规则：若本次发现与表中某条属于同一通用模式，请在 `req_improvement(action="submit")` 的对应 item 上填 `mergeInto: "<该条 ID>"`，不要新建编号；只有确实不同的模式才新建条目。`mergeInto` 是结构化字段，不要把该编号写进 genericTitle / genericPattern 等文本字段。',
+  );
+  return lines.join("\n");
+}
+
 /** Assemble the complete designated material for one review stage. */
 export function buildReviewMaterial(
   state: RequirementState,
@@ -261,15 +298,24 @@ export function buildReviewMaterial(
 ): { text: string; sources: string[]; reviewHash: string } {
   if (stage === ANALYSIS_STAGE) {
     const digest = analysisDigest(state);
+    const existing = existingImprovementsSection();
     const text = [
       "# 需求全流程生命周期摘要（唯一材料来源）",
       "",
       `- 你的角色：${ROLE_LABEL["req-improvement-analyst"]}（req-improvement-analyst）`,
-      "- 规则：只能使用本摘要；不要假设摘要之外的事实。输出必须与项目无关：不写项目名、需求/评审/缺陷 ID、功能名、路径、代码、人员姓名。",
+      "- 规则：只能使用本摘要与其中的已有通用改进项清单；不要假设材料之外的事实。输出必须与项目无关：不写项目名、需求/评审/缺陷 ID、功能名、路径、代码、人员姓名。",
       "",
       digest,
+      "",
+      existing,
     ].join("\n");
-    return { text, sources: ["state.json（聚合摘要）"], reviewHash: sha256(digest) };
+    return {
+      text,
+      sources: ["state.json（聚合摘要）", "improvements/index.json（已有改进项清单）"],
+      // The hash must cover the whole delivered text, including the improvement list: if that list
+      // changes, the material a reviewer read is stale.
+      reviewHash: sha256(text),
+    };
   }
 
   const meta = STAGE_META[stage];
@@ -493,7 +539,7 @@ export async function reviewInput(
     record.partsRead.length === record.totalParts && missingParts.length === 0;
   const header = [
     stage === ANALYSIS_STAGE
-      ? `[评审输入] 生命周期摘要 · ${stage}（${STAGE_META[stage]?.label ?? stage}）`
+      ? `[评审输入] 生命周期摘要与已有改进项清单 · ${stage}（${STAGE_META[stage]?.label ?? stage}）`
       : `[评审输入] ${state.id} · ${stage}（${STAGE_META[stage]?.label ?? stage}）`,
     `- 第 ${partIndex + 1}/${parts.length} 页，每页约 ${pageChars} 字符，全文 ${material.text.length} 字符`,
     `- 材料摘要 sha256=${record.digest.slice(0, 16)}`,

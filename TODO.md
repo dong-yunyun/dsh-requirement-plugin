@@ -1,0 +1,154 @@
+# 插件待修事项
+
+> 来源：REQ-20261214-001 使用反馈与排查（2026-12-15）。这些是插件自身需要修复/增强的地方；已归档的通用改进项在 `improvements/index.json`，但归档不等于已落地，修复后请回查本表。
+>
+> 说明：记录日期 2026-12-15。**2026-12-16 已完成第 7、8、13 项**（人工裁决结构化动作、基线表格全量解析与声明条数校验、git 交付产物甄别）；其余条目（含本次新增的第 11、12 项）仍为**待修**状态。已归档改进项的实际落地状态以本表为准。
+
+## P0
+
+### 1. 测试设计必须来自设计阶段的功能点，而不是实现现状
+
+- 状态：待修
+- 问题：测试阶段按已实现代码来写用例/断言，导致设计明确要求但未实现的功能（布局样式、四家牌河、赤宝牌标记、复盘全知视角、回放时间轴等）没有对应测试；测试全绿掩盖缺项。测试报告还可能把所有未实现项轻描淡写地放进“未自动化/人工走查”风险里。
+- 现状定位：`src/validation.ts` 的 `validateTestPlan` / `validateTestReport` 只按 REQ/TP 与用例结果表做覆盖检查，没有从设计阶段的功能点/接口清单（FP、F、IF、WB、DTC 或通用功能点清单）反向生成“设计条目→测试用例→证据”覆盖矩阵；`src/gates.ts` 的 `test_design` / `testing` 分支只校验交付件文本与功能证据指纹；`src/constants.ts` 的测试计划/报告模板与 `test` 检查清单（TS-01～TS-13）未要求设计条目覆盖矩阵；`src/service/common.ts` 的测试角色指令与 `roles.js` 的 `req-tester` persona 也未要求以设计条目为输入。
+- 修复要求：
+  - 测试设计必须以设计阶段/澄清阶段的条目（REQ/FP/F/IF/WB/DTC 或通用功能点清单）为输入，生成「设计条目→测试用例→证据」覆盖矩阵；每条设计条目至少一个测试用例/证据，缺项必须阻断测试设计通过。
+  - 明确要求为「设计存在但当前实现缺失」的条目设计存在性/负向测试（文件存在、路由返回、资源可加载、字段/帧字段存在、界面元素可见、点击有响应等），缺实现时测试必须失败而不是被省略。
+  - 测试报告必须列出计划 vs 实际执行结果；未覆盖/未自动化条目必须单列，且只能通过 `req_escalate` 由真人明确接受/豁免，否则阻断推进。
+  - 测试设计评审人按设计清单核对，不允许只审“已实现的部分”。
+- 目标位置：`src/validation.ts`（测试计划/测试报告校验器 `validateTestPlan`、`validateTestReport`）、`src/constants.ts`（模板与评审清单 `TEMPLATES`、`CHECKLISTS.test`）、`src/gates.ts`（测试阶段门禁 `test_design`、`testing`）、`src/service/common.ts`（角色指令）、`roles.js`（测试角色 persona）、`src/types.ts`（如需结构化字段）。
+- 验收：删掉某条设计功能点对应的测试用例后门禁失败；实现缺失某项设计功能时，对应测试失败或未覆盖清单阻断，不能全绿通过。
+
+### 2. 前端/GUI 类需求必须把示意图作为正式设计交付物
+
+- 状态：待修
+- 问题：前端需求只有文字/表格描述，没有正式的线框/分区/状态图；实现阶段可自由简化（漏文件、漏区域、漏交互）。
+- 修复要求：
+  - 澄清阶段：输出低保真界面示意图或页面流向图 + 界面元素清单（区域/必需元素/状态/操作路径/目标视口），锁定用户可见目标；
+  - 设计一阶段：输出详细线框图/布局图（区域位置与层级、固定尺寸或栅格、最小视口、滚动策略、颜色/字体规范、状态样式），以及交互流程与状态矩阵（默认/轮到/响应/立直/和牌/流局/断线重连/观战/复盘等）；
+  - 设计二阶段：为示意图中的每个区域/元素/状态分配 ID，并给出 DOM/CSS/文件/接口字段/帧字段映射表与交付文件清单；
+  - 澄清/设计/测试模板中增加相应强制章节；校验器检查章节存在、元素 ID 能映射到设计/实现文件/测试；评审清单逐条核对；缺图或图与实现不一致即阻断。
+- 目标位置：`src/validation.ts`、`src/constants.ts`、`src/service/common.ts`、`roles.js`、`index.js`（工具提示词如有需要）、`src/gates.ts`。
+- 验收：UI/GUI 类需求无示意图或示意图元素无映射/无测试时不能通过相应阶段门禁。
+
+### 3. 界面类交付必须有真实入口冒烟证据
+
+- 状态：待修
+- 问题：只做源码静态断言（grep id/字符串、纯函数单测），不启动真实服务、不请求 HTML 引用的静态资源、不看真实浏览器渲染；资源 404、无布局、按钮内容错误、点击无效等可全部漏过。
+- 修复要求：
+  - `req_config` 增加/扩展界面冒烟命令槽位（例如 `smoke`，或明确要求 `functional` 必须包含）；
+  - 对含前端/静态资源变更的交付，进入评审/GA 前必须有 `req_verify` 证据：启动真实服务后 GET 页面并解析其引用的全部资源，逐个断言 http 状态、MIME、非空；有浏览器时用无头浏览器按固定视口（1280×800）渲染并至少驱动一次关键交互；
+  - 环境没有浏览器时前两层也必须执行并留证，真实渲染风险需显式升级，不能仅凭静态断言放行。
+- 目标位置：`index.js`/`src/types.ts`（命令槽位 schema）、`src/service/**`（配置/验证）、`src/gates.ts`、模板与评审清单。
+- 验收：故意将页面引用的 CSS/JS 路径改错或删除布局文件时，界面冒烟证据失败并阻断推进。
+
+### 4. 契约字段/帧/界面元素的生产—传输—消费接线校验
+
+- 状态：待修
+- 问题：纯函数单测通过（例如标签函数输出正确），但真实 options 帧没带 labels、前端没消费 action_labels、`ui_model` 未接入；界面元素有 ID 但没数据。
+- 修复要求：测试计划/代码评审清单要求每个声明的接口字段、帧字段、界面元素至少有一条「服务端生产端→传输帧→前端消费端」的断言或证据；仅测构造函数/纯函数不算覆盖；未接线字段必须能被测试发现并阻断。
+- 目标位置：`src/validation.ts`、`src/constants.ts`、`scripts`/测试模板、`roles.js`。
+- 归档对应：IMP-0041（accepted）。归档只是索引，需按本条落到校验器与评审清单。
+
+### 5. 设计文件/元素清单必须与实现和测试对账
+
+- 状态：待修
+- 问题：设计列出的必需文件（如布局样式文件）、页面区域、自检入口实际缺失或改用另一套结构；测试基线按实现现状维护，缺项静默通过。
+- 修复要求：校验器从设计清单抽取文件/页面元素/接口条目，与实际交付文件和测试计划逐项比对；缺失项必须通过 `req_escalate` 或变更流程显式登记并获得真人批准，否则阻断；评审清单必须核对“设计与实现文件清单一致性”。
+- 目标位置：`src/validation.ts`、`src/gates.ts`、`src/service/common.ts`、`roles.js`。
+- 归档对应：IMP-0042（accepted）。
+
+### 6. 未自动化/人工走查风险不得默认转嫁给验收人
+
+- 状态：待修
+- 问题：测试报告登记“无浏览器自动化 / 人工走查由提出人确认”，门禁仍然通过；结果缺陷直到用户实际打开页面才暴露。
+- 修复要求：测试报告/评审材料中的未自动验证、人工走查、无法测量等风险必须逐条转为 `req_escalate`（由真人明确接受/豁免），否则 GA/评审门禁阻断；不得仅以风险条款放行；已接受风险需留证并影响后续验收判断。
+- 目标位置：`src/gates.ts`、`src/validation.ts`、`src/service/ga.ts` 或评审提交校验、模板。
+- 归档对应：IMP-0043（accepted）。
+
+### 7. 修复人工裁决自由文本误触发需求取消（P0 既有缺陷）
+
+- 状态：已完成（2026-12-16）
+- 现状定位：`src/service/ga.ts` 约 248 行（`escalateAction`）用 `/cancel|取消/.test(escalation.decision)` 决定把整条需求置为 cancelled；裁决正文出现“取消”一词就会误终态，且丢失阶段上下文。
+- 修复要求：改用结构化动作字段（或独立取消入口）驱动状态迁移，禁止对自由文本做关键词匹配；增加回归测试（正文包含“取消”但不表示取消需求时不得改变状态）。
+- 实现位置：`src/types.ts` 的 `Escalation.requirementAction?: "continue" | "cancel"`（旧 `state.json` 缺字段按 `continue` 解释）；`src/service/ga.ts` 的 `escalateAction` 删除 `/cancel|取消/` 正则，仅当结构化 `requirementAction="cancel"` 时置 `state.status="cancelled"`、`state.stage="cancelled"` 并记 history，非法动作值拒绝，默认 `continue`/不取消，open/resolve 与 finding 关闭/豁免语义不变；`index.js` 的 `req_escalate` schema 与工具描述新增 `requirementAction`（enum `continue`/`cancel`，说明正文不影响状态）。
+- 测试：`test/escalation-regression.test.mjs`（「free-text decision containing 取消 never cancels the requirement by default」「free-text decision containing cancel with explicit continue stays active」「requirementAction=cancel cancels the requirement even when the text says continue」「an unknown structured action is rejected without cancelling or resolving」「a legacy resolved escalation without requirementAction loads and keeps the requirement active」）。
+- 归档对应：IMP-0031（accepted）。
+
+### 8. 基线冻结解析只取首张表导致静默截断（P0 既有缺陷）
+
+- 状态：已完成（2026-12-16）
+- 相关归档：IMP-0032（accepted）。
+- 修复要求：基线解析收集文档全部基线区段/表格，校验声明条数与实际解析条数一致；不一致阻断并报明细，不得静默只取第一张表。
+- 实现位置：`src/validation.ts` 的 `validateClarification` 新增 `baselineSections` / `isBaselineTable` / `collectBaselineRequirementRows` / `checkDeclaredRequirementCounts`（合并全部「功能需求」与标题含“基线”+“需求”章节内符合表头的需求表，按唯一 REQ ID 生成 `requirements`；扫描基线区段正文的计数声明（共 N 条/合计 N 条/总数 N 条/需求条数/需要条数：N/N 条需求等，跳过表格内容行与分项计数），与唯一条目数不一致即 error 并列出声明数、解析数、解析到的 ID 明细与差异）；`src/service/clarify.ts` 的 `confirmScope` 复用同一校验，error 时阻断冻结；`src/constants.ts` 的 `clarification` 模板 §2 补充多表与计数说明。
+- 测试：`test/clarification-baseline.test.mjs`（「multiple 功能需求 tables are merged into the baseline (validator)」「confirmScope freezes every requirement from all tables into scope.baselineRequirementIds」「declared count larger than parsed IDs is an error listing counts, IDs and difference」「a declared count written as 需求条数：N is checked too (smaller than parsed)」「a matching declared count passes, and table-cell text mentioning 共 N 条 is not a declaration」「artifact submission and scope freeze both refuse a mismatched declared count」）。
+
+### 11. 检视目标只包含当前阶段源码交付件，不含第三方交付件（2026-12-16 新增）
+
+- 状态：待修
+- 现状定位：`src/git.ts` 的 `CODE_PATHSPEC`、`src/service/review-input.ts` 的 `codeDiff`、`src/gates.ts` 的 `currentReviewHash`。
+- 修复要求：按阶段解析检视范围——`code_review` 仅本需求产品源码、`test_code_review` 仅测试源码；以设计交付文件清单为白名单；排除 `node_modules`/`vendor`/`.rust`/`third_party`、锁文件（锁文件属于允许入库但非源码检视目标，需在评审目标中排除）、构建产物、覆盖率；并在评审材料中单列已排除项，不静默省略。
+
+### 12. 缺陷回归分层（2026-12-16 新增）
+
+- 状态：待修
+- 需求：缺陷修复的回归验证分层——局部修复先跑受影响测试（含缺陷复现用例），局部通过后全局验证只执行一次；全局影响修复直接全局一次；同一修复轮次重复全量拒绝。
+- 涉及位置：`src/service/dev.ts` 的 `defectRegressionBlocker`、`req_verify`/`req_defect` schema、`Evidence` 字段、模板/检查项。
+
+### 13. git 交付产物甄别：过程产物/结果产物不得入 git 历史（含测试证据目录）（P0，2026-12-16 新增）
+
+- 状态：已完成（2026-12-16）
+- 问题：需求流程的过程产物（`.requirements/`、`state.json`、`events.jsonl`、评审材料、证据日志、`docs/<需求ID>/` 文档副本、缓存、临时文件、覆盖率输出、生成式测试报告、`*.log`、浏览器/测试证据目录如 `tests/evidence/REQ-*/browser-smoke/*.png`、`smoke_capture.json`、`real_page_results.json`、`edge_fixture_results.txt`）与结果产物（`build/`、`target/`、`obj/`、`dist/`、`out/`、可执行/二进制、安装包/归档等可重建输出）可能被 `git add -A`、基线初始化或文档自动提交带入 git 历史；现有 `CODE_PATHSPEC`/`significantStatus` 只排除了少量路径。
+- 实现位置：
+  - `src/deliverables.ts`（新增共享分类模块）：`DELIVERABLE_RULES`、`classifyDeliverable`、`isForbiddenDeliverable`、`isAllowedDeliverable`、`DELIVERABLE_PATHSPEC_EXCLUDES`、`DELIVERABLE_IGNORE_PATTERNS`、`deliverableCategoryLabel`。允许入库 = 第一方源码/测试源码/手写构建与配置文件/锁文件与工具链版本固定文件/构建脚本/明确允许文档（README、AGENTS.md、docs/** 等）；过程产物 = `.requirements/`、`.opencode/`、`.codegraph/`、`state.json`/`events.jsonl`/`scope-baseline.json`、`docs/REQ-*/`、`**/evidence/**`（`tests/evidence/**`、`test/evidence/**` 与嵌套证据目录）、`test-results/`、`coverage/`、`htmlcov/`、`.nyc_output/`、`playwright-report/`、`junit*.xml`/`lcov.info`/`coverage.xml`、缓存（`node_modules/` 任意层级、根级 `.rust/`/`vendor/`、`__pycache__/` 等）、临时文件、`*.log`；结果产物 = `dist/`、`build/`、`out/`、`target/`、`obj/` 等目录、可执行/二进制、安装包/归档。规则按目录/位置匹配，**不按 `.png`/`.json` 后缀全局禁用**（`data/golden/**` 等真实资产允许），嵌套 `*/vendor/` 仍按普通代码。
+  - `src/git.ts`：`CODE_PATHSPEC` 追加 `DELIVERABLE_PATHSPEC_EXCLUDES`（`:(exclude,glob)…`），改动文件清单、`codeFingerprint`、`testCodeFingerprint`、`diffStat`、`commitSummary`、`codeHead` 均不含证据/产物；`significantStatus` 改用 `--untracked-files=all` 并按分类器忽略（新写入 `tests/evidence` 不使工作区变脏）；`ensureGitWorkspace` 把 `DELIVERABLE_IGNORE_PATTERNS` 追加到 `.git/info/exclude`（不改项目 `.gitignore`），只暂存分类器允许的文件，索引中禁止路径用 `git rm --cached`（保留本地文件），返回 `excluded` 并在 `src/service/create.ts` 输出排除告警；已有仓库/已有提交保持不改动；新增 `auditGitDeliverables(codeDir, baseCommit?)`（用未过滤的全量 `base..HEAD` diff `--diff-filter=ACMR` + `git ls-files` 检查，命中即 blocker，列出路径/类别/规则与 `git rm --cached` 指引；历史已提交产物不自动改写，需人工裁决）。
+  - `src/gates.ts`：`canAdvance` 新增 `deliverableAuditGate`，在 `development`、`code_review`、`test_code_review`、`testing`、`ga_analysis`、`ga` 阶段执行 `auditGitDeliverables`。
+  - `src/docsync.ts`：`docs/<id>/` 需求文档副本属过程产物，`commitRequirementDocs` 默认返回 `{ skipped: true, warning }` 不产生 `docs(<id>): …` 提交；`syncRequirementDocs` 仍导出本地副本并返回「已导出到本地（过程产物，不提交 git）」；仅显式 `{ allowCommit: true }` opt-in（默认关闭）才走旧提交路径；`docsIndexMarkdown` 文案同步更新。
+  - 文档：`README.md`、`docs/SPEC.md`（新增 §4.1 交付产物卫生、§5 文档本地导出）。
+- 测试：`test/git-delivery-hygiene.test.mjs`（1 预置 dist/coverage/*.log/tests/evidence/node_modules 初始化基线不含产物且本地保留、工作区干净、info/exclude 生效；2 新写 tests/evidence 指纹/head/changedFiles 不变且 git 查询忽略；3 分支 diff 含 evidence/dist 被 audit 与 canAdvance 阻断并列出；4 被追踪 evidence 阻断并提示 `git rm --cached`，移出索引后通过；5 源码/测试/锁文件/构建脚本/README/docs/SPEC/data golden/嵌套 vendor 不被误判；6 docsync 默认无 docs 提交、显式 opt-in 才提交）；同步按新契约更新 `test/plugin.test.mjs` 与 `test/lifecycle.test.mjs` 中旧的文档自动提交断言（`test/cache-pathspec.test.mjs` 等既有测试保持通过）。
+
+## P1
+
+### 9. 引用 IMP-0031~IMP-0039 等已归档改进项，逐项落实到插件代码/模板
+
+- 状态：待修
+- 请先读 `improvements/index.json`（accepted 条目）并补一份「归档改进项 → 插件修复动作 → 状态」映射表，至少覆盖：裁决自由文本、基线截断、可机械校验的追溯/格式预检、设计新增基线外约束、验收口径边界、非阻塞观察结构化承接、声明的模式/接口未接线到测试设计才暴露、缺陷修复未按影响面重验、基线验证命令未前置确认。
+- 其中与本次强相关的 IMP-0037（接口未接线到测试阶段才暴露）应合并/落入上面第 1、4 条的门禁。
+- `improvements/index.json` 归档只作索引，不能替代本 TODO 的落地状态。
+
+#### 归档改进项 → 插件修复动作 → 状态（待修映射表）
+
+| 归档项 | 归档标题（简） | 归档状态 | 插件修复动作（待落地） | 落地状态 |
+|---|---|---|---|---|
+| IMP-0031 | 人工裁决自由文本关键词驱动状态迁移 | accepted | 结构化动作字段/独立取消入口驱动状态迁移，禁止自由文本正则匹配；补回归测试（见第 7 条） | 已完成（2026-12-16，见第 7 条） |
+| IMP-0032 | 基线冻结只解析首张表导致静默截断 | accepted | 基线解析收集全部区段/表格，声明条数 vs 解析条数一致性校验，不一致阻断（见第 8 条） | 已完成（2026-12-16，见第 8 条） |
+| IMP-0024（含 IMP-0033） | 可机械校验的追溯与格式预检 | accepted（0033 已并入 0024） | 提交前校验器自动做 REQ/FP/TP/TC 全覆盖、无孤儿、计数复算与编号格式检查；与第 1、5 条协同 | 待修 |
+| IMP-0017（含 IMP-0034） | 设计新增基线外约束、悬置口径带入下游 | accepted（0034 已并入 0017） | 设计模板强制“继承自基线”与“新增/待定”分区；新增约束须标来源或发起澄清；悬置项非零须升级裁决，不得带入下游 | 待修 |
+| IMP-0021（含 IMP-0035） | 验收口径边界语义需在澄清阶段写死 | accepted（0035 已并入 0021） | 澄清模板增加可验证语义字段组（判定入口、边界条件、反证条件、阈值归属）；提交校验对不可判定条目阻断；评审清单对齐 | 待修 |
+| IMP-0036 | 非阻塞评审观察缺少结构化承接 | accepted | 意见表支持低优先级非阻塞观察条目，带负责人/阶段/状态/处置结论；阶段推进门禁校验其已处置 | 待修 |
+| IMP-0037 | 声明的模式/接口未接线到测试设计才暴露 | accepted | 合并落入第 1、4 条门禁：声明项枚举与代码引用比对、入口可达性检查、字段生产—传输—消费链路断言；代码评审必查端到端验证 | 待修 |
+| IMP-0038 | 缺陷修复未按影响面重验全套验证 | accepted | 缺陷闭环（fix→verify）强制按影响面重跑全套验证；触及执行路径的修复要求 NFR 证据；测试脚本加进程清收与泄漏检查 | 待修 |
+| IMP-0027（含 IMP-0039） | 基线验证命令可行性与预期结果未前置确认 | accepted（0039 已并入 0027） | 开发启动前做验证配置自检（命令可解析、依赖就绪、基线失败结果标注预期/配置错误）；门禁区分“基线分诊已完成”与“变更后全绿” | 待修 |
+| IMP-0040 | 界面交付断言只检查源码存在性 | accepted | 三层界面冒烟门禁：真实服务资源校验、设计清单文件核对、无头浏览器渲染与交互（见第 3 条） | 待修 |
+| IMP-0041 | 契约字段只在纯函数单测中验证 | accepted | 生产端→传输帧→前端消费端链路断言；设计字段/界面元素到测试的映射，缺失即失败（见第 4 条） | 待修 |
+| IMP-0042 | 设计列出的界面文件与结构未与交付物对账 | accepted | 从设计清单生成必需文件与结构检查，缺失须显式登记获批（见第 5 条） | 待修 |
+| IMP-0043 | 用户体验验证留作人工走查却未执行 | accepted | 真实入口冒烟列为界面类交付必经门禁与证据；未自动化风险逐条转 `req_escalate`（见第 3、6 条） | 待修 |
+| IMP-0044 | 迟到的连接关闭事件覆盖终态 | accepted | 题面为通用模板建议：终态入口守卫 + 状态迁移表 + 单元测试覆盖迟到/重复事件；真实连接层冒烟纳入回归（本需求相关条目，待落到模板/测试清单） | 待修 |
+
+### 10. 生成代码仓时落实依赖/工具链构建原则（模板/角色指令）
+
+- 状态：待修（2026-12-15 新增）
+- 需求：插件为需求生成/初始化代码仓时，默认按以下构建原则写入模板、角色简报与文档：
+  - 区分自研源码与可重建依赖/工具链缓存：自研源码必须纳入版本库；有官方来源的依赖与工具链在构建阶段下载，本地缓存可复用但不持久化入库；工具链/缓存目录只留本地并按忽略规则处理（移出 git 索引而不是删本地缓存）；
+  - 锁定可复现版本：依赖锁文件入库、git 依赖固定提交或标签、工具链固定版本文件；
+  - 在仓库根目录建立构建脚本目录集中存放构建相关脚本，并提供缓存清理命令；
+  - 明确构建阶段需要网络的边界；运行时是否依赖网络单独说明；
+  - 同步生成/更新构建与开发文档、仓库忽略规则；把上述检查加入生成模板与评审/测试检查项。
+- 目标位置：`src/constants.ts`、`src/service/common.ts`、`roles.js`、代码仓初始化/生成相关服务与模板、`README.md`/docs。
+- 相关通用改进项：IMP-0045（proposed）。
+
+## 备注
+
+- 已有相关归档改进项：IMP-0031~IMP-0044（见 `improvements/index.json`）。
+- `improvements/index.json` 中 accepted 仅表示该通用改进项已被归档采纳，**不代表已在插件代码/模板中实现**；每个条目的实际落地状态以本表为准。
+- 记录日期：2026-12-15。

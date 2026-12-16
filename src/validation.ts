@@ -9,7 +9,7 @@ import {
   DEFAULT_TECH_STACK_DENYLIST,
   NFR_CATEGORIES,
 } from "./constants.js";
-import type { MarkdownTable } from "./util.js";
+import type { MarkdownSection, MarkdownTable } from "./util.js";
 import {
   executionMode,
   extractIds,
@@ -822,6 +822,135 @@ export interface ClarificationData {
   angleNotDo: ScopeAngleNotDo[];
 }
 
+/** Every §「功能需求」/「基线需求」 section, in document order (multiple tables/sections merge). */
+function baselineSections(markdown: string): MarkdownSection[] {
+  return parseSections(markdown).filter((section) => {
+    const title = section.normalized;
+    return title.includes("功能需求") || (title.includes("基线") && title.includes("需求"));
+  });
+}
+
+function isBaselineTable(table: MarkdownTable): boolean {
+  const headers = table.headers.map(normalizeTitle);
+  return (
+    headers.some((header) => header.includes("ID")) &&
+    headers.some((header) => header.includes("功能描述") || header.includes("验收标准"))
+  );
+}
+
+/**
+ * Collect the baseline requirement rows from ALL matching tables in ALL baseline sections.
+ *
+ * Previously only the first table of the first section was read, so a second table (or a split
+ * with an explanatory paragraph/subheading in between) was silently dropped from the frozen scope.
+ * Tables that do not look like requirement tables are ignored when at least one requirement table
+ * exists; a single malformed table still reports its missing columns.
+ */
+function collectBaselineRequirementRows(
+  markdown: string,
+  out: ValidationResult,
+): Array<Record<string, string>> {
+  const sections = baselineSections(markdown);
+  if (sections.length === 0) {
+    out.errors.push("缺少章节：功能需求");
+    return [];
+  }
+  const allTables = sections.flatMap((section) => parseAllTables(section.body));
+  if (allTables.length === 0) {
+    out.errors.push("功能需求 缺少 Markdown 表格");
+    return [];
+  }
+  const matched = allTables.filter(isBaselineTable);
+  const tables = matched.length > 0 ? matched : allTables;
+  const rows: Array<Record<string, string>> = [];
+  for (let index = 0; index < tables.length; index += 1) {
+    const table = tables[index];
+    const prefix = tables.length > 1 ? `功能需求 第 ${index + 1} 张表` : "功能需求 表格";
+    for (const header of ["ID", "功能描述", "验收标准", "优先级"]) {
+      if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
+        out.errors.push(`${prefix}缺少列：${header}`);
+      }
+    }
+    if (table.rows.length === 0) {
+      out.errors.push(`${prefix}没有数据行`);
+    }
+    rows.push(...table.rows);
+  }
+  return rows;
+}
+
+const DECLARED_TOTAL_PATTERN = /(?:共|合计|总计|共计|一共)\s*(?:有|为)?\s*[:：]?\s*(\d+)\s*条/g;
+const DECLARED_BARE_TOTAL_PATTERN =
+  /(?:总数|条数|数量|计数)\s*(?:为|是|共|有)?\s*[:：]?\s*(\d+)\s*条?/g;
+const DECLARED_FIELD_PATTERN =
+  /(?:需求|需要|基线|功能需求)\s*(?:条数|总数|数量|计数)\s*(?:为|是|共|有)?\s*[:：]?\s*(\d+)/g;
+const DECLARED_IDIOM_PATTERN = /(\d+)\s*条(?:功能|基线)?需求/g;
+
+function declaredCountsInLine(line: string, inBaseline: boolean): number[] {
+  // Table rows hold requirement descriptions (which may mention 「共 N 条记录」); only prose lines
+  // can declare how many baseline requirements the document contains.
+  if (/^\s*\|/.test(line)) return [];
+  const fieldMatches = [...line.matchAll(DECLARED_FIELD_PATTERN)].map((match) => Number(match[1]));
+  if (fieldMatches.length > 0) return fieldMatches;
+  const numbers = new Set<number>();
+  const mentionsRequirement = /需求|条目|基线/.test(line);
+  const trimmed = line.trim().replace(/^(?:[-*+>]|\d+[.)])\s*/, "");
+  const startsWithTotal = /^(?:本(?:表|需求|节|文档|澄清件)|共|合计|总计|共计|一共)/.test(trimmed);
+  const startsWithBareTotal = /^(?:总数|条数|数量|计数)/.test(trimmed);
+  const breakdown = /(?:P0|P1|P2|优先级|其中|每种|各类)/.test(line);
+  // Inside a baseline section a bare 「共 N 条」/「总数 N 条」 is a count declaration; outside it we
+  // only trust lines that explicitly talk about requirements/baseline (so
+  // 「基线验证共 3 条命令」 is ignored).
+  if (inBaseline || mentionsRequirement) {
+    if (mentionsRequirement || startsWithTotal || startsWithBareTotal) {
+      if (!breakdown || startsWithTotal || startsWithBareTotal) {
+        for (const match of line.matchAll(DECLARED_TOTAL_PATTERN)) numbers.add(Number(match[1]));
+        for (const match of line.matchAll(DECLARED_BARE_TOTAL_PATTERN)) numbers.add(Number(match[1]));
+        if (numbers.size > 0) return [...numbers];
+      }
+    }
+    if (mentionsRequirement && !breakdown) {
+      for (const match of line.matchAll(DECLARED_IDIOM_PATTERN)) numbers.add(Number(match[1]));
+    }
+  }
+  return [...numbers];
+}
+
+/**
+ * Verify every declared baseline/requirement count (「共 N 条」「合计 N 条」「需求条数：N」…)
+ * agrees with the number of unique requirement IDs parsed from all baseline tables.
+ *
+ * A mismatch is an error naming the declared count, the parsed count, the parsed IDs and the
+ * difference; `validateClarification` is also the gate `confirmScope` runs before freezing.
+ */
+function checkDeclaredRequirementCounts(
+  markdown: string,
+  requirements: string[],
+  out: ValidationResult,
+): void {
+  const sections = baselineSections(markdown);
+  const baselineTitles = new Set(sections.map((section) => section.normalized));
+  const declared = new Set<number>();
+  let inBaseline = false;
+  for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
+    const heading = /^##\s+(.+?)\s*$/.exec(line);
+    if (heading) inBaseline = baselineTitles.has(normalizeTitle(heading[1]));
+    const relevant = inBaseline || (/基线/.test(line) && /需求/.test(line));
+    if (!relevant) continue;
+    for (const count of declaredCountsInLine(line, inBaseline)) declared.add(count);
+  }
+  const actual = requirements.length;
+  const ids = requirements.join("、") || "(无)";
+  for (const count of declared) {
+    if (count === actual) continue;
+    const difference =
+      count > actual ? `声明比解析多 ${count - actual} 条` : `解析比声明多 ${actual - count} 条`;
+    out.errors.push(
+      `功能需求声明条数不一致：声明 ${count} 条，实际解析到 ${actual} 条（解析到的唯一 ID：${ids}；${difference}）。请修正计数声明或补全/拆分功能需求表格。`,
+    );
+  }
+}
+
 export function validateClarification(
   markdown: string,
   denylist = DEFAULT_TECH_STACK_DENYLIST,
@@ -842,13 +971,7 @@ export function validateClarification(
     out,
   );
 
-  const rows = requireTable(
-    markdown,
-    ["功能需求"],
-    ["ID", "功能描述", "验收标准", "优先级"],
-    "功能需求",
-    out,
-  );
+  const rows = collectBaselineRequirementRows(markdown, out);
   const requirements: string[] = [];
   for (const row of rows) {
     const id = cell(row, "ID").trim();
@@ -867,6 +990,7 @@ export function validateClarification(
   if (requirements.length === 0) {
     out.errors.push("至少需要一条功能需求。");
   }
+  checkDeclaredRequirementCounts(markdown, requirements, out);
 
   const outOfScope = sectionText(markdown, ["范围外", "范围外（明确不做）", "明确不做"]).trim();
   const outOfScopeText = outOfScope.replace(/^[-*]\s*/gm, "").trim();

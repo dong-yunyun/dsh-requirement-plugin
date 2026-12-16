@@ -14,6 +14,7 @@ import {
   validateSimpleDesign,
 } from "./validation.js";
 import {
+  auditGitDeliverables,
   codeFingerprint,
   isGitRepo,
   isWorkingTreeClean,
@@ -245,6 +246,33 @@ export function nfrIndicatorsFor(state: RequirementState): string[] {
   return (validation.data?.nfrIndicators as string[] | undefined) ?? [];
 }
 
+/** Stages whose gate refuses process/result artifacts in git history or the index. */
+const DELIVERABLE_AUDIT_STAGES: Stage[] = [
+  "development",
+  "code_review",
+  "test_code_review",
+  "testing",
+  "ga_analysis",
+  "ga",
+];
+
+/**
+ * Deliverable hygiene gate: forbidden process/result artifacts must not be committed in
+ * `base..HEAD` or tracked in the index. Existing repositories without commits are skipped only
+ * when there is no git at all (other gates already block that in development).
+ */
+function deliverableAuditGate(state: RequirementState, out: AdvanceCheck): void {
+  if (!DELIVERABLE_AUDIT_STAGES.includes(state.stage)) return;
+  if (!isGitRepo(state.codeDir)) return;
+  try {
+    const audit = auditGitDeliverables(state.codeDir, state.baseCommit);
+    out.blockers.push(...audit.blockers);
+    out.warnings.push(...audit.warnings);
+  } catch (error) {
+    out.blockers.push(`无法审计 git 交付产物：${(error as Error).message}`);
+  }
+}
+
 export function canAdvance(state: RequirementState): AdvanceCheck {
   const out: AdvanceCheck = {
     ok: false,
@@ -259,6 +287,7 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
   if (state.blockedOn) {
     out.blockers.push(`当前等待真人处理：${state.blockedOn}`);
   }
+  deliverableAuditGate(state, out);
   // Standard mode closes a CR only after the clarification review, so only those two stages may run
   // while it is open. Simple mode has no clarification stage: its change request reopens
   // `simple_design` and is closed after the unified `simple_review`, so both stages must stay

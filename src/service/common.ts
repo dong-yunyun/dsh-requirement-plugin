@@ -301,7 +301,7 @@ const STANDARD_ONLY_FILES = new Set([
 
 function relevantArtifacts(state: RequirementState, role: Role): string[] {
   if (role === "req-improvement-analyst") {
-    return ["- 无文件输入：材料由 req_review_input 交付（生命周期摘要，不含路径与代码）"];
+    return ["- 无文件输入：材料由 req_review_input 交付（生命周期摘要 + 已有通用改进项清单，不含路径与代码）"];
   }
   const all: Array<[string, string]> = [
     ["requirement.md", "原始需求"],
@@ -462,7 +462,8 @@ export function briefText(state: RequirementState, role: Role): string {
   } else if (role === "req-improvement-analyst") {
     instructions.push(
       "只提取与项目无关的通用改进项；项目内不写复盘。",
-      "读完整素材后调用 req_improvement 提交 0..10 条。",
+      "读完整素材（生命周期摘要 + 已有通用改进项清单）后调用 req_improvement 提交 0..10 条。",
+      "提交前对照已有通用改进项清单：同属一个通用模式时在对应 item 上填 mergeInto: \"<该条 ID>\" 合并到已有条目，不要新建编号；ID 只放 mergeInto，不写进 genericTitle / genericPattern 等文本字段。",
       "禁止项目名、客户名、需求/评审/缺陷 ID、功能名、路径、代码、URL、人员姓名。",
       "每条必须有 genericPattern、rootCause、recommendation、target。",
     );

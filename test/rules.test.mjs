@@ -19,6 +19,7 @@ import {
   validateGenericItem,
 } from "../lib/improvements.js";
 import { AGENTS_MARKER, TEMPLATES } from "../lib/constants.js";
+import { buildReviewMaterial } from "../lib/service/review-input.js";
 import { canAdvance, nextStage, nfrIndicatorsFor } from "../lib/gates.js";
 import { redactSecrets } from "../lib/docsync.js";
 import { defectRegressionBlocker } from "../lib/service/dev.js";
@@ -220,6 +221,70 @@ test("improvement submission is all-or-nothing", () => {
   assert.equal(result.failures.length, 1);
   const index = loadIndex(path.join(dir, "improvements"));
   assert.equal(index.items.length, 0);
+});
+
+test("mergeInto merges into an existing item instead of creating a new id", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "dsh-requirement-rules-"));
+  process.env.REQ_IMPROVEMENTS_DIR = path.join(dir, "improvements");
+  const state = stateFor(dir);
+  const first = submitImprovements(state, [validItem]);
+  assert.equal(first.failures.length, 0);
+  const id = first.accepted[0].id;
+
+  const differentWording = {
+    ...validItem,
+    genericTitle: "标题与措辞完全不同的同类问题",
+    genericPattern: "完全不同的措辞描述同一种可测试性缺口，没有提及时钟依赖",
+    stage: "code_review",
+    category: "other",
+    target: "gate",
+    occurrences: 2,
+    mergeInto: id,
+  };
+  const second = submitImprovements(state, [differentWording]);
+  assert.equal(second.failures.length, 0);
+  assert.equal(second.accepted.length, 1);
+  assert.equal(second.accepted[0].id, id);
+  assert.equal(second.accepted[0].occurrences, 3);
+  assert.equal(second.accepted[0].sourceCount, 2);
+  assert.match(second.accepted[0].notes, /再次出现/);
+
+  const index = loadIndex(path.join(dir, "improvements"));
+  assert.equal(index.items.length, 1);
+  assert.equal(index.items[0].id, id);
+});
+
+test("mergeInto pointing at a missing id fails the whole batch before any write", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "dsh-requirement-rules-"));
+  process.env.REQ_IMPROVEMENTS_DIR = path.join(dir, "improvements");
+  const state = stateFor(dir);
+  const result = submitImprovements(state, [
+    validItem,
+    { ...validItem, genericTitle: "另一条", mergeInto: "IMP-9999" },
+  ]);
+  assert.equal(result.accepted.length, 0);
+  assert.equal(result.failures.length, 1);
+  assert.ok(
+    result.failures[0].errors.some((item) => item.includes("mergeInto 指向不存在的改进项：IMP-9999")),
+  );
+  const index = loadIndex(path.join(dir, "improvements"));
+  assert.equal(index.items.length, 0);
+});
+
+test("GA analysis material lists existing improvements and hashes the full text", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "dsh-requirement-rules-"));
+  process.env.REQ_IMPROVEMENTS_DIR = path.join(dir, "improvements");
+  const state = stateFor(dir);
+  const first = submitImprovements(state, [validItem]);
+  assert.equal(first.failures.length, 0);
+  const id = first.accepted[0].id;
+
+  const material = buildReviewMaterial(state, "ga_analysis", "req-improvement-analyst");
+  assert.match(material.text, /已有通用改进项（提交前请对照，避免重复）/);
+  assert.ok(material.text.includes(id));
+  assert.ok(material.text.includes(validItem.genericTitle));
+  assert.match(material.text, /mergeInto/);
+  assert.equal(material.reviewHash, sha256(material.text));
 });
 
 test("clarification requires a functional prototype and a broad NFR table", () => {

@@ -9,8 +9,11 @@ DeepSeek Harness 插件（Host bundle），由 opencode 版 `opencode-requiremen
 - **11 个角色 Agent preset**：主控、澄清人、质量评审人、一阶段设计/评审、二阶段设计/评审、开发、代码评审、测试、改进分析。
 - **确定性状态机与门禁**：不能跳阶段；评审意见闭环、交付件哈希、代码指纹、测试证据都可校验。
 - **真实执行构建/测试命令**：`req_verify` 走 Harness shell 服务（无则回落直接进程），记录退出码、日志、耗时与指纹，不采信 Agent 自述。
-- **需求文档版本化**：事实源是 `<控制目录>/.requirements/<需求ID>/`，每次交付件/评审/GA 变化都会把文档导出到
-  `<代码目录>/docs/<需求ID>/` 并 commit（历史即版本）；`docs/` 不参与代码指纹与评审 diff。
+- **需求文档本地导出（过程产物）**：事实源是 `<控制目录>/.requirements/<需求ID>/`，每次交付件/评审/GA 变化都会把文档导出到
+  `<代码目录>/docs/<需求ID>/` 供本地查阅（完整密钥脱敏）；该副本是过程产物，**默认不提交到代码仓库**，也不会产生
+  `docs(<需求ID>): …` 提交；`docs/` 不参与代码指纹与评审 diff。
+- **git 交付产物卫生**：共享分类器（`src/deliverables.ts`）区分可入库交付物与过程/结果产物；证据、覆盖率、日志、缓存、
+  构建输出等不进入基线、代码指纹与评审材料，并在开发到 GA 的门禁中被审计阻断。
 - **GA 通用改进项**：只写与项目无关的通用总结，存到插件目录 `improvements/`。
 
 ## 安装
@@ -28,9 +31,11 @@ DeepSeek Harness 插件（Host bundle），由 opencode 版 `opencode-requiremen
 
 `req_create` 不要求代码目录事先是 git 仓库：检测到不是时就地 `git init` 并创建一个基线提交
 （`chore: initialize git workspace for requirement workflow`），这样后续的「工作区干净 / head / 分支 / base..HEAD diff」立刻成立。
-`node_modules/`、`.requirements/`、`.opencode/`、`.codegraph/` 写进 `.git/info/exclude`（只影响本克隆，不改你的 `.gitignore`，也不提交它们）；
+基线提交**只暂存交付物分类器允许的文件**：`node_modules/`、`.requirements/`、`.opencode/`、`.codegraph/`、测试/浏览器证据
+（`tests/evidence/`、`evidence/` 等）、`coverage/`、`test-results/`、`dist/`、`build/`、`*.log`、`docs/REQ-*/` 等过程/结果产物
+写进 `.git/info/exclude`（只影响本克隆，不改你的 `.gitignore`）；已有产物留在本地、不进入基线提交，创建结果会给出排除告警。
 机器没有全局 git 身份时用 `-c user.name/--email` 临时身份提交，不写全局配置。
-**已有仓库、已有提交不会被改动**（不 init、不加提交）。
+**已有仓库、已有提交不会被改动**（不 init、不加提交，也不改其 `.git/info/exclude`）。
 
 ### 澄清角度（一般性要求）
 
@@ -235,7 +240,7 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   | 二阶段评审 | 原始需求、澄清问答、一阶段设计、二阶段设计、归档状态 |
   | 代码评审 | 原始需求、澄清问答、二阶段设计、开发报告、**base..HEAD 的完整 diff**（含改动文件清单）、AGENTS.md、验证证据（命令/退出码/日志尾部）、归档状态 |
   | 测试代码评审 | 原始需求、澄清问答、测试计划、二阶段设计、**仅测试文件的 diff** |
-  | GA 分析 | 生命周期摘要（阶段流转、评审轮次与意见分布、缺陷分布、验证证据、澄清规模），**不含 ID、路径、代码、人员** |
+  | GA 分析 | 生命周期摘要（阶段流转、评审轮次与意见分布、缺陷分布、验证证据、澄清规模）+ 已有通用改进项清单（同模式用 `mergeInto` 合并，不新建编号），**不含 ID、路径、代码、人员** |
 
 - 分页取完才能提交：`req_review_submit` / `req_improvement(submit)` 会拒绝「没取材料」「没取完」「材料已过期」三种情况。
   交付件或代码在取材料后变化（哈希变了）即视为过期，必须重新取。
@@ -316,6 +321,12 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   ≥5 条具体项（每条 ≥8 字符，不能写「无/暂无/待定」）→ 不满足为 **error**；§10.1 逐角度不做项整表缺失
   为 **error**，缺角度行/行内为空或占位为 **warning**；范围内外关键词重叠、设计阶段未继承不做项只产生
   **warning**（详见「范围框定」与检查项 CL-13/CL-14、SM-09/SM-10）。
+- 基线解析：澄清件「功能需求」可拆成多张表/分段（可夹说明文字、小标题），所有表头匹配的需求表会合并、按唯一 REQ ID
+  作为基线冻结；若正文声明了需求条数（「共 N 条」「合计 N 条」「需求条数：N」等），必须与实际唯一 ID 数一致，
+  否则提交与范围冻结失败，错误文案列出声明数、解析数、解析到的 ID 与差异（表格单元格里的「共 N 条记录」不作计数声明）。
+- 人工裁决：`req_escalate` 的 resolve 用结构化字段 `requirementAction`（`continue` | `cancel`，缺省 `continue`）驱动
+  是否取消需求；仅显式 `cancel` 才把 `status/stage` 置为 `cancelled`，裁决正文 `decision` 中的“取消/cancel”等字样
+  不影响需求状态（旧 `state.json` 无该字段时按 `continue` 处理）。
 - 设计/开发阶段**必须遵循**已确认的技术栈，偏离必须写明理由并经评审；简易模式在 `simple-design`
   §1.1「技术栈（需求提出人确认）」记录同一口径，未覆盖时由 designer 通过主控向提出人补问，不得默认沿用或自行选择。
 - 每个需求一个 git 分支；普通需求在开发入口建分支，热修在入口建分支。
@@ -329,9 +340,22 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
 - GA 通用改进项只保留通用模式、根因、建议、目标资产、出现次数；不写项目名、需求/评审/缺陷 ID、功能名、路径、代码、人员姓名。
 - 自动续跑遇用户中断（aborted）、报错、token 上限都不会自己继续；连续两轮没有进度会暂停。
 - 评审人看不到 diff 之外的仓库内容；diff 没覆盖到的部分不能假设，只能作为 finding 提出或明确标注未覆盖。
-- 需求文档是资产：`.requirements/<id>/` 是事实源，`<代码目录>/docs/<id>/` 是版本化副本，每次交付件/评审/GA
-  都会自动 commit（`docs(<id>): <原因>`）；`docs/` 被 `:(exclude)docs` 排除在代码指纹、评审 diff 与测试代码指纹之外。
-  仓库忽略 `docs/` 时只给警告，不改项目 `.gitignore`。
+- 需求文档是资产：`.requirements/<id>/` 是事实源，`<代码目录>/docs/<id>/` 是本地导出副本（**过程产物**）。
+  每次交付件/评审/GA 变化都会刷新本地导出，但**默认不自动 commit**、不产生 `docs(<id>): …` 提交；
+  `docs/` 被 `:(exclude)docs` 排除在代码指纹、评审 diff 与测试代码指纹之外。显式 opt-in
+  （`commitRequirementDocs(..., { allowCommit: true })`，默认关闭）才提交副本；仓库忽略 `docs/` 时只给警告，不改项目 `.gitignore`。
+- 交付产物卫生（`src/deliverables.ts` 共享分类器）：允许入库 = 第一方源码、测试源码、构建/配置文件、锁文件与工具链版本固定文件、
+  构建脚本、明确允许的文档（`README`/`AGENTS.md`/`docs/**` 等）。禁止入库的**过程产物** = `.requirements/`、`state.json`、
+  `events.jsonl`、评审材料、`docs/REQ-*/` 文档副本、证据日志、缓存（`node_modules/`、根级 `.rust/`/`vendor/`）、临时文件、覆盖率/测试结果输出
+  （`coverage/`、`test-results/`、`junit*.xml` 等）、`*.log`、测试/浏览器证据目录（`**/evidence/**`，如
+  `tests/evidence/REQ-xxx/browser-smoke/*.png`、`smoke_capture.json`、`real_page_results.json`、`edge_fixture_results.txt`）；
+  **结果产物** = `dist/`、`build/`、`out/`、`target/`、`obj/` 等编译输出、可执行/二进制、安装包/归档。规则按目录/位置匹配，
+  **不按 `.png`/`.json` 后缀全局禁用**（`data/golden/**` 等真实资产照常保留）；嵌套 `*/vendor/` 仍是普通代码。
+- 这些禁止路径从所有代码类 git 查询中排除（改动文件清单、`codeFingerprint`、`testCodeFingerprint`、评审 diff、`diffStat`、
+  `commitSummary`）并且不使工作区变脏（新写入 `tests/evidence` 不影响干净判断）。`development`、`code_review`、
+  `test_code_review`、`testing`、`ga_analysis`、`ga` 门禁审计 `base..HEAD` **全量**改动与 `git ls-files`：命中禁止路径即
+  blocker，列出路径、类别（过程产物/结果产物）、规则与 `git rm --cached <path>` 指引（保留本地文件）；已进入历史的部分
+  不自动改写历史，需人工裁决。移除索引后（`git rm --cached` 提交）审计通过。
 - 简易模式只合并「澄清 + 两阶段设计」为一份 `simple-design` 并做一次统一评审；开发之后的所有阶段与质量门禁
   （AGENTS.md 一致性、证据、缺陷、NFR 验证、GA）与标准模式完全一致。
 - 仓库根 `AGENTS.md` 必须与 `agents-guide` 交付件逐行一致（忽略生成标记行）：`development`、`code_review`、
@@ -350,7 +374,7 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   evidence/*.log                                # 证据日志（不是文档资产）
   state.json  events.jsonl  scope-baseline.json  # 运行状态（不是文档资产）
 
-<代码目录>/docs/REQ-YYYYMMDD-NNN/              # 版本化交付副本（随代码提交，历史即版本）
+<代码目录>/docs/REQ-YYYYMMDD-NNN/              # 本地导出副本（过程产物，默认不随代码提交）
   上述文档 + reviews/ + README.md（索引；说明事实源、阶段、状态与文件清单）
 ```
 
@@ -358,9 +382,9 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   与自动生成的 `README.md`；`state.json`、`events.jsonl`、`scope-baseline.json`、`evidence/**` **不会**进入 `docs/`。
   导出时会把完整密钥形态（`sk-` + 20 位以上）替换为 `sk-****`，事实源 `.requirements/<id>/` 保持原文
   （审计原文不入库），因此仓库受控文件里 0 处完整密钥。
-- 提交时机：交付件（`docs(<id>): <kind> v<n>`）、评审（`docs(<id>): review <stage> r<n>`）、GA（`docs(<id>): ga`）；
-  内容无变化不产生 commit，提交失败只作为警告返回。
-- `git log -- docs/<id>` 就是这套文档的版本演进；查看某次评审用 `git show <commit>:docs/<id>/reviews/...`。
+- 提交时机：**默认不提交**——交付件/评审/GA 只刷新本地 `docs/<id>/` 导出并返回「已导出到本地（过程产物，不提交 git）」；
+  不会产生 `docs(<id>): …` commit，`git log -- docs/<id>` 也不会新增版本记录。权威内容直接读 `.requirements/<id>/`。
+  仅显式 opt-in（默认关闭）时才会走旧的 `docs(<id>): <原因>` 提交路径；提交失败只作为警告返回。
 
 ## 开发
 

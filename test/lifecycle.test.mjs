@@ -596,7 +596,9 @@ test("full lifecycle reaches GA and records a generic improvement", async () => 
   });
   assert.ok(existsSync(path.join(project, "AGENTS.md")));
 
-  git(project, "add", ".");
+  // Stage only real deliverables: `.requirements/`, `docs/<id>/` and evidence logs are process
+  // artifacts and stay out of git history.
+  git(project, "add", "index.js", "test/subtract.test.js", "AGENTS.md");
   git(project, "commit", "-m", "add subtract");
 
   await service.configureCommands(project, lead, {
@@ -796,23 +798,27 @@ ${state.codeFingerprint}
   assert.equal(state.stage, "ga");
   assert.ok(existsSync(path.join(project, ".requirements", id, "ga.md")));
 
-  // Documents are versioned assets: the whole set lives in docs/<id>/ and every delivery step
-  // committed it. State and logs must never appear there.
+  // Requirement documents are local derived copies, not repository deliverables: the whole set is
+  // exported into docs/<id>/ for local reading, but no docs(<id>): ... commit is created and the
+  // mirror stays untracked. State and logs must never appear there.
   const docsDir = path.join(project, "docs", id);
   assert.ok(existsSync(path.join(docsDir, "ga.md")), "the GA document is mirrored into the code repo");
-  assert.ok(existsSync(path.join(docsDir, "README.md")), "the versioned copy carries an index");
+  assert.ok(existsSync(path.join(docsDir, "README.md")), "the local copy carries an index");
   assert.ok(existsSync(path.join(docsDir, "reviews", "code_review-r1.md")));
   assert.ok(!existsSync(path.join(docsDir, "state.json")), "run state is not a document asset");
   assert.ok(!existsSync(path.join(docsDir, "events.jsonl")));
   assert.ok(!existsSync(path.join(docsDir, "evidence")));
   const docsLog = git(project, "log", "--oneline", "--", `docs/${id}`).trim();
-  for (const reason of ["ga", "review code_review r1", "agents-guide v1"]) {
-    assert.match(docsLog, new RegExp(`docs\\(${id}\\): ${reason}`), `missing docs commit for ${reason}:\n${docsLog}`);
-  }
+  assert.equal(docsLog, "", "document mirrors are process artifacts and never enter git history");
   assert.equal(
-    git(project, "status", "--porcelain", "--", `docs/${id}`).trim(),
+    git(project, "ls-files", `docs/${id}`).trim(),
     "",
-    "the document commits leave the versioned copy fully committed",
+    "the document mirror stays untracked",
+  );
+  assert.equal(
+    git(project, "ls-files", ".requirements").trim(),
+    "",
+    "workflow state and evidence logs stay untracked",
   );
 
   const index = JSON.parse(
@@ -855,7 +861,7 @@ test("simple mode: merged design + one unified review reaches development with v
     content: TEMPLATES["simple-design"],
   });
   assert.match(designText, /已提交 simple-design/);
-  assert.match(designText, /需求文档已提交/);
+  assert.match(designText, /需求文档已导出到本地/);
 
   const advancedToReview = await service.advance(project, lead, { requirementId: id });
   assert.match(advancedToReview, /simple_review/);
@@ -881,11 +887,11 @@ test("simple mode: merged design + one unified review reaches development with v
   assert.equal(state.scope.frozen, false, "simple mode does not require a scope freeze");
 
   const docsDir = path.join(project, "docs", id);
-  assert.ok(existsSync(path.join(docsDir, "design-simple.md")), "the merged design is versioned");
-  assert.ok(existsSync(path.join(docsDir, "reviews", "simple_review-r1.md")), "the unified review is versioned");
+  assert.ok(existsSync(path.join(docsDir, "design-simple.md")), "the merged design is exported locally");
+  assert.ok(existsSync(path.join(docsDir, "reviews", "simple_review-r1.md")), "the unified review is exported locally");
   const docsLog = git(project, "log", "--oneline", "--", `docs/${id}`).trim();
-  assert.match(docsLog, new RegExp(`docs\\(${id}\\): simple-design v1`));
-  assert.match(docsLog, new RegExp(`docs\\(${id}\\): review simple_review r1`));
+  assert.equal(docsLog, "", "local document exports never create docs commits");
+  assert.equal(git(project, "ls-files", `docs/${id}`).trim(), "", "the document mirror stays untracked");
 });
 
 test("defect verify: a fix is only verified after a post-fix regression run", async () => {

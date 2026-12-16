@@ -109,18 +109,55 @@
 
 - 代码目录不要求事先是 git 仓库。不是仓库时就地 `git init` 并创建一个基线提交
   （`chore: initialize git workspace for requirement workflow`），使 `head()`、分支创建与
-  `base..HEAD` diff 立即可用；已有仓库/已有提交不动。
-- 初始化时把 `.requirements/`、`.opencode/`、`.codegraph/`、`node_modules/` 追加到
-  `.git/info/exclude`（只影响本克隆，不改项目 `.gitignore`，也不提交这些目录）。
+  `base..HEAD` diff 立即可用；已有仓库/已有提交不动（不 init、不加提交、不改其 `.git/info/exclude`）。
+- 初始化时把内置忽略模式追加到 `.git/info/exclude`（只影响本克隆，不改项目 `.gitignore`）：
+  `.requirements/`、`.opencode/`、`.codegraph/`、`node_modules/`、根级 `/.rust/`、`/vendor/`、
+  `tests/evidence/`、`test/evidence/`、`evidence/`、`test-results/`、`coverage/`、`htmlcov/`、`.nyc_output/`、
+  `playwright-report/`、`state.json`、`events.jsonl`、`scope-baseline.json`、`docs/REQ-*/`、`*.log`、临时文件、
+  `dist/`、`build/`、`out/`、`target/`、`obj/`、二进制/归档扩展名等（完整清单来自 `src/deliverables.ts`
+  的规则表 `DELIVERABLE_RULES`，与分类器、pathspec 单一来源）。
+- **基线只暂存分类器允许的文件**：不再无条件 `git add -A`。已存在的过程/结果产物留在本地、不进入基线提交，
+  `ensureGitWorkspace` 返回 `excluded` 列表，`req_create` 输出中给出排除告警；若索引里已有禁止路径会被
+  `git rm --cached`（保留本地文件）。工作区干净判断忽略这些路径。
 - 提交身份：`user.name`/`user.email` 都取不到时用
   `-c user.name=DSH Requirement -c user.email=requirement@dsh.local` 提交，并加
   `-c commit.gpgsign=false`；不写用户全局配置。
 - 普通需求在 `req_dev_start` 记录 base 并建分支；热修在创建时即记录 base 并建分支。
 
-## 5. 文档版本化（资产）
+### 4.1 交付产物卫生（deliverable hygiene）
+
+共享分类模块 `src/deliverables.ts`（`classifyDeliverable` / `isForbiddenDeliverable` /
+`DELIVERABLE_RULES` / `DELIVERABLE_PATHSPEC_EXCLUDES` / `DELIVERABLE_IGNORE_PATTERNS`）是三处行为的单一来源：
+分类器（工作区干净判断、基线暂存、审计）、代码类 git 查询的 `:(exclude,glob)` pathspec、`.git/info/exclude` 模式。
+
+- **允许入库**：第一方源码、测试源码、手写构建/配置文件、锁文件与工具链版本固定文件、构建脚本、
+  明确允许的文档（`README*`、`AGENTS.md`、`docs/**` 等；`docs/REQ-*/` 除外）。
+- **禁止入库——过程产物**：`.requirements/`、`.opencode/`、`.codegraph/`、`state.json`、`events.jsonl`、
+  `scope-baseline.json`、`docs/REQ-*/`（需求文档副本）、评审材料、`**/evidence/**`（含
+  `tests/evidence/**`、`test/evidence/**` 的测试/浏览器证据，如 `browser-smoke/*.png`、`smoke_capture.json`、
+  `real_page_results.json`、`edge_fixture_results.txt`）、`**/test-results/**`、`**/coverage/**`、`htmlcov/`、
+  `.nyc_output/`、`playwright-report/`、`junit*.xml`、`lcov.info`、`coverage.xml`、缓存（`node_modules/` 任意层级、
+  根级 `.rust/`/`vendor/`、`__pycache__/`、`.pytest_cache/` 等）、临时文件、`*.log`。
+- **禁止入库——结果产物**：`dist/`、`build/`、`out/`、`target/`、`obj/` 等编译输出目录（任意层级）、
+  可执行/二进制（`.exe/.dll/.so/.dylib/.o/.obj/.pyc/.class/.jar/.wasm` 等）、安装包/归档（`.zip/.tar/.gz/.7z/.msi/.dmg/.pkg/.deb/.rpm/.apk/.ipa/.nupkg/.whl` 等）。
+- 规则按**目录/位置**匹配，**不按 `.png`/`.json` 后缀全局禁用**（`data/golden/**` 等测试数据/真实资产照常允许）；
+  嵌套 `*/vendor/` 仍是普通代码（仅根级 `vendor/`/`.rust/` 为缓存）。
+- **代码类查询排除**：`changedFiles`、`codeFingerprint`、`testCodeFingerprint`、`diffStat`、`commitSummary`、
+  `codeHead` 与评审 diff 的 pathspec 在 `:(exclude)docs`、`:(exclude).rust`、`:(exclude)vendor` 之外追加
+  `DELIVERABLE_PATHSPEC_EXCLUDES`；`significantStatus`/`isWorkingTreeClean` 与 `codeFingerprint` 的 dirty 部分
+  忽略全部禁止路径（新写入 `tests/evidence/**` 不会使工作区不干净或改变指纹）。
+- **审计 `auditGitDeliverables(codeDir, baseCommit?)`**（接入 `canAdvance` 的 `development`、`code_review`、
+  `test_code_review`、`testing`、`ga_analysis`、`ga` 阶段）：
+  1. 用**未过滤**的全量 `git diff --name-only --diff-filter=ACMR base..HEAD -- .` 检查分支改动中的禁止路径；
+  2. 用 `git ls-files` 检查已被索引追踪的禁止路径；
+  3. 任一命中即 **blocker**，文案列出路径、类别（过程产物/结果产物）、规则与 `git rm --cached <path>`
+     （保留本地文件）指引；历史已提交的产物不自动改写历史，需人工裁决；仅删除索引中的产物后审计通过。
+
+## 5. 文档本地导出（过程产物）
 
 - **事实源**：`<controlDir>/.requirements/<id>/`，插件写入的权威副本。
-- **版本化交付副本**：`<codeDir>/docs/<id>/`，随代码提交，**历史即版本**。
+- **本地导出副本**：`<codeDir>/docs/<id>/`，供本地查阅；属于**过程产物**，默认不进入版本库。
+  导出确定性（无时间戳），内容无变化时不产生 diff。
 - **导出内容**：`requirement.md`、`qa.md`、`clarification.md`、`feasibility.md`、`design-simple.md`（简易模式）、
   `design-p1.md`、`design-p2.md`、`traceability.md`、`dev-report.md`、`agents-guide.md`、`test-plan.md`、
   `test-report.md`、`ga.md`、`reviews/**`，以及 POST-GA 补充 Markdown（存在才复制），
@@ -128,14 +165,18 @@
 - **不导出**：`state.json`、`events.jsonl`、`scope-baseline.json`、`evidence/**`（运行状态与日志）。
 - **导出时脱敏**：每个导出文件写入前把完整密钥形态（`sk-` + 20 位以上）替换为 `sk-****`；
   **事实源保持原文不动**（它是审计原文，且不在版本库内）。因此仓库受控文件里 0 处完整密钥。
-- **提交时机**：每次交付件提交（`docs(<id>): <kind> v<n>`）、每次评审提交
-  （`docs(<id>): review <stage> r<n>`）、GA（`docs(<id>): ga`）。内容无变化时不产生 commit；
-  提交失败只作为警告返回给作者，不影响门禁流程。
-- **忽略的处理**：若项目 `.gitignore` 忽略 `docs/<id>`，导出仍写盘但返回明确警告，**不修改**
-  项目 `.gitignore`。
+- **默认不提交**：交付件提交、评审提交与 GA 仍会刷新本地导出并返回「需求文档已导出到本地 docs/<id>/
+  （过程产物，不提交 git；事实源 .requirements/<id>/）」，但 `commitRequirementDocs` 默认返回
+  `{ skipped: true, warning }`，**不产生 `docs(<id>): …` commit**。仅显式 opt-in
+  （`commitRequirementDocs(state, reason, { allowCommit: true })`，默认关闭；`syncRequirementDocs` 透传同一选项）
+  才走旧提交路径（`docs(<id>): <kind> v<n>` / `review <stage> r<n>` / `ga`）；内容无变化不产生 commit，
+  提交失败只作为警告返回。
+- **忽略的处理**：显式 opt-in 提交时若项目 `.gitignore` 忽略 `docs/<id>`，导出仍写盘但返回明确警告，
+  **不修改**项目 `.gitignore`。
 - **不干扰代码**：`changedFiles`、`codeFingerprint`、`testCodeFingerprint`、`diffStat`、
-  `commitSummary` 均使用 `:(exclude)docs` pathspec；`codeFingerprint` 的 head 取「最后一个非 docs
-  提交」，因此 docs-only commit 不会改变代码指纹、评审 diff 或测试代码指纹。
+  `commitSummary` 均排除 `docs`（以及 4.1 的全部禁止路径）；`codeFingerprint` 的 head 取「最后一个非排除路径
+  提交」，因此文档导出或其他禁止路径不会改变代码指纹、评审 diff 或测试代码指纹。
+- `docs/REQ-*/` 在 4.1 中属于禁止入库的过程产物：即使被手工提交，交付审计也会要求 `git rm --cached`。
 
 ## 6. AGENTS.md 规则
 
@@ -152,7 +193,7 @@
 
 | 阶段 | 作者 | 关键门禁 |
 |---|---|---|
-| `clarifying` | 澄清人 | 澄清件+可行性校验、问题清零、范围冻结、技术栈已由需求提出人确认并记录、澄清角度覆盖表（ANG-01～ANG-14，CL-12）、范围框定（§10 候选能力清单 + §10.1 逐角度不做项 + §4 ≥5 条，CL-13/CL-14） |
+| `clarifying` | 澄清人 | 澄清件+可行性校验、问题清零、范围冻结、技术栈已由需求提出人确认并记录、澄清角度覆盖表（ANG-01～ANG-14，CL-12）、范围框定（§10 候选能力清单 + §10.1 逐角度不做项 + §4 ≥5 条，CL-13/CL-14）、基线表格全量合并与声明条数一致 |
 | `clarification_review` | 质量评审人 | 评审材料取完、逐项证据（CL-01..CL-14）、批准、可行性确认、意见闭环 |
 | `simple_design` | 二阶段设计人 | 合并设计 `simple-design` 校验（REQ/原型/FP→TP/流程/MOD-IF/NFR/追踪/可行性/冻结声明/§1.1 技术栈确认/澄清角度覆盖 SM-08/范围框定与继承 SM-09、SM-10） |
 | `simple_review` | 质量评审人（统一评审） | 材料取完、逐项证据（SM-01..SM-11，含 SM-08 澄清角度覆盖、SM-09 范围外继承、SM-10 逐角度不做项、SM-11 变更影响就地扩展）、批准、可行性确认、意见闭环；不要求范围冻结；作者可重交 `simple-design` |
@@ -160,17 +201,31 @@
 | `design_p1_review` | 澄清人 + 一阶段评审人 | 双批准、哈希一致、意见闭环；CR 打开时核对 P1-11 |
 | `design_p2` | 二阶段设计人 | FP→MOD→WB、TP→DTC、接口/异常、流程与状态细化；CR 打开时 P2-11 变更影响与就地扩展 |
 | `design_p2_review` | 一阶段设计人 + 二阶段评审人 | 双批准、哈希一致、意见闭环；CR 打开时核对 P2-11 |
-| `development` | 开发 | dev-start/base、AGENTS.md 一致、构建+单测+功能测试证据、工作区干净、dev-report §7 架构与复用 |
-| `code_review` | 代码评审人 | AGENTS.md 一致、代码指纹一致、批准、意见闭环；按 CR-01..CR-13 逐项给证据（CR-11～CR-13 引用 dev-report §7 的具体行） |
+| `development` | 开发 | dev-start/base、AGENTS.md 一致、构建+单测+功能测试证据、工作区干净、git 交付产物审计、dev-report §7 架构与复用 |
+| `code_review` | 代码评审人 | AGENTS.md 一致、代码指纹一致、批准、意见闭环、git 交付产物审计；按 CR-01..CR-13 逐项给证据（CR-11～CR-13 引用 dev-report §7 的具体行） |
 | `test_design` | 测试 | 独立设计、TC 覆盖 TP/REQ、NFR 验证方法、§8.1 M-01～M-10 与 §8.2 H-01～H-22 逐条过一遍、§9 覆盖矩阵、§10 退出准则 |
-| `test_code_review` | 代码评审人 | 仅测试代码 diff 的轻量评审 |
-| `testing` | 测试 | AGENTS.md 一致、全用例证据、NFR 证据、缺陷全闭环、指纹一致；按冻结的用例执行 |
-| `ga_analysis` | 改进分析人 | 只提交项目无关的通用改进项（先取完生命周期摘要） |
-| `ga` | 主控 | AGENTS.md 一致、生成 `ga.md`、文档导出提交、冻结需求 |
+| `test_code_review` | 代码评审人 | 仅测试代码 diff 的轻量评审、git 交付产物审计 |
+| `testing` | 测试 | AGENTS.md 一致、全用例证据、NFR 证据、缺陷全闭环、指纹一致、git 交付产物审计；按冻结的用例执行 |
+| `ga_analysis` | 改进分析人 | 只提交项目无关的通用改进项（先取完生命周期摘要与已有改进项清单；同模式用 `mergeInto` 合并，不新建编号）、git 交付产物审计 |
+| `ga` | 主控 | AGENTS.md 一致、生成 `ga.md`、本地文档导出、冻结需求、git 交付产物审计 |
 
 **缺陷回归门禁**：`req_defect(action="verify")` 前必须存在一条非基线、`kind ∈ {functional, test}` 的
 **最新**证据，且满足：`exitCode === 0`、`fingerprint === 当前代码指纹`、`at >= defect.fixedAt`；
 任一不满足即拒绝并给出可操作文案（`reject` 不需要回归证据）。
+
+**人工裁决与需求取消**：`req_escalate`（resolve）接收结构化字段 `requirementAction?: "continue" | "cancel"`
+（`Escalation.requirementAction`，默认 `continue`；旧 `state.json` 缺失该字段按 `continue` 解释）。
+仅当显式 `requirementAction="cancel"` 时把 `state.status="cancelled"`、`state.stage="cancelled"` 并记录 history
+（仅 active 需求可取消）；自由文本 `decision` 中的“取消/cancel”等字样**绝不**影响需求状态。
+open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；工具 schema 与描述同步声明该字段。
+
+**澄清件基线表格解析与声明条数**：`validateClarification` 收集「功能需求」（以及标题含“基线”+“需求”的章节）
+内**全部**符合表头的需求表（多张表、中间夹说明文字/小标题均合并；非需求表在存在需求表时忽略），
+按唯一 REQ ID 去重生成 `requirements`，供 `confirmScope` 写入 `scope.baselineRequirementIds`。
+文档正文若声明需求条数（「共 N 条」「合计 N 条」「总数 N 条」「需求条数/需要条数：N」「N 条需求」等；
+表格内容行不算声明，`P0/P1/P2` 等分项计数不算总数），声明数必须等于实际解析到的唯一 ID 数；
+不一致为 **error**，`confirmScope`（范围冻结）与 `req_artifact` 提交均阻断，文案列出声明数、解析数、
+解析到的唯一 ID 明细与差异（多 N 条/少 N 条）。
 
 评审批准以**交付件哈希**（代码评审另加代码指纹、测试代码评审另加测试代码指纹）绑定；交付件或代码
 变化会使批准失效。
@@ -403,7 +458,7 @@
   reviews/<stage>-r<n>.md
   evidence/*.log        # 证据日志，不进入 docs 副本
   state.json  events.jsonl  scope-baseline.json
-<codeDir>/docs/REQ-YYYYMMDD-NNN/               # 版本化交付副本（随代码提交）
+<codeDir>/docs/REQ-YYYYMMDD-NNN/               # 本地导出副本（过程产物，默认不随代码提交）
   上述文档 + reviews/ + README.md（索引）
 ```
 

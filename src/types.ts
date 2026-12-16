@@ -217,6 +217,12 @@ export interface Escalation {
   status: "open" | "resolved";
   decision?: string;
   note?: string;
+  /**
+   * Structured disposition of the resolved ruling: `cancel` is the only value that cancels the
+   * requirement. Absent (legacy state files) means `continue`; free-text `decision` never drives
+   * the requirement status.
+   */
+  requirementAction?: "continue" | "cancel";
   openedAt: string;
   resolvedAt?: string;
 }
@@ -337,4 +343,6 @@ export interface ImprovementSubmission {
   priority?: "P0" | "P1" | "P2";
   maxSeverity?: Severity;
   occurrences?: number;
+  /** 与已有改进项同属一个通用模式时合并到该 ID（如 IMP-0001），不新建条目。 */
+  mergeInto?: string;
 }

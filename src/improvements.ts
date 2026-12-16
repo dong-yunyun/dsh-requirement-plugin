@@ -330,6 +330,61 @@ export function validateGenericItem(
   return errors;
 }
 
+/**
+ * Validate an explicit `mergeInto` reference against the current index.
+ *
+ * Kept in the first validation pass so an unknown target rejects the whole batch before any item
+ * (or event) is written — submissions stay all-or-nothing.
+ */
+function mergeIntoErrors(
+  item: ImprovementSubmission,
+  index: ImprovementIndex,
+): string[] {
+  if (item.mergeInto === undefined) return [];
+  const target = typeof item.mergeInto === "string" ? item.mergeInto.trim() : String(item.mergeInto);
+  if (!/^IMP-\d{4}$/.test(target)) {
+    return [`非法 mergeInto：${target}（应为形如 IMP-0001 的改进项 ID）`];
+  }
+  if (!index.items.some((entry) => entry.id === target)) {
+    return [`mergeInto 指向不存在的改进项：${target}`];
+  }
+  return [];
+}
+
+/** Add one occurrence to an existing item (exact-match dedup and explicit `mergeInto` share this). */
+function mergeOccurrence(
+  existing: ImprovementItem,
+  submission: ImprovementSubmission,
+  occurrences: number,
+  severity: Severity,
+  month: string,
+  dir: string,
+): ImprovementItem {
+  existing.occurrences += occurrences;
+  existing.sourceCount += 1;
+  existing.lastSeen = month;
+  existing.maxSeverity = maxSeverity(existing.maxSeverity, severity);
+  existing.priority = computePriority({
+    maxSeverity: existing.maxSeverity,
+    occurrences: existing.occurrences,
+    sourceCount: existing.sourceCount,
+    proposed: existing.priority,
+  });
+  if (existing.status === "done") {
+    existing.status = "proposed";
+    existing.regressionOf = existing.id;
+  }
+  existing.notes = [existing.notes, `再次出现：${nowIso()}`].filter(Boolean).join("\n");
+  appendEvent(dir, {
+    at: nowIso(),
+    action: "merged",
+    itemId: existing.id,
+    occurrences: existing.occurrences,
+    sourceCount: existing.sourceCount,
+  });
+  return existing;
+}
+
 function nextImprovementId(index: ImprovementIndex): string {
   const values = index.items
     .map((item) => Number(item.id.replace(/^IMP-/, "")))
@@ -360,7 +415,10 @@ export function submitImprovements(
 
   const invalid: ImprovementFailure[] = [];
   submissions.forEach((submission, position) => {
-    const errors = validateGenericItem(submission, tokens);
+    const errors = [
+      ...validateGenericItem(submission, tokens),
+      ...mergeIntoErrors(submission, index),
+    ];
     if (errors.length > 0) {
       invalid.push({
         index: position,
@@ -374,7 +432,10 @@ export function submitImprovements(
   }
 
   submissions.forEach((submission, position) => {
-    const errors = validateGenericItem(submission, tokens);
+    const errors = [
+      ...validateGenericItem(submission, tokens),
+      ...mergeIntoErrors(submission, index),
+    ];
     if (errors.length > 0) {
       failures.push({
         index: position,
@@ -383,6 +444,26 @@ export function submitImprovements(
       });
       return;
     }
+    const occurrences = Math.max(1, submission.occurrences ?? 1);
+    const severity = submission.maxSeverity ?? "major";
+
+    // An explicit mergeInto wins over the exact-match lookup: the analyst identified the existing
+    // pattern even though its wording differs. No similarity heuristic is involved.
+    if (submission.mergeInto) {
+      const targetId = submission.mergeInto.trim();
+      const target = index.items.find((item) => item.id === targetId);
+      if (!target) {
+        failures.push({
+          index: position,
+          genericTitle: submission.genericTitle ?? "",
+          errors: [`mergeInto 指向不存在的改进项：${targetId}`],
+        });
+        return;
+      }
+      accepted.push(mergeOccurrence(target, submission, occurrences, severity, month, dir));
+      return;
+    }
+
     const normalized = normalizePattern(submission.genericPattern);
     const existing = index.items.find(
       (item) =>
@@ -391,33 +472,9 @@ export function submitImprovements(
         item.target === submission.target &&
         normalizePattern(item.genericPattern) === normalized,
     );
-    const occurrences = Math.max(1, submission.occurrences ?? 1);
-    const severity = submission.maxSeverity ?? "major";
 
     if (existing) {
-      existing.occurrences += occurrences;
-      existing.sourceCount += 1;
-      existing.lastSeen = month;
-      existing.maxSeverity = maxSeverity(existing.maxSeverity, severity);
-      existing.priority = computePriority({
-        maxSeverity: existing.maxSeverity,
-        occurrences: existing.occurrences,
-        sourceCount: existing.sourceCount,
-        proposed: existing.priority,
-      });
-      if (existing.status === "done") {
-        existing.status = "proposed";
-        existing.regressionOf = existing.id;
-      }
-      existing.notes = [existing.notes, `再次出现：${nowIso()}`].filter(Boolean).join("\n");
-      accepted.push(existing);
-      appendEvent(dir, {
-        at: nowIso(),
-        action: "merged",
-        itemId: existing.id,
-        occurrences: existing.occurrences,
-        sourceCount: existing.sourceCount,
-      });
+      accepted.push(mergeOccurrence(existing, submission, occurrences, severity, month, dir));
       return;
     }
 

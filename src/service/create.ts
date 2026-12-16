@@ -158,6 +158,11 @@ export async function createRequirement(
       `- 分支：${branch}`,
       `- 基线提交：${baseCommit ?? "(开发入口创建分支时记录)"}`,
       `- git 工作区：${gitInfo.initialized ? "已初始化" : "已有"}${gitInfo.baselineCommit ? `（基线提交 ${gitInfo.baselineCommit.slice(0, 12)}）` : ""}`,
+      ...(gitInfo.excluded?.length
+        ? [
+            `- 警告：以下过程/结果产物未进入基线提交（保留在本地）：${gitInfo.excluded.slice(0, 10).join("、")}${gitInfo.excluded.length > 10 ? ` 等 ${gitInfo.excluded.length} 个` : ""}`,
+          ]
+        : []),
       `- 构建/测试命令：${JSON.stringify(commands)}`,
       "",
       type === "normal"
