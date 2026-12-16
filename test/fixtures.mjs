@@ -155,6 +155,26 @@ export const feasibilityMd = `# 可行性评估
 `;
 
 /**
+ * A valid build & toolchain section (IMP-0045) with the caller's heading: §8 of a dev-report,
+ * §14 of simple-design, §15 of design-p2, or §7 of AGENTS.md. Keeps every shared fixture on the
+ * same contract the validator checks (source/cache boundary, version pinning, build scripts and
+ * cache-clean command, network boundary, ignore rules/docs).
+ */
+export const buildToolchainFixture = (
+  heading = "## 8. 构建与工具链",
+  sectionLabel = "构建与工具链",
+) => `${heading}
+
+| 项目 | ${sectionLabel}约定 |
+|---|---|
+| 自研源码 vs 缓存 | 自研源码与 build/ 构建脚本入库；有官方来源的依赖与工具链在构建阶段下载，本地缓存可复用但不入库；node_modules/、.rust/、.toolchain/、.venv/ 等缓存/工具链目录只留本地并按忽略规则排除（已入索引用 git rm --cached 移出索引，不删本地缓存） |
+| 版本锁定 | 依赖锁文件 package-lock.json 入库；git 依赖固定到 commit/tag；工具链固定版本文件 .nvmrc / rust-toolchain.toml |
+| 构建脚本与清理 | 仓库根 build/ 存放构建脚本；缓存清理命令 build/build.ps1 -Clean（清理不删源码与锁文件） |
+| 网络边界 | 构建阶段需要网络下载依赖与工具链；运行时不依赖网络 |
+| 忽略规则与文档 | .gitignore / .git/info/exclude 覆盖缓存/工具链目录；README.md、AGENTS.md 已同步更新 |
+`;
+
+/**
  * §6/§7/§11 of a test plan: design-entry coverage matrix, existence/negative tests and the
  * contract wiring matrix. `entries` / `existence` / `contract` accept a bare ID or a tuple whose
  * last element can override the referenced TC.

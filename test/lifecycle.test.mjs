@@ -51,7 +51,7 @@ const CHECKLIST_IDS = {
   simple_review: ["SM-01", "SM-02", "SM-03", "SM-04", "SM-05", "SM-06", "SM-07", "SM-08", "SM-09", "SM-10", "SM-11", "SM-12", "SM-13", "SM-14"],
   design_p1_review: ["P1-01", "P1-02", "P1-03", "P1-04", "P1-05", "P1-06", "P1-07", "P1-08", "P1-09", "P1-10", "P1-11", "P1-12", "P1-13"],
   design_p2_review: ["P2-01", "P2-02", "P2-03", "P2-04", "P2-05", "P2-06", "P2-07", "P2-08", "P2-09", "P2-10", "P2-11", "P2-12", "P2-13"],
-  code_review: ["CR-01", "CR-02", "CR-03", "CR-04", "CR-05", "CR-06", "CR-07", "CR-08", "CR-09", "CR-10", "CR-11", "CR-12", "CR-13", "CR-14", "CR-15", "CR-16", "CR-17"],
+  code_review: ["CR-01", "CR-02", "CR-03", "CR-04", "CR-05", "CR-06", "CR-07", "CR-08", "CR-09", "CR-10", "CR-11", "CR-12", "CR-13", "CR-14", "CR-15", "CR-16", "CR-17", "CR-18"],
   test_code_review: ["TR-01", "TR-02", "TR-03", "TR-04", "TR-05", "TR-06", "TR-07"],
 };
 
@@ -119,7 +119,13 @@ function requirementId(text) {
 }
 
 // Artifact fixtures shared with the isolation tests.
-import { clarificationMd, feasibilityMd, testPlanCoverage, testPlanTraversal } from "./fixtures.mjs";
+import {
+  buildToolchainFixture,
+  clarificationMd,
+  feasibilityMd,
+  testPlanCoverage,
+  testPlanTraversal,
+} from "./fixtures.mjs";
 import { TEMPLATES } from "../lib/constants.js";
 
 const p1Md = `# 第一阶段需求设计
@@ -361,7 +367,8 @@ const p2Md = `# 第二阶段需求设计
 |---|---|---|
 | subtract 非数字输入抛 TypeError | 继承自基线 | clarification.md#功能需求 REQ-001 |
 | index.js 导出 subtract 签名 | 新增 | 一阶段设计 FP-001 |
-`;
+
+${buildToolchainFixture("## 15. 构建与工具链")}`;
 
 const agentsGuideMd = `# AGENTS.md
 
@@ -392,6 +399,8 @@ const agentsGuideMd = `# AGENTS.md
 ## 6. 扩展点与常见修改路径
 
 新增函数时修改 index.js 并在 test/ 增加测试；复用现有导出方式；修改流程时同步更新调用方与回归测试。
+
+${buildToolchainFixture("## 7. 构建与工具链约定")}
 `;
 
 const testPlanMd = `# 测试计划
@@ -714,6 +723,8 @@ HEAD 已提交，工作区干净。
 
 ### 7.6 耦合风险与权衡
 - 测试直接 import 产品模块，属预期测试耦合，为压缩范围接受。
+
+${buildToolchainFixture("## 8. 构建与工具链")}
 `;
   await service.artifactAction(project, developer, {
     requirementId: id,

@@ -332,7 +332,7 @@ test("the tester persona and both test briefs state the thinking framework", () 
     assert.match(brief, /## 用例思考框架（硬性）/);
     assert.match(brief, /22 类/);
     assert.match(brief, /过一遍/);
-    assert.match(brief, /TS-01\.\.TS-21/);
+    assert.match(brief, /TS-01\.\.TS-22/);
   }
 });
 

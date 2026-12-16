@@ -24,6 +24,7 @@ import {
 } from "../lib/constants.js";
 import { validateDevReport } from "../lib/validation.js";
 import { personaFor } from "../roles.js";
+import { buildToolchainFixture } from "./fixtures.mjs";
 
 const developer = { agent: "req-developer", sessionID: "ses_dev_arch_dev" };
 const codeReviewer = { agent: "req-code-reviewer", sessionID: "ses_dev_arch_reviewer" };
@@ -89,13 +90,17 @@ HEAD 已提交，工作区干净。
 ### 7.6 耦合风险与权衡
 
 - 与 store 层耦合偏高，为复用既有锁机制、压缩范围而接受。
+
+${buildToolchainFixture("## 8. 构建与工具链")}
 `;
 
 /** Replace the §7 body while keeping the rest of the report intact. */
 function withArchitecture(body) {
   const index = DEV_REPORT_OK.indexOf("## 7. 架构与复用");
   assert.ok(index > 0, "fixture must contain the architecture chapter");
-  return `${DEV_REPORT_OK.slice(0, index)}## 7. 架构与复用\n\n${body}\n`;
+  const buildIndex = DEV_REPORT_OK.indexOf("## 8. 构建与工具链");
+  assert.ok(buildIndex > index, "fixture must contain the build/toolchain chapter");
+  return `${DEV_REPORT_OK.slice(0, index)}## 7. 架构与复用\n\n${body}\n\n${DEV_REPORT_OK.slice(buildIndex)}`;
 }
 
 function makeProject() {
@@ -300,7 +305,7 @@ test("the code-review checklist and brief add CR-11/CR-12/CR-13", () => {
       assert.ok(ids.includes(id), `${mode} mode must require ${id}`);
     }
   }
-  assert.match(STAGE_BRIEFS.code_review, /CR-01\.\.CR-17/);
+  assert.match(STAGE_BRIEFS.code_review, /CR-01\.\.CR-18/);
   assert.match(STAGE_BRIEFS.code_review, /dev-report §7/);
 });
 

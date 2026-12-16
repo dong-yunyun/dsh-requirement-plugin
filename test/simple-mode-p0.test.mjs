@@ -24,6 +24,7 @@ import { validateGenericItem, submitImprovements } from "../lib/improvements.js"
 import { ensureGitWorkspace } from "../lib/git.js";
 import { TEMPLATES } from "../lib/constants.js";
 import { sha256 } from "../lib/util.js";
+import { buildToolchainFixture } from "./fixtures.mjs";
 
 // The verify cases run a configured command through a shell, so the interpreter that started this
 // test must be reachable by name.
@@ -65,6 +66,8 @@ const AGENTS_GUIDE = `# AGENTS.md
 ## 6. 扩展点与常见修改路径
 
 新增函数时修改 index.js 并在 test/ 增加测试；复用现有导出方式；修改流程时同步更新调用方与回归测试。
+
+${buildToolchainFixture("## 7. 构建与工具链约定")}
 `;
 
 function makeDir() {

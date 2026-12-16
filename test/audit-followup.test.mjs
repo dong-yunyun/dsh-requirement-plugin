@@ -17,6 +17,7 @@ import os from "node:os";
 
 import * as service from "../lib/service/index.js";
 import { loadState, saveState } from "../lib/store.js";
+import { buildToolchainFixture } from "./fixtures.mjs";
 
 const developer = { agent: "req-developer", sessionID: "ses_followup_dev" };
 const tester = { agent: "req-tester", sessionID: "ses_followup_tester" };
@@ -52,6 +53,8 @@ const AGENTS_GUIDE = `# AGENTS.md
 ## 6. 扩展点与常见修改路径
 
 新增函数时修改 index.js 并在 test/ 增加测试；复用现有导出方式；修改流程时同步更新调用方与回归测试。
+
+${buildToolchainFixture("## 7. 构建与工具链约定")}
 `;
 
 function makeDir() {
@@ -206,7 +209,7 @@ test("the code-review checklist is worded for the execution mode", () => {
   const standardItems = checklistLines(standardBrief);
   const simpleItems = checklistLines(simpleBrief);
   assert.deepEqual([...simpleItems.keys()], [...standardItems.keys()]);
-  assert.equal(standardItems.size, 17);
+  assert.equal(standardItems.size, 18);
   for (const [id, text] of standardItems) {
     if (id === "CR-01") {
       assert.notEqual(simpleItems.get(id), text);

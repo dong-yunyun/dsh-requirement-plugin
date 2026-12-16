@@ -146,8 +146,10 @@ export const DELIVERABLE_RULES: DeliverableRule[] = [
     globs: [
       "**/node_modules/**",
       ".rust/**",
+      ".toolchain/**",
       "vendor/**",
       "**/.cache/**",
+      "**/.venv/**",
       "**/__pycache__/**",
       "**/.pytest_cache/**",
       "**/.mypy_cache/**",
@@ -155,8 +157,10 @@ export const DELIVERABLE_RULES: DeliverableRule[] = [
     ignore: [
       "node_modules/",
       "/.rust/",
+      "/.toolchain/",
       "/vendor/",
       ".cache/",
+      ".venv/",
       "__pycache__/",
       ".pytest_cache/",
       ".mypy_cache/",
@@ -179,17 +183,20 @@ export const DELIVERABLE_RULES: DeliverableRule[] = [
     ignore: ["*.log", "*.tmp", "*.temp", "*.swp", "*.swo", "*~", ".DS_Store", ".eslintcache"],
   },
   {
+    // Root `build/` is reserved for the build/clean scripts the workflow requires (IMP-0045) and
+    // is a tracked source directory; nested `*/build/` trees stay result artifacts. `*/**/build/**`
+    // matches any nested build directory but not the root one.
     id: "output.build-dirs",
     category: "output",
-    label: "构建/编译输出目录",
+    label: "构建/编译输出目录（仓库根 build/ 为构建脚本目录，不计入输出）",
     globs: [
       "**/dist/**",
-      "**/build/**",
+      "*/**/build/**",
       "**/out/**",
       "**/target/**",
       "**/obj/**",
     ],
-    ignore: ["dist/", "build/", "out/", "target/", "obj/"],
+    ignore: ["dist/", "*/**/build/", "out/", "target/", "obj/"],
   },
   {
     id: "output.binaries",
@@ -330,6 +337,8 @@ function allowedKind(file: string): DeliverableCategory {
   }
   if (
     normalized.startsWith("scripts/") ||
+    // The repository-root build script directory (IMP-0045) is source, not a build output.
+    /^build\//.test(normalized) ||
     SCRIPT_BASENAMES.test(base) ||
     SCRIPT_EXTENSIONS.test(base)
   ) {

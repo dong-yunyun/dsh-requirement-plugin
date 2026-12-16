@@ -2,7 +2,7 @@
 
 > 来源：REQ-20261214-001 使用反馈与排查（2026-12-15）。这些是插件自身需要修复/增强的地方；已归档的通用改进项在 `improvements/index.json`，但归档不等于已落地，修复后请回查本表。
 >
-> 说明：记录日期 2026-12-15。**2026-12-16 已完成第 1、2、3、4、5、6、7、8、11、12、13 项**（测试设计来自设计条目注册表、界面类需求的示意图/元素清单/线框/状态矩阵/元素映射/交付文件清单、界面类交付真实入口 smoke 证据、契约生产—传输—消费接线校验、设计与实现/测试对账、未自动化/人工走查风险结构化真人接受、人工裁决结构化动作、基线表格全量解析与声明条数校验、按阶段评审检视范围与排除清单、缺陷回归分层 targeted/全局一次、git 交付产物甄别）；其余条目（含第 9、10 项）仍为**待修**状态。已归档改进项的实际落地状态以本表为准。
+> 说明：记录日期 2026-12-15。**2026-12-16 已完成第 1、2、3、4、5、6、7、8、9、10、11、12、13 项**（测试设计来自设计条目注册表、界面类需求的示意图/元素清单/线框/状态矩阵/元素映射/交付文件清单、界面类交付真实入口 smoke 证据、契约生产—传输—消费接线校验、设计与实现/测试对账、未自动化/人工走查风险结构化真人接受、人工裁决结构化动作、基线表格全量解析与声明条数校验、归档改进项逐项落地、生成代码仓的依赖/工具链构建原则、按阶段评审检视范围与排除清单、缺陷回归分层 targeted/全局一次、git 交付产物甄别）；当前无待修项。已归档改进项的实际落地状态以本表为准。
 
 ## P0
 
@@ -152,7 +152,7 @@
 
 ### 9. 引用 IMP-0031~IMP-0039 等已归档改进项，逐项落实到插件代码/模板
 
-- 状态：已完成（2026-12-16）：映射表中 accepted 条目均已落地或注明部分完成/关联；IMP-0038 剩余项（缺陷修复 NFR 证据、测试脚本进程清收与泄漏检查）已完成；IMP-0045（proposed）保持并在第 10 项跟踪。
+- 状态：已完成（2026-12-16）：映射表中 accepted 条目均已落地或注明部分完成/关联；IMP-0038 剩余项（缺陷修复 NFR 证据、测试脚本进程清收与泄漏检查）已完成；IMP-0045 已由第 10 项落地。
 - 请先读 `improvements/index.json`（accepted 条目）并补一份「归档改进项 → 插件修复动作 → 状态」映射表，至少覆盖：裁决自由文本、基线截断、可机械校验的追溯/格式预检、设计新增基线外约束、验收口径边界、非阻塞观察结构化承接、声明的模式/接口未接线到测试设计才暴露、缺陷修复未按影响面重验、基线验证命令未前置确认。
 - 其中与本次强相关的 IMP-0037（接口未接线到测试阶段才暴露）应合并/落入上面第 1、4 条的门禁。
 - `improvements/index.json` 归档只作索引，不能替代本 TODO 的落地状态。
@@ -175,11 +175,11 @@
 | IMP-0042 | 设计列出的界面文件与结构未与交付物对账 | accepted | 从设计清单生成必需文件与结构检查，缺失须显式登记获批（见第 5 条） | 已完成（2026-12-16，见第 5 条）：注册表抽取 MOD 路径/映射文件/交付文件清单为必需交付文件，`reconcile.ts` 在 development/code_review/test_design/test_code_review/testing/ga_analysis 门禁检查存在且非空；缺失须 `acceptedItems` 接受 `file:<path>` 或经变更流程改写设计，否则阻断 |
 | IMP-0043 | 用户体验验证留作人工走查却未执行 | accepted | 真实入口冒烟列为界面类交付必经门禁与证据；未自动化风险逐条转 `req_escalate`（见第 3、6 条） | 已完成（2026-12-16，见第 3、6 条）：第 6 条未自动化/人工走查/无法测量风险逐条转 `req_escalate` 并由 `acceptedItems` 结构化真人接受、否则阻断 testing/ga_analysis/评审与 GA 文档；第 3 条真实入口/浏览器冒烟门禁（smoke 证据 + 无浏览器须真人接受 `smoke:browser`）已落地 |
 | IMP-0044 | 迟到的连接关闭事件覆盖终态 | accepted | 题面为通用模板建议：终态入口守卫 + 状态迁移表 + 单元测试覆盖迟到/重复事件；真实连接层冒烟纳入回归（本需求相关条目，待落到模板/测试清单） | 已完成（2026-12-16）：design-p2 §7 与 simple-design §5.2 状态设计模板强制终态入口守卫、状态迁移表与迟到/重复/乱序事件（连接关闭/异步回调/超时定时器）单元测试；test-plan 新增 §13「异步生命周期与终态守卫」、test-report 新增 §11 同名章节；`validateTestPlan` 对命中连接/会话/异步生命周期的设计要求存在覆盖迟到/重复/乱序+终态守卫的 TC（缺则 error，且该章节不得写「不适用」）；检查项 TS-21；真实连接层冒烟纳入回归的口径写入模板/检查项（不做 AST 分析）；单元测试 test/async-lifecycle-terminal.test.mjs |
-| IMP-0045 | 生成代码仓工具链/依赖构建期下载与缓存治理 | accepted | 与第 10 项同一主题 | 保持/关联第 10 项：proposed 状态不变，未在本项实现；第 10 项内容与状态未改动（由另一人负责） |
+| IMP-0045 | 生成代码仓工具链/依赖构建期下载与缓存治理 | accepted | 与第 10 项同一主题：源码/缓存边界、锁定可复现版本、根 build/ 脚本与缓存清理、网络边界、忽略规则与文档；落入设计/开发/AGENTS 模板、校验器、CR-18/TS-22、分类器 | 已完成（2026-12-16，见第 10 条）：design-p2 §15 / simple-design §14 / dev-report §8（缺章节/占位/缺五类要素 error）/ AGENTS.md §7；角色指令与 persona 同步；根 build/ 脚本入库、嵌套 */build/ 与 .toolchain//.venv 缓存排除 |
 
 ### 10. 生成代码仓时落实依赖/工具链构建原则（模板/角色指令）
 
-- 状态：待修（2026-12-15 新增）
+- 状态：已完成（2026-12-16）
 - 需求：插件为需求生成/初始化代码仓时，默认按以下构建原则写入模板、角色简报与文档：
   - 区分自研源码与可重建依赖/工具链缓存：自研源码必须纳入版本库；有官方来源的依赖与工具链在构建阶段下载，本地缓存可复用但不持久化入库；工具链/缓存目录只留本地并按忽略规则处理（移出 git 索引而不是删本地缓存）；
   - 锁定可复现版本：依赖锁文件入库、git 依赖固定提交或标签、工具链固定版本文件；
@@ -187,10 +187,17 @@
   - 明确构建阶段需要网络的边界；运行时是否依赖网络单独说明；
   - 同步生成/更新构建与开发文档、仓库忽略规则；把上述检查加入生成模板与评审/测试检查项。
 - 目标位置：`src/constants.ts`、`src/service/common.ts`、`roles.js`、代码仓初始化/生成相关服务与模板、`README.md`/docs。
-- 相关通用改进项：IMP-0045（proposed）。
+- 相关通用改进项：IMP-0045（已落地）。
+- 实现位置：
+  - `src/constants.ts`：新增 `BUILD_TOOLCHAIN_DESIGN_TEMPLATE` 被 `design-p2` §15「构建与工具链」与 `simple-design` §14「构建与工具链」共用（源码 vs 缓存边界、依赖锁文件/git 依赖固定/工具链固定版本文件、根 `build/` 脚本与 `-Clean` 缓存清理、构建阶段/运行时网络边界、忽略规则与文档更新）；`dev-report` 新增 §8「构建与工具链」（8.1～8.5）；`agents-guide` 新增 §7「构建与工具链约定」（原「本次变更影响」顺延 §8）；`CHECKLISTS` 新增 **CR-18**（code-review）与 **TS-22**（test）；新增 `BUILD_TOOLCHAIN_DEVELOPMENT_BRIEF` 注入标准/简易 `development` 简报，`design_p2`/`simple_design`/`design_p2_review`/`simple_review`/`code_review`/`test_design`/`testing` 及简易 `test_design` 简报同步；`TEST_THINKING_FRAMEWORK_BRIEF` 范围改为 `TS-01..TS-22`，代码评审简报范围 `CR-01..CR-18`。
+  - `src/validation.ts`：新增 `checkBuildToolchainSection` 与 `BUILD_TOOLCHAIN_ELEMENTS` 共享五类要素校验（缺章节/空/占位/缺关键要素 → error；只用正文列表/表格做证据，排除标题与 `>` 引用行；源码条目要求「自研源码/第一方源码/业务源码」或同一行「源码+入库/版本库/版本控制」）；接入 `validateDevReport`（缺 `## 8. 构建与工具链` → `缺少章节：8. 构建与工具链`）、`validateSimpleDesign`（§14）、`validateP2`（§15）、`validateAgentsGuide`（§7 约定）。
+  - `src/service/common.ts`、`roles.js`：`req-developer` / `req-designer-p2` / `req-tester` / `req-code-reviewer` 的指令与 persona 同步构建与工具链原则、§8/§14/§15、`git rm --cached`、锁文件/版本固定、`build/` 与 `-Clean`、网络边界、忽略规则与文档、CR-18/TS-22；重跑 `scripts/gen-patch.mjs` 更新 `cordis.patch.yml`。
+  - `src/deliverables.ts`：根 `build/**` 归 `script` 允许入库；`output.build-dirs` 的 build 规则改为 `*/**/build/**`（glob）与 `*/**/build/`（ignore），嵌套 build 输出仍禁止、根 `build/` 脚本不被忽略；缓存规则增加 `.toolchain/`、`.venv/`；`src/review-scope.ts` 将 `.toolchain`/`.venv` 计入第三方缓存排除类别。
+  - `README.md`、`docs/SPEC.md`：补充构建与工具链原则、模板/校验口径、分类器/忽略规则、范围文字 `CR-01..CR-18` / `TS-01..TS-22`。
+- 测试：`test/build-toolchain-principles.test.mjs`（设计/开发/AGENTS 模板含章节与要素；dev-report 缺章节/占位/五类要素逐项缺失 error、完整模板与表格形式通过；simple-design/design-p2/AGENTS 缺章节/占位/关键要素 error）、`test/build-toolchain-guidance.test.mjs`（CR-18/TS-22 两种执行模式检查清单与简报/persona/角色简报同步）、`test/build-toolchain-deliverables.test.mjs`（根 `build/` 脚本、锁文件 `.nvmrc` 入基线，嵌套 `*/build/` 与 `node_modules/.toolchain/.venv/dist` 留本地不入索引且被忽略、根 `build/` 脚本不被忽略）；同步更新既有夹具（`test/fixtures.mjs` 新增 `buildToolchainFixture`，`gate-fixtures.mjs`、`lifecycle`、`simple-mode-handoff`、`simple-mode-p0`、`audit-followup`、`rules`、`dev-architecture` 的 dev-report/p2/AGENTS 夹具补章节，`lifecycle` 代码评审清单加 CR-18、`audit-followup` 清单数量 18、`dev-architecture`/`test-design-framework` 范围断言更新）。
 
 ## 备注
 
-- 已有相关归档改进项：IMP-0031~IMP-0044（见 `improvements/index.json`）。
+- 已有相关归档改进项：IMP-0031~IMP-0045（见 `improvements/index.json`）；其中 IMP-0045 已由第 10 项落地。
 - `improvements/index.json` 中 accepted 仅表示该通用改进项已被归档采纳，**不代表已在插件代码/模板中实现**；每个条目的实际落地状态以本表为准。
 - 记录日期：2026-12-15。

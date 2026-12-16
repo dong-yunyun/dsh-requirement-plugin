@@ -20,7 +20,7 @@ import * as service from "../lib/service/index.js";
 import { loadState, saveState } from "../lib/store.js";
 import { validateArtifact } from "../lib/validation.js";
 import { TEMPLATES } from "../lib/constants.js";
-import { testPlanCoverage, testPlanTraversal } from "./fixtures.mjs";
+import { buildToolchainFixture, testPlanCoverage, testPlanTraversal } from "./fixtures.mjs";
 
 const SIMPLE_DESIGN = TEMPLATES["simple-design"];
 const SIMPLE_MARKER = "简易设计唯一来源标记 SIMPLE-DESIGN-MARKER";
@@ -138,6 +138,8 @@ HEAD
 
 ### 7.6 耦合风险与权衡
 - 测试直接 import 产品模块，属预期测试耦合，为压缩范围接受。
+
+${buildToolchainFixture("## 8. 构建与工具链")}
 `;
 
 const SIMPLE_PLAN = `# 测试计划

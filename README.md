@@ -13,7 +13,8 @@ DeepSeek Harness 插件（Host bundle），由 opencode 版 `opencode-requiremen
   `<代码目录>/docs/<需求ID>/` 供本地查阅（完整密钥脱敏）；该副本是过程产物，**默认不提交到代码仓库**，也不会产生
   `docs(<需求ID>): …` 提交；`docs/` 不参与代码指纹与评审 diff。
 - **git 交付产物卫生**：共享分类器（`src/deliverables.ts`）区分可入库交付物与过程/结果产物；证据、覆盖率、日志、缓存、
-  构建输出等不进入基线、代码指纹与评审材料，并在开发到 GA 的门禁中被审计阻断。
+  构建输出等不进入基线、代码指纹与评审材料，并在开发到 GA 的门禁中被审计阻断（仓库根 `build/` 是构建脚本目录，属源码入库；
+  嵌套 `*/build/` 仍是构建输出）。
 - **GA 通用改进项**：只写与项目无关的通用总结，存到插件目录 `improvements/`。
 
 ## 安装
@@ -32,7 +33,7 @@ DeepSeek Harness 插件（Host bundle），由 opencode 版 `opencode-requiremen
 `req_create` 不要求代码目录事先是 git 仓库：检测到不是时就地 `git init` 并创建一个基线提交
 （`chore: initialize git workspace for requirement workflow`），这样后续的「工作区干净 / head / 分支 / base..HEAD diff」立刻成立。
 基线提交**只暂存交付物分类器允许的文件**：`node_modules/`、`.requirements/`、`.opencode/`、`.codegraph/`、测试/浏览器证据
-（`tests/evidence/`、`evidence/` 等）、`coverage/`、`test-results/`、`dist/`、`build/`、`*.log`、`docs/REQ-*/` 等过程/结果产物
+（`tests/evidence/`、`evidence/` 等）、`coverage/`、`test-results/`、`dist/`、嵌套 `*/build/`（仓库根 `build/` 是构建脚本目录，不排除）、`*.log`、`docs/REQ-*/` 等过程/结果产物
 写进 `.git/info/exclude`（只影响本克隆，不改你的 `.gitignore`）；已有产物留在本地、不进入基线提交，创建结果会给出排除告警。
 机器没有全局 git 身份时用 `-c user.name/--email` 临时身份提交，不写全局配置。
 **已有仓库、已有提交不会被改动**（不 init、不加提交，也不改其 `.git/info/exclude`）。
@@ -153,6 +154,36 @@ DeepSeek Harness 插件（Host bundle），由 opencode 版 `opencode-requiremen
 `*.py/js/ts/go/java` 文件路径式引用 → **warning**「复用清单未给出具体文件/位置」。两条 warning 不阻断
 在途需求，但代码评审可以据此提 finding。
 
+### 构建与工具链原则（IMP-0045 / TODO 第 10 项）
+
+生成/初始化代码仓时必须遵守以下构建原则，设计模板、开发报告、`AGENTS.md` 模板、角色简报/persona 与评审/测试检查项
+使用同一口径：
+
+- **区分自研源码与可重建依赖/工具链缓存**：自研源码（含仓库根 `build/` 下的构建与清理脚本）必须纳入版本库；
+  有官方来源的依赖与工具链在构建阶段下载，本地缓存可复用但不持久化入库；`node_modules/`、`.rust/`、`.toolchain/`、
+  `.venv/` 等缓存/工具链目录只留本地并按忽略规则处理；已进 git 索引的用 `git rm --cached` 移出索引，**不删除本地缓存**。
+- **锁定可复现版本**：依赖锁文件（如 `package-lock.json`、`Cargo.lock`、`go.sum`）入库；git 依赖固定到具体
+  commit 或 tag；工具链固定版本文件（如 `.nvmrc`、`rust-toolchain.toml`、`.tool-versions`）。
+- **构建脚本目录与缓存清理**：仓库根 `build/` 集中存放构建与清理脚本并入库；提供缓存清理命令
+  （如 `build/<script> -Clean`，示例 `build/build.ps1 -Clean`），清理不删除源码与锁文件。
+- **网络边界**：明确构建阶段是否需要网络（下载依赖/工具链 vs 复用本地缓存）；运行时是否依赖网络单独说明。
+- **忽略规则与文档**：同步更新仓库忽略规则（`.gitignore` 或 `.git/info/exclude` 覆盖缓存/工具链目录）与
+  构建/开发文档（`README.md`、`AGENTS.md`）。
+
+**落地位置与强校验口径**：
+
+- **设计件**：`design-p2` 新增 §15「构建与工具链」、`simple-design` 新增 §14「构建与工具链」（共用同一模板块）；
+  `validateP2` / `validateSimpleDesign` 缺章节、占位内容或五类要素缺任一 → **error**；设计评审简报要求追加核对。
+- **开发报告**：`dev-report` 新增 §8「构建与工具链」（8.1 自研源码与可重建依赖/工具链缓存、8.2 可复现版本锁定、
+  8.3 构建脚本目录与缓存清理、8.4 网络边界、8.5 忽略规则与文档同步）。`validateDevReport`：缺 `## 8. 构建与工具链`
+  → **error**「缺少章节：8. 构建与工具链」；章节为空/占位 → **error**；五类要素缺任一项 → **error**「缺少关键要素：…」。
+  校验只看正文内容（表格/列表），标题/引用说明文字不算证据。
+- **`AGENTS.md`**：模板与校验要求 §7「构建与工具链约定」（同五类要素）；`validateAgentsGuide` 缺章节或关键要素 → **error**。
+- **检查项与范围**：代码评审 **CR-18**（构建与工具链原则）、测试 **TS-22**（实际执行缓存清理并重新构建、锁文件/
+  工具链固定版本入库、缓存未入索引且被忽略、网络边界与文档一致）；简报范围同步为 `CR-01..CR-18`、`TS-01..TS-22`。
+- **分类器/忽略规则**：根 `build/**` 归为 `script` 允许入库；嵌套 `*/build/**` 仍是结果产物；新增
+  `.toolchain/`、`.venv/` 缓存规则，`.git/info/exclude` 使用 `*/**/build/` 只忽略嵌套 build、不忽略根 `build/`。
+
 ### 测试用例思考框架
 
 测试角色不是「凭经验补几条用例」，而是从需求与验收标准出发，先拆**可观察的判定点**（测试条件），再
@@ -184,7 +215,7 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   §9 覆盖矩阵（`REQ | 验收标准 | TC | 证据` + 未覆盖项与风险）、§10 退出准则（进入/退出准则、暂停恢复、
   缺陷分级、按影响面的回归范围依据）。旧「环境与数据」「通过标准」两节并入 H-12/H-13 与 §10。
 - **检查项**：测试清单追加 **TS-10**（§8.1 全部过一遍）、**TS-11**（§8.2 全部过一遍、不得跳行）、
-  **TS-12**（§9 REQ→验收→TC→EV 可追溯）、**TS-13**（§10 退出准则/分级/回归依据），简报写作 `TS-01..TS-21`（TS-14～TS-21 见下文）。
+  **TS-12**（§9 REQ→验收→TC→EV 可追溯）、**TS-13**（§10 退出准则/分级/回归依据），简报写作 `TS-01..TS-22`（TS-14～TS-22 见下文；TS-22 见「构建与工具链原则」）。
 - **error / warning**：缺 §8/§9/§10 任一章节 → **error**；§8.1 缺 `M-xx` 或 §8.2 缺 `H-xx` → **error**
   「§8.1 缺少方法 M-xx」/「§8.2 缺少启发式 H-xx」；行内「是否适用」为空、既无 TC 也无「不适用/无产出」
   理由、§8.2「触发问句」为空 → **warning**；既有的 TP/REQ 引用与 TC 覆盖校验不放宽。
@@ -222,7 +253,7 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   代码评审清单追加 **CR-14**（契约项生产—传输—消费端端到端实现/断言）、**CR-15**（界面冒烟证据）、
   **CR-16**（设计—实现文件清单一致）；测试代码评审追加 **TR-06**（覆盖全部契约接线项与
   设计条目）。**TS-19**（缺陷回归分层：局部优先、全局一次、轮次清晰）。简报范围同步为
-`TS-01..TS-21`、`CR-01..CR-17`、`TR-01..TR-07`（CR-17/TR-07 见「评审检视范围」）。
+`TS-01..TS-22`、`CR-01..CR-18`、`TR-01..TR-07`（CR-17/TR-07 见「评审检视范围」，CR-18/TS-22 见「构建与工具链原则」）。
 
 ### 界面类需求的设计交付物（UI/GUI）
 
@@ -447,11 +478,11 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
 | 一阶段评审 | 澄清人 + 一阶段评审人 | 双批准、意见闭环、哈希一致 |
 | 二阶段设计 | 二阶段设计人 | FP→MOD→WB、TP→DTC、接口/异常；界面类需求的界面元素映射表与交付文件清单（§3.2/§3.3，P2-12） |
 | 二阶段评审 | 一阶段设计人 + 二阶段评审人 | 双批准、意见闭环、哈希一致 |
-| 开发 | 开发 | 分支/base、构建+单测+功能测试证据、工作区干净、交付 `AGENTS.md`；界面类/前端变更的 smoke 证据、设计声明交付文件存在且非空（缺失须真人接受 `file:<path>`） |
-| 代码评审 | 代码评审人 | 批准、意见闭环、代码指纹一致；CR-15 界面冒烟证据、CR-16 设计—实现文件清单一致 |
+| 开发 | 开发 | 分支/base、构建+单测+功能测试证据、工作区干净、交付 `AGENTS.md`（含 §7 构建与工具链约定）、dev-report §8 构建与工具链（缺章节/关键要素 error）；界面类/前端变更的 smoke 证据、设计声明交付文件存在且非空（缺失须真人接受 `file:<path>`） |
+| 代码评审 | 代码评审人 | 批准、意见闭环、代码指纹一致；CR-15 界面冒烟证据、CR-16 设计—实现文件清单一致、CR-18 构建与工具链原则（源码/缓存边界、版本锁定、build/ 脚本与清理、网络边界、忽略规则与文档） |
 | 测试设计 | 测试 | 独立设计、NFR 验证、TC 覆盖 TP/REQ/FP、设计条目覆盖矩阵（全部 REQ/FP/TP/MOD/IF/WB/DTC/契约项，含 UI-NNN）、存在性/负向测试、契约接线矩阵（生产端→传输帧→消费端）、§8.1/§8.2 逐条过一遍、§9 覆盖矩阵、§10 退出准则 |
 | 测试代码评审 | 代码评审人 | 轻量评审测试代码（TR-01..TR-07，按设计条目/契约接线清单核对，不允许只审已实现部分；TR-07 检视范围仅测试源码交付件） |
-| 测试执行 | 测试 | 全用例执行、NFR 证据、缺陷全闭环（分层回归 TS-19）、指纹一致；test-report 计划 vs 实际执行 + 未覆盖/未自动化项逐条真人接受升级（acceptedItems）+ 缺陷回归验证章节；界面类/前端变更的 smoke 证据（TS-18）与设计声明交付文件对账 |
+| 测试执行 | 测试 | 全用例执行、NFR 证据、缺陷全闭环（分层回归 TS-19）、指纹一致；TS-22 构建与工具链验证（缓存清理后可重新构建、锁文件/工具链固定入库、缓存未入索引且被忽略、网络边界与文档一致）；test-report 计划 vs 实际执行 + 未覆盖/未自动化项逐条真人接受升级（acceptedItems）+ 缺陷回归验证章节；界面类/前端变更的 smoke 证据（TS-18）与设计声明交付文件对账 |
 | GA 分析 | 改进分析人 | 只提交项目无关的通用改进项 |
 | GA | 主控 | 生成 `ga.md`，冻结需求 |
 
@@ -533,11 +564,11 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   `docs/` 被 `:(exclude)docs` 排除在代码指纹、评审 diff 与测试代码指纹之外。显式 opt-in
   （`commitRequirementDocs(..., { allowCommit: true })`，默认关闭）才提交副本；仓库忽略 `docs/` 时只给警告，不改项目 `.gitignore`。
 - 交付产物卫生（`src/deliverables.ts` 共享分类器）：允许入库 = 第一方源码、测试源码、构建/配置文件、锁文件与工具链版本固定文件、
-  构建脚本、明确允许的文档（`README`/`AGENTS.md`/`docs/**` 等）。禁止入库的**过程产物** = `.requirements/`、`state.json`、
-  `events.jsonl`、评审材料、`docs/REQ-*/` 文档副本、证据日志、缓存（`node_modules/`、根级 `.rust/`/`vendor/`）、临时文件、覆盖率/测试结果输出
+  构建脚本（含仓库根 `build/**`）、明确允许的文档（`README`/`AGENTS.md`/`docs/**` 等）。禁止入库的**过程产物** = `.requirements/`、`state.json`、
+  `events.jsonl`、评审材料、`docs/REQ-*/` 文档副本、证据日志、缓存（任意层级 `node_modules/`、根级 `.rust/`/`.toolchain/`/`vendor/`、`.venv/`）、临时文件、覆盖率/测试结果输出
   （`coverage/`、`test-results/`、`junit*.xml` 等）、`*.log`、测试/浏览器证据目录（`**/evidence/**`，如
   `tests/evidence/REQ-xxx/browser-smoke/*.png`、`smoke_capture.json`、`real_page_results.json`、`edge_fixture_results.txt`）；
-  **结果产物** = `dist/`、`build/`、`out/`、`target/`、`obj/` 等编译输出、可执行/二进制、安装包/归档。规则按目录/位置匹配，
+  **结果产物** = `dist/`、嵌套 `*/build/`（如 `packages/web/build/main.js`；仓库根 `build/` 是构建脚本目录，属源码）、`out/`、`target/`、`obj/` 等编译输出、可执行/二进制、安装包/归档。规则按目录/位置匹配，
   **不按 `.png`/`.json` 后缀全局禁用**（`data/golden/**` 等真实资产照常保留）；嵌套 `*/vendor/` 仍是普通代码。
 - 这些禁止路径从所有代码类 git 查询中排除（改动文件清单、`codeFingerprint`、`testCodeFingerprint`、评审 diff、`diffStat`、
   `commitSummary`）并且不使工作区变脏（新写入 `tests/evidence` 不影响干净判断）。`development`、`code_review`、

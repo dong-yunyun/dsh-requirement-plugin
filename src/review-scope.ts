@@ -48,7 +48,7 @@ export interface ReviewScopeInput {
 }
 
 /** Third-party dependency / toolchain cache trees that are never first-party review targets. */
-const THIRD_PARTY_SEGMENTS = /(^|\/)(node_modules|vendor|\.rust|third_party|third-party|bower_components)(\/|$)/;
+const THIRD_PARTY_SEGMENTS = /(^|\/)(node_modules|vendor|\.rust|\.toolchain|\.venv|third_party|third-party|bower_components)(\/|$)/;
 
 const KIND_REASONS: Record<string, string> = {
   test: "测试源码，不属于代码评审的检视目标（在 test_code_review 阶段检视）",

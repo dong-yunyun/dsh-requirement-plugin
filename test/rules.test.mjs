@@ -24,6 +24,7 @@ import { canAdvance, nextStage, nfrIndicatorsFor } from "../lib/gates.js";
 import { redactSecrets } from "../lib/docsync.js";
 import { defectRegressionBlocker } from "../lib/service/dev.js";
 import { sha256 } from "../lib/util.js";
+import { buildToolchainFixture } from "./fixtures.mjs";
 
 /** The guide body is opaque to the gate: it only compares the artifact with the repository copy. */
 const AGENTS_GUIDE_BODY = `# AGENTS.md
@@ -373,6 +374,10 @@ test("AGENTS guide accepts a complete project guide", () => {
 ## 6. 扩展点与常见修改路径
 
 新增函数时修改 index.js 并在 test/ 增加测试；复用现有导出方式；修改流程时同步更新调用方与回归测试。
+
+## 7. 构建与工具链约定
+
+${buildToolchainFixture("## 7. 构建与工具链约定").replace(/^## 7\. 构建与工具链约定\n\n/, "")}
 `;
   const result = validateAgentsGuide(guide);
   assert.deepEqual(result.errors, []);

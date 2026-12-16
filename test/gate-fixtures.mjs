@@ -11,6 +11,7 @@ import path from "node:path";
 import { saveState } from "../lib/store.js";
 import { codeFingerprint } from "../lib/git.js";
 import { sha256 } from "../lib/util.js";
+import { buildToolchainFixture } from "./fixtures.mjs";
 
 export const LEAD = { agent: "req-lead", sessionID: "ses_ui_gate_lead" };
 
@@ -120,7 +121,8 @@ HEAD 已提交，工作区干净。
 ### 7.6 耦合风险与权衡
 
 - 低耦合，无额外权衡。
-`;
+
+${buildToolchainFixture("## 8. 构建与工具链")}`;
 
 export const AGENTS_GUIDE = `# AGENTS.md
 
@@ -149,7 +151,8 @@ export const AGENTS_GUIDE = `# AGENTS.md
 ## 6. 扩展点与常见修改路径
 
 新增能力时修改 src/core.js 或新增同域模块并补充测试，复用现有导出方式。
-`;
+
+${buildToolchainFixture("## 7. 构建与工具链约定")}`;
 
 /**
  * Build a development-stage state.
@@ -328,7 +331,8 @@ export const NON_UI_SIMPLE_DESIGN = `# 简易设计
 契约项（无接口/帧/界面字段时写「不适用」）：
 
 不适用：无接口/帧/界面字段
-`;
+
+${buildToolchainFixture("## 14. 构建与工具链")}`;
 
 export const NON_UI_CLARIFICATION = `# 需求澄清
 
@@ -409,4 +413,5 @@ export const NON_UI_P2 = `# 第二阶段设计
 | ID | 对应TP | 前置 | 步骤 | 预期 |
 |---|---|---|---|---|
 | DTC-001 | TP-001 | 无 | core() | 返回确定值 |
-`;
+
+${buildToolchainFixture("## 15. 构建与工具链")}`;
