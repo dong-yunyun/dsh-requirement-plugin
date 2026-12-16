@@ -204,16 +204,33 @@
 | `design_p2` | 二阶段设计人 | FP→MOD→WB、TP→DTC、接口/异常、流程与状态细化；CR 打开时 P2-11 变更影响与就地扩展；界面类需求 §3.2 界面元素映射表与 §3.3 交付文件清单（P2-12） |
 | `design_p2_review` | 一阶段设计人 + 二阶段评审人 | 双批准、哈希一致、意见闭环；CR 打开时核对 P2-11；界面类需求核对 P2-12 |
 | `development` | 开发 | dev-start/base、AGENTS.md 一致、构建+单测+功能测试证据、工作区干净、git 交付产物审计、dev-report §7 架构与复用；界面类/前端变更的 smoke 证据（当前指纹、exit=0、日志协议、浏览器或 acceptedItems 接受 smoke:browser）、设计声明交付文件存在且非空（缺失须真人接受 `file:<path>`） |
-| `code_review` | 代码评审人 | AGENTS.md 一致、代码指纹一致、批准、意见闭环、git 交付产物审计；按 CR-01..CR-16 逐项给证据（CR-11～CR-13 引用 dev-report §7 的具体行；CR-14 核对契约项生产端→传输帧→消费端实现/断言；CR-15 界面冒烟证据；CR-16 设计—实现文件清单一致）；smoke 与交付文件对账继续生效 |
+| `code_review` | 代码评审人 | AGENTS.md 一致、检视范围哈希一致（仅产品源码交付件）、批准、意见闭环、git 交付产物审计；按 CR-01..CR-17 逐项给证据（CR-11～CR-13 引用 dev-report §7 的具体行；CR-14 核对契约项生产端→传输帧→消费端实现/断言；CR-15 界面冒烟证据；CR-16 设计—实现文件清单一致；CR-17 检视目标仅当前阶段产品源码交付件，排除项已在材料说明，设计交付文件清单外的产品源码改动已阻断或获 `acceptedItems` 的 `scope:<path>` 接受）；smoke 与交付文件对账继续生效 |
 | `test_design` | 测试 | 独立设计、设计条目注册表全覆盖（§6 覆盖矩阵，缺项阻断，含 UI 元素）、§7 存在性/负向测试、§11 契约接线矩阵、TC 覆盖 TP/REQ/FP、NFR 验证方法、§8.1 M-01～M-10 与 §8.2 H-01～H-22 逐条过一遍、§9 覆盖矩阵、§10 退出准则；孤儿引用/重复/计数/格式 error；设计声明交付文件存在且非空对账 |
-| `test_code_review` | 代码评审人 | 仅测试代码 diff 的轻量评审（TR-01..TR-06，按设计清单核对，不允许只审已实现部分；test-plan 覆盖/存在性/契约/风险升级校验不通过不允许进入评审）、git 交付产物审计、smoke 与交付文件对账 |
-| `testing` | 测试 | AGENTS.md 一致、全用例证据、test-report「计划 vs 实际执行」与「未覆盖/未自动化条目」（未覆盖/未自动化/人工走查项逐条须已 resolved 且 acceptedItems 明确接受的 ESC，否则阻断）、NFR 证据、缺陷全闭环、指纹一致、git 交付产物审计；界面类/前端变更的 smoke 证据（TS-18）与设计声明交付文件对账；按冻结的用例执行 |
+| `test_code_review` | 代码评审人 | 仅测试源码交付件 diff 的轻量评审（TR-01..TR-07，按设计清单核对，不允许只审已实现部分；TR-07 检视范围仅测试源码交付件，排除项与产品源码改动路径已列明；test-plan 覆盖/存在性/契约/风险升级校验不通过不允许进入评审）、检视范围哈希一致、git 交付产物审计、smoke 与交付文件对账 |
+| `testing` | 测试 | AGENTS.md 一致、全用例证据、test-report「计划 vs 实际执行」「未覆盖/未自动化条目」（未覆盖/未自动化/人工走查项逐条须已 resolved 且 acceptedItems 明确接受的 ESC，否则阻断）与「缺陷回归验证」章节、分层缺陷回归（TS-19）、NFR 证据、缺陷全闭环、指纹一致、git 交付产物审计；界面类/前端变更的 smoke 证据（TS-18）与设计声明交付文件对账；按冻结的用例执行 |
 | `ga_analysis` | 改进分析人 | 只提交项目无关的通用改进项（先取完生命周期摘要与已有改进项清单；同模式用 `mergeInto` 合并，不新建编号）、git 交付产物审计、测试报告风险接受校验（未接受的未覆盖风险阻断）、smoke 与交付文件对账 |
 | `ga` | 主控 | AGENTS.md 一致、生成 `ga.md`（含「已接受的升级与豁免」）、本地文档导出、冻结需求、git 交付产物审计 |
 
-**缺陷回归门禁**：`req_defect(action="verify")` 前必须存在一条非基线、`kind ∈ {functional, test}` 的
-**最新**证据，且满足：`exitCode === 0`、`fingerprint === 当前代码指纹`、`at >= defect.fixedAt`；
-任一不满足即拒绝并给出可操作文案（`reject` 不需要回归证据）。
+**缺陷回归门禁（分层，TS-19）**：`req_defect(action="fix")` 记录影响面 `impactScope?: "local" | "global"`
+（缺省/旧缺陷按 `global`）、`affectedTests?: string[]`（局部修复必填非空）、`impactAnalysis?: string`；
+再次 `fix` 刷新 `fixedAt` 开启新一轮。`req_defect(action="verify")` 判定：
+- **局部修复**：必须先有一条通过的 `targeted` 证据（非基线、`kind="targeted"`/`scope="targeted"`、
+  `exitCode=0`、`fingerprint=当前代码`、`at >= fixedAt`，且 `targets` 覆盖缺陷 `linkedCase`（非空时）与全部
+  `affectedTests`），再有一条通过的全局证据（`kind ∈ {functional, test}` 或 `scope="global"`、非基线、
+  exit 0、当前指纹、`at >= fixedAt` 且 **晚于**局部证据通过时间）；
+- **全局修复**：一条修复后、当前指纹、通过的全局证据即可，不要求局部证据；
+- **同一修复轮次**（`fixedAt` 之后、同一代码指纹）最多一次全局证据；同轮第二条全局证据或第二次全局
+  `req_verify` 均被拒绝；重复全局 `req_verify` 在执行命令前由前置校验拒绝（不执行、不记证据），提示
+  「本轮全局验证已执行一次，失败请修复后进入新一轮，或等待测试复验」；局部修复尚未通过局部证据时执行全局
+  `req_verify` 也被前置校验拒绝；
+- 新修复（新 `fixedAt`）或新代码指纹开启新一轮，可再次局部→全局一次；`reject` 不需要回归证据。
+
+**缺陷分层命令与证据**：`req_config(commands={targeted:"..."})`，`autoDetectCommands` 识别
+`test:targeted`（优先）/`test:affected`；`req_verify` 入参扩展 `scope?: "targeted" | "global"`、
+`targets?: string[]`、`defectId?: string`。`scope="targeted"`（或 `names` 含 `targeted`）运行 `targeted`
+命令：`{targets}` 占位替换为安全处理的受影响测试参数（无占位则追加；空目标/危险 shell 字符拒绝）；
+`targets` 省略且传 `defectId` 时取缺陷 `affectedTests`。证据记录 `kind`（`targeted` 或原命令名）、可选
+`scope`/`targets`/`defectId`；旧证据/旧 state 缺失 `scope` 时按 `kind` 推断（`functional`/`test` 视为全局）。
 
 **人工裁决与需求取消**：`req_escalate`（resolve）接收结构化字段 `requirementAction?: "continue" | "cancel"`
 （`Escalation.requirementAction`，默认 `continue`；旧 `state.json` 缺失该字段按 `continue` 解释）。
@@ -446,11 +463,12 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
 **TS-12**（§9 覆盖矩阵 REQ→验收→TC→EV 可追溯）、**TS-13**（§10 退出准则、缺陷分级与回归范围依据）、
 **TS-14**（§6 设计条目覆盖矩阵齐备、缺项阻断）、**TS-15**（§7 存在性/负向测试）、
 **TS-16**（报告计划 vs 实际执行 + 未覆盖项逐条真人接受升级）、**TS-17**（§11 契约接线矩阵）、
-**TS-18**（界面类交付真实入口冒烟证据）。
+**TS-18**（界面类交付真实入口冒烟证据）、**TS-19**（缺陷回归分层：局部优先、全局一次、轮次清晰）。
 代码评审清单追加 **CR-14**（契约项生产端→传输帧→消费端实现/断言）、**CR-15**（界面冒烟证据）、
-**CR-16**（设计—实现文件清单一致），测试代码评审清单追加 **TR-06**
-（覆盖全部契约接线项与设计条目）。测试简报的清单范围同步写作 `TS-01..TS-18`，代码评审写作
-`CR-01..CR-16`，测试代码评审写作 `TR-01..TR-06`。
+**CR-16**（设计—实现文件清单一致）、**CR-17**（检视目标仅当前阶段产品源码交付件，排除项已在材料说明，
+清单外源码改动已阻断或获 `scope:<path>` 接受），测试代码评审清单追加 **TR-06**
+（覆盖全部契约接线项与设计条目）、**TR-07**（检视范围仅测试源码交付件）。测试简报的清单范围同步写作
+`TS-01..TS-19`，代码评审写作 `CR-01..CR-17`，测试代码评审写作 `TR-01..TR-07`。
 
 **error / warning 口径**（`validateTestPlan`）：
 
@@ -549,6 +567,37 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
   `file:<path>` 的升级（记录 warning）或经变更流程改写设计文件清单；绝对路径/`..` 路径直接 blocker。
   界面元素/接口条目的测试覆盖由 test-plan §6/§7/§11 强制（缺 UI-NNN 覆盖/存在性/接线阻断 `test_design`）。
 - **检查项**：TS-18（测试）、CR-15（界面冒烟证据）、CR-16（设计—实现文件清单一致）；brief/persona 同步。
+
+### 评审检视范围与评审哈希
+
+- **范围解析**（`src/review-scope.ts` 的 `resolveReviewScope` / `reviewScopeForState`）：`code_review` 的检视
+  目标是 base..HEAD 中第一方产品源码交付件；`test_code_review` 的检视目标是测试源码交付件。第三方依赖/
+  工具链缓存（任意层级 `node_modules/`、`vendor/`、`.rust/`、`third_party/`、`third-party/`、
+  `bower_components/`）、锁文件、构建脚本、构建/编译输出、覆盖率与测试结果、证据目录、文档、过程/结果产物
+  以及其他源码类型一律排除。排除项以 `{path, category, reason}` 列表返回。
+- **评审材料**（`review-input.ts`）：两个评审阶段的 diff 仅含检视范围内文件，并新增
+  `## 已排除的第三方/非源码交付件` 段落（路径 | 类别 | 原因 + 已排除数量），不静默省略；材料清单与来源
+  反映检视范围。`test_code_review` 另列「产品源码改动（仅路径）」供 TR-03 核对是否修改产品代码（不含
+  第三方/非源码路径）。
+- **设计交付文件清单白名单**：`design-registry.ts` 的 `files`（MOD 路径、界面元素映射文件、交付文件清单）作为
+  `code_review` 白名单；清单外产品源码改动为范围蔓延 **blocker**（阻断 `code_review` 门禁），已 `resolved`
+  且 `acceptedItems` 含 `scope:<path>`（或 `scope:*`/`*`/`全部`）的升级可豁免并转为 warning。无设计文件
+  清单（旧夹具/无设计件）时不做白名单阻断。
+- **评审哈希与失效**（`gates.ts` 的 `currentReviewHash`/`reviewGate`、`service/review.ts` 的提交校验一致）：
+  `code_review`/`test_code_review` 的哈希为 `交付件哈希:检视范围指纹`；`reviewScopeFingerprint`
+  （`git.ts`）只对范围内文件的 `base..HEAD` diff 与当前工作区内容求哈希。第三方/非源码交付件或非本阶段源码
+  变化不使评审失效；范围内源码变化使评审失效并需重新取材料。证据与全量 `codeFingerprint` 口径不变
+  （锁文件/构建脚本变化仍使测试证据指纹失效）。
+- **检查项**：CR-17（代码评审）、TR-07（测试代码评审）；brief/persona/common 同步。
+
+### 缺陷回归分层与测试报告
+
+- **test-report 模板 §9「缺陷回归验证」**：`缺陷 | 影响面（local/global） | 局部证据（targeted） |
+  全局证据（每轮一次） | 说明`，无缺陷写「无」。
+- **TS-19**（测试清单）：分层回归——局部优先、全局一次、轮次清晰；检查项/简报/persona 同步
+  （`TS-01..TS-19`、`CR-01..CR-17`、`TR-01..TR-07`）。
+- 命令槽位、`req_verify`/`req_defect` 字段与判定规则见 §7「缺陷回归门禁（分层，TS-19）」与「缺陷分层命令
+  与证据」。
 
 ## 8. 交付件目录
 

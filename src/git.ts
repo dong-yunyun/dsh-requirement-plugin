@@ -283,6 +283,24 @@ export function changedFiles(cwd: string, base: string): string[] {
   return output.split("\n").map((line) => line.trim()).filter(Boolean);
 }
 
+/**
+ * Every path changed in `base..HEAD` (added/copied/modified/renamed), without the code pathspec.
+ * Used by review scope so excluded third-party/process/result deliverables can be listed in the
+ * review material's excluded section instead of silently disappearing.
+ */
+export function changedFilesAll(cwd: string, base: string): string[] {
+  const result = git(
+    cwd,
+    ["diff", "--name-only", "-z", "--diff-filter=ACMR", `${base}..HEAD`, "--", "."],
+    true,
+  );
+  if (result.code !== 0) return [];
+  return result.stdout
+    .split("\0")
+    .map((file) => file.trim())
+    .filter(Boolean);
+}
+
 export function codeFingerprint(cwd: string, base?: string): string {
   const currentHead = codeHead(cwd);
   const branch = currentBranch(cwd);
@@ -303,6 +321,28 @@ function isTestPath(file: string): boolean {
     /(^|\/)(tests?|__tests__|spec)\//.test(normalized) ||
     /\.(test|spec)\.[a-zA-Z0-9]+$/.test(normalized)
   );
+}
+
+/**
+ * Fingerprint of an explicit file set: committed diff against `base` plus the current working-tree
+ * content. Used for review-scope hashes so changes outside the review target (third-party, lock
+ * files, evidence, docs, tests in a code review) never invalidate an existing review, while any
+ * change inside the target does.
+ */
+export function reviewScopeFingerprint(cwd: string, base: string, files: string[]): string {
+  const sorted = [...new Set(files)].sort();
+  if (sorted.length === 0) return "no-review-scope";
+  const entries = sorted.map((file) => {
+    const diff = git(cwd, ["diff", "--binary", `${base}..HEAD`, "--", file], true).stdout;
+    let content: string;
+    try {
+      content = readFileSync(path.join(cwd, file), "utf8");
+    } catch {
+      content = "<absent>";
+    }
+    return `${file}\n${sha256(diff)}\n${sha256(content)}`;
+  });
+  return sha256(entries.join("\n---\n"));
 }
 
 export function testCodeFingerprint(cwd: string, base: string): string {

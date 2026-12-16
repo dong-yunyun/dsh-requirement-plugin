@@ -27,10 +27,12 @@ import {
   withLock,
 } from "../store.js";
 import { artifactHash, currentReviewHash, executionMode } from "../gates.js";
-import { changedFiles, git, isGitRepo } from "../git.js";
+import { git, isGitRepo } from "../git.js";
 import { nowIso, sha256, truncate } from "../util.js";
 import { listImprovements } from "../improvements.js";
 import { assertRole, isArtifactInScope, reviewerBaseline } from "./common.js";
+import type { ReviewScope, ReviewScopeStage } from "../review-scope.js";
+import { reviewScopeForState } from "../review-scope.js";
 
 /** Review stages whose reviewers consume plugin-delivered material. */
 export const INPUT_STAGES: Stage[] = [
@@ -111,15 +113,6 @@ function stageSources(
   );
 }
 
-/** Test-path test used to scope the test-code review diff, mirroring `git.ts`. */
-function isTestPath(file: string): boolean {
-  const normalized = file.replace(/\\/g, "/");
-  return (
-    /(^|\/)(tests?|__tests__|spec)\//.test(normalized) ||
-    /\.(test|spec)\.[a-zA-Z0-9]+$/.test(normalized)
-  );
-}
-
 /** Read a file, reporting absence instead of throwing. */
 function readText(file: string): string | undefined {
   try {
@@ -167,14 +160,20 @@ function evidenceSection(state: RequirementState): string {
   return [...rows, "", ...tails].join("\n");
 }
 
-/** Unified diff of the requirement branch against its base commit. */
-function codeDiff(state: RequirementState, onlyTestFiles: boolean): string {
+/**
+ * Unified diff of the review target files (product source for code_review, test source for
+ * test_code_review) against the requirement base commit. Files outside the scope are never diffed.
+ */
+function codeDiff(state: RequirementState, scope: ReviewScope): string {
   if (!state.baseCommit) return "（缺少 base commit：开发入口未记录基线，无法生成改动差异。）";
   if (!isGitRepo(state.codeDir)) return `（代码目录不是 git 仓库：${state.codeDir}）`;
-  const files = changedFiles(state.codeDir, state.baseCommit);
-  const selected = onlyTestFiles ? files.filter(isTestPath) : files;
+  const selected = scope.included;
+  const scopeLabel =
+    scope.stage === "test_code_review" ? "测试源码交付件" : "产品源码交付件";
   if (selected.length === 0) {
-    return onlyTestFiles ? "（本次改动不涉及测试代码）" : "（base commit 之后没有文件改动）";
+    return scope.stage === "test_code_review"
+      ? `（本次改动不涉及测试源码交付件；检视范围：${scopeLabel} 0 个，已排除 ${scope.excluded.length} 个非检视目标文件，见下方排除清单）`
+      : `（base commit 之后没有产品源码交付件改动；检视范围：${scopeLabel} 0 个，已排除 ${scope.excluded.length} 个非检视目标文件，见下方排除清单）`;
   }
   const diff = git(
     state.codeDir,
@@ -182,6 +181,8 @@ function codeDiff(state: RequirementState, onlyTestFiles: boolean): string {
     true,
   ).stdout;
   return [
+    `检视范围：${scopeLabel}（${selected.length} 个）；已排除非检视目标 ${scope.excluded.length} 个（见「已排除的第三方/非源码交付件」）。`,
+    "",
     `改动文件（${selected.length}）：`,
     ...selected.map((file) => `- ${file}`),
     "",
@@ -189,6 +190,39 @@ function codeDiff(state: RequirementState, onlyTestFiles: boolean): string {
     diff.trim(),
     "```",
   ].join("\n");
+}
+
+/** Excluded deliverables, listed explicitly instead of silently omitted from the diff. */
+function excludedSection(scope: ReviewScope): string {
+  const reasonLabel =
+    scope.stage === "test_code_review"
+      ? "测试代码评审只检视测试源码交付件；以下改动不属于测试代码检视范围（含产品源码路径，可用于核对 TR-03 是否改动了产品代码）。"
+      : "代码评审只检视本需求的产品源码交付件；以下改动属于第三方/非源码交付件或测试源码，不属于代码检视范围。";
+  const lines = [
+    "## 已排除的第三方/非源码交付件",
+    "",
+    `${reasonLabel}`,
+    "",
+    `已排除数量：${scope.excluded.length}`,
+    "",
+  ];
+  if (scope.excluded.length === 0) {
+    lines.push("（无）");
+  } else {
+    lines.push("| 路径 | 类别 | 原因 |", "|---|---|---|");
+    for (const entry of scope.excluded) {
+      lines.push(
+        `| ${tableCell(entry.path)} | ${tableCell(entry.category)} | ${tableCell(entry.reason)} |`,
+      );
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** First-party product source paths changed in this requirement (for TR-03 in test-code review). */
+function productSourcePaths(state: RequirementState): string[] {
+  if (!state.baseCommit || !isGitRepo(state.codeDir)) return [];
+  return reviewScopeForState(state, "code_review").included;
 }
 
 /** The delivered AGENTS.md, or absence reported explicitly. */
@@ -384,8 +418,10 @@ export function buildReviewMaterial(
       `- 你的角色：${ROLE_LABEL[reviewer] ?? reviewer}（${reviewer}）`,
       `- 被评审交付件：${reviewedFile} sha256=${reviewedHash}`,
       `- 材料清单：原始需求、${hasQa ? "澄清问答" : "（无澄清问答）"}、${designated.map((item) => item.title).join("、")}${
-        stage === "code_review" ? "、代码改动 diff、AGENTS.md、验证证据" : ""
-      }${stage === "test_code_review" ? "、测试代码 diff、全量改动文件路径" : ""}、归档状态`,
+        stage === "code_review"
+          ? "、本阶段产品源码交付件 diff（已排除第三方/非源码交付件与测试源码，排除清单单列）、AGENTS.md、验证证据"
+          : ""
+      }${stage === "test_code_review" ? "、测试源码交付件 diff（已排除第三方/非源码交付件与产品源码，排除清单单列）、产品源码改动路径" : ""}、归档状态`,
       "- 阶段边界：材料只包含本阶段及之前阶段的产物；后续阶段的设计、开发与测试产物不在评审范围内。",
       "",
       "## 评审纪律",
@@ -431,12 +467,15 @@ export function buildReviewMaterial(
   }
 
   if (stage === "code_review") {
-    sources.push("git diff(base..HEAD)", "AGENTS.md", "evidence/*.log");
-    blocks.push(section("代码改动（base..HEAD，统一 diff）", codeDiff(state, false)));
+    const scope = reviewScopeForState(state, "code_review");
+    sources.push("git diff(base..HEAD) -- 产品源码交付件", "已排除交付件清单", "AGENTS.md", "evidence/*.log");
+    blocks.push(section("代码改动（base..HEAD，统一 diff）", codeDiff(state, scope)));
+    blocks.push(excludedSection(scope));
     blocks.push(section("AGENTS.md", agentsGuide(state)));
     blocks.push(section("验证证据（req_verify 记录）", evidenceSection(state)));
   }
   if (stage === "test_code_review") {
+    const scope = reviewScopeForState(state, "test_code_review");
     blocks.push(
       [
         "## 测试设计评审依据（设计清单）",
@@ -447,18 +486,19 @@ export function buildReviewMaterial(
         "",
       ].join("\n"),
     );
-    sources.push("git diff(base..HEAD) -- 测试文件", "git diff --name-only");
-    blocks.push(section("测试代码改动（仅测试文件）", codeDiff(state, true)));
+    sources.push("git diff(base..HEAD) -- 测试源码交付件", "已排除交付件清单", "产品源码改动路径");
+    blocks.push(section("测试代码改动（仅测试文件）", codeDiff(state, scope)));
+    blocks.push(excludedSection(scope));
     // TR-03 asks whether product code was touched during the test phase; answering it needs the
-    // file list, not the product diff itself.
-    const allFiles =
-      state.baseCommit && isGitRepo(state.codeDir)
-        ? changedFiles(state.codeDir, state.baseCommit)
-        : [];
+    // first-party product source file list, not the product diff itself. Third-party / non-source
+    // files stay in the excluded list above instead of this list.
+    const productFiles = productSourcePaths(state);
     blocks.push(
       section(
-        "全部改动文件（仅路径，用于核对是否改动了产品代码）",
-        allFiles.length ? allFiles.map((file) => `- ${file}`).join("\n") : "（base commit 之后没有文件改动）",
+        "产品源码改动（仅路径，用于核对是否修改了产品代码）",
+        productFiles.length
+          ? productFiles.map((file) => `- ${file}`).join("\n")
+          : "（base commit 之后没有产品源码改动）",
       ),
     );
   }

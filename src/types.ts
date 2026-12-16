@@ -165,6 +165,8 @@ export interface ReviewCycle {
   updatedAt: string;
 }
 
+export type VerifyScope = "targeted" | "global";
+
 export interface Evidence {
   id: string;
   kind: string;
@@ -177,6 +179,12 @@ export interface Evidence {
   fingerprint: string;
   baseline: boolean;
   summary: string;
+  /** Layered regression scope; absent on legacy evidence (inferred from `kind`). */
+  scope?: VerifyScope;
+  /** Test paths/names passed to the targeted command (targeted scope only). */
+  targets?: string[];
+  /** Defect this verification was run for, when provided. */
+  defectId?: string;
 }
 
 export interface Defect {
@@ -188,6 +196,16 @@ export interface Defect {
   expected: string;
   actual: string;
   linkedCase?: string;
+  /**
+   * Regression impact scope supplied on `req_defect(action="fix")`: `local` requires targeted
+   * evidence first and then one global run; `global` requires one global run only. Absent on
+   * legacy defects means `global`.
+   */
+  impactScope?: "local" | "global";
+  /** Affected test paths/names for a local fix (required when impactScope is `local`). */
+  affectedTests?: string[];
+  /** Free-text impact analysis for the fix. */
+  impactAnalysis?: string;
   raisedBy: Role;
   raisedAt: string;
   fixedBy?: string;
@@ -253,7 +271,8 @@ export type VerificationCommandName =
   | "functional"
   | "lint"
   | "nfr"
-  | "smoke";
+  | "smoke"
+  | "targeted";
 
 export interface RequirementConfig {
   commands: Record<string, string>;

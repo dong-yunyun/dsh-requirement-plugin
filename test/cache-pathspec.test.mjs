@@ -150,7 +150,7 @@ test("changedFiles, diffStat and fingerprints exclude .rust/ and vendor/ but kee
   assert.notEqual(testFingerprint, "no-test-code", "tests/ is still ordinary code");
 });
 
-test("review material for code_review and test_code_review omits .rust/ and vendor/ paths", () => {
+test("review material only diffs the stage's source deliverables and lists excluded files", () => {
   const dir = makeRepo();
   const base = commitProductChange(dir);
 
@@ -159,25 +159,41 @@ test("review material for code_review and test_code_review omits .rust/ and vend
     "code_review",
     "req-code-reviewer",
   );
-  assert.match(codeMaterial.text, /改动文件（6）/);
-  for (const file of PRODUCT_FILES) {
+  // code_review: only first-party product source files are in the diff (tests, lockfiles, scripts,
+  // third-party caches, docs are excluded and listed).
+  assert.match(codeMaterial.text, /改动文件（2）/);
+  for (const file of ["src/app.js", "src/new.js"]) {
     assert.ok(codeMaterial.text.includes(`- ${file}`), `code_review lists ${file}`);
   }
-  assert.doesNotMatch(codeMaterial.text, /^- \.rust\//m);
-  assert.doesNotMatch(codeMaterial.text, /^- vendor\//m);
-  assert.doesNotMatch(codeMaterial.text, /^- docs\//m);
+  const codeDiffPart = codeMaterial.text.split("## 已排除的第三方/非源码交付件")[0];
+  for (const file of ["tests/app.test.js", "package-lock.json", "scripts/run.ps1", "nested/vendor/keep.js"]) {
+    assert.ok(!codeDiffPart.includes(`- ${file}`), `code_review diff excludes ${file}`);
+  }
+  assert.doesNotMatch(codeDiffPart, /^- \.rust\//m);
+  assert.doesNotMatch(codeDiffPart, /^- vendor\//m);
+  assert.doesNotMatch(codeDiffPart, /^- docs\//m);
+  const excluded = codeMaterial.text.split("## 已排除的第三方/非源码交付件")[1] ?? "";
+  for (const file of ["tests/app.test.js", "package-lock.json", "scripts/run.ps1", "nested/vendor/keep.js"]) {
+    assert.ok(excluded.includes(file), `code_review excluded list names ${file}`);
+  }
+  assert.match(excluded, /已排除数量：/);
 
   const testMaterial = buildReviewMaterial(
     reviewState(dir, "test_code_review", base),
     "test_code_review",
     "req-code-reviewer",
   );
-  assert.match(testMaterial.text, /全部改动文件（仅路径/);
-  for (const file of PRODUCT_FILES) {
-    assert.ok(testMaterial.text.includes(`- ${file}`), `test_code_review lists ${file}`);
+  // test_code_review: only test source deliverables are in the diff.
+  assert.match(testMaterial.text, /改动文件（1）/);
+  assert.ok(testMaterial.text.includes("- tests/app.test.js"), "test_code_review lists the test file");
+  const testDiffPart = testMaterial.text.split("## 已排除的第三方/非源码交付件")[0];
+  assert.ok(!testDiffPart.includes("- src/app.js"), "test_code_review diff excludes product source");
+  assert.ok(!testDiffPart.includes("- src/new.js"), "test_code_review diff excludes product source");
+  assert.ok(!testDiffPart.includes("package-lock.json"), "test_code_review diff excludes lock files");
+  const testExcluded = testMaterial.text.split("## 已排除的第三方/非源码交付件")[1] ?? "";
+  for (const file of ["src/app.js", "package-lock.json", "scripts/run.ps1", "nested/vendor/keep.js"]) {
+    assert.ok(testExcluded.includes(file), `test_code_review excluded list names ${file}`);
   }
-  assert.doesNotMatch(testMaterial.text, /^- \.rust\//m);
-  assert.doesNotMatch(testMaterial.text, /^- vendor\//m);
 });
 
 test("a cache-only commit leaves codeHead, codeFingerprint, changedFiles and material empty", () => {
@@ -211,7 +227,7 @@ test("a cache-only commit leaves codeHead, codeFingerprint, changedFiles and mat
     "code_review",
     "req-code-reviewer",
   );
-  assert.match(material.text, /（base commit 之后没有文件改动）/);
+  assert.match(material.text, /（base commit 之后没有产品源码交付件改动/);
   assert.ok(!material.text.includes(".rust/bin/rustc"));
   assert.ok(!material.text.includes("vendor/lib/dep.rs"));
 });

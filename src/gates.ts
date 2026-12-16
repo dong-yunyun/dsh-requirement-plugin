@@ -18,10 +18,10 @@ import {
   codeFingerprint,
   isGitRepo,
   isWorkingTreeClean,
-  testCodeFingerprint,
 } from "./git.js";
 import { smokeEvidenceBlockers } from "./smoke.js";
 import { reconciliationBlockers } from "./reconcile.js";
+import { reviewScopeBlockers, reviewScopeHash } from "./review-scope.js";
 
 // `executionMode` lives in `util` so the validator can share it without importing `gates`.
 export { executionMode };
@@ -65,6 +65,11 @@ export function currentReviewHash(
   if (!artifact) return undefined;
   if (stage === "code_review") {
     try {
+      // Review hash uses the review-scope fingerprint (product source deliverables only): changes
+      // outside the target (third-party, tests, lock files, evidence, docs) never invalidate it.
+      if (state.baseCommit) {
+        return `${artifact}:${reviewScopeHash(state, "code_review")}`;
+      }
       const code = codeFingerprint(state.codeDir, state.baseCommit);
       return `${artifact}:${code}`;
     } catch {
@@ -73,10 +78,10 @@ export function currentReviewHash(
   }
   if (stage === "test_code_review") {
     try {
-      const testCode = state.baseCommit
-        ? testCodeFingerprint(state.codeDir, state.baseCommit)
-        : "no-test-code";
-      return `${artifact}:${testCode}`;
+      if (state.baseCommit) {
+        return `${artifact}:${reviewScopeHash(state, "test_code_review")}`;
+      }
+      return `${artifact}:no-test-code`;
     } catch {
       return `${artifact}:no-test-code`;
     }
@@ -296,6 +301,11 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
   const reconciled = reconciliationBlockers(state);
   out.blockers.push(...reconciled.blockers);
   out.warnings.push(...reconciled.warnings);
+  // Review scope: only first-party source/test deliverables of the stage are review targets, and
+  // code-review changes must stay inside the design-declared delivery file list (or be accepted).
+  const reviewScope = reviewScopeBlockers(state);
+  out.blockers.push(...reviewScope.blockers);
+  out.warnings.push(...reviewScope.warnings);
   // Standard mode closes a CR only after the clarification review, so only those two stages may run
   // while it is open. Simple mode has no clarification stage: its change request reopens
   // `simple_design` and is closed after the unified `simple_review`, so both stages must stay

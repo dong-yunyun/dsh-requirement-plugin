@@ -2,7 +2,7 @@
 
 > 来源：REQ-20261214-001 使用反馈与排查（2026-12-15）。这些是插件自身需要修复/增强的地方；已归档的通用改进项在 `improvements/index.json`，但归档不等于已落地，修复后请回查本表。
 >
-> 说明：记录日期 2026-12-15。**2026-12-16 已完成第 1、2、3、4、5、6、7、8、13 项**（测试设计来自设计条目注册表、界面类需求的示意图/元素清单/线框/状态矩阵/元素映射/交付文件清单、界面类交付真实入口 smoke 证据、契约生产—传输—消费接线校验、设计与实现/测试对账、未自动化/人工走查风险结构化真人接受、人工裁决结构化动作、基线表格全量解析与声明条数校验、git 交付产物甄别）；其余条目（含第 9、10、11、12 项）仍为**待修**状态。已归档改进项的实际落地状态以本表为准。
+> 说明：记录日期 2026-12-15。**2026-12-16 已完成第 1、2、3、4、5、6、7、8、11、12、13 项**（测试设计来自设计条目注册表、界面类需求的示意图/元素清单/线框/状态矩阵/元素映射/交付文件清单、界面类交付真实入口 smoke 证据、契约生产—传输—消费接线校验、设计与实现/测试对账、未自动化/人工走查风险结构化真人接受、人工裁决结构化动作、基线表格全量解析与声明条数校验、按阶段评审检视范围与排除清单、缺陷回归分层 targeted/全局一次、git 交付产物甄别）；其余条目（含第 9、10 项）仍为**待修**状态。已归档改进项的实际落地状态以本表为准。
 
 ## P0
 
@@ -112,15 +112,29 @@
 
 ### 11. 检视目标只包含当前阶段源码交付件，不含第三方交付件（2026-12-16 新增）
 
-- 状态：待修
+- 状态：已完成（2026-12-16）
 - 现状定位：`src/git.ts` 的 `CODE_PATHSPEC`、`src/service/review-input.ts` 的 `codeDiff`、`src/gates.ts` 的 `currentReviewHash`。
 - 修复要求：按阶段解析检视范围——`code_review` 仅本需求产品源码、`test_code_review` 仅测试源码；以设计交付文件清单为白名单；排除 `node_modules`/`vendor`/`.rust`/`third_party`、锁文件（锁文件属于允许入库但非源码检视目标，需在评审目标中排除）、构建产物、覆盖率；并在评审材料中单列已排除项，不静默省略。
+- 实现位置：
+  - `src/review-scope.ts`（新增）：`resolveReviewScope` 按阶段分类 base..HEAD 全量改动（含被 git pathspec 隐藏的第三方/过程产物，用于排除清单，不静默丢弃）：`code_review` 仅第一方 `source`，`test_code_review` 仅 `test`；`third_party`（任意层级 `node_modules`/`vendor`/`.rust`/`third_party`/`third-party`/`bower_components`）、锁文件、构建脚本、构建产物、证据、文档、其他类型源码全部进入 `excluded: {path, category, reason}`；`designDeclaredFiles` 从 `design-registry.ts` 读设计交付文件清单作为白名单，`unlisted` 为清单外产品源码；设计清单为空（旧夹具/无设计件）时不阻断。`reviewScopeBlockers` 对清单外源码给出 blocker，已 resolved 且 `acceptedItems` 含 `scope:<path>`（或 `scope:*`/`*`/`全部`）的升级豁免并转为 warning。`reviewScopeHash` 仅对 `scope.included` 求哈希。
+  - `src/git.ts`：新增 `changedFilesAll`（不带 CODE_PATHSPEC 的全量 base..HEAD 改动清单，供排除清单使用）与 `reviewScopeFingerprint(cwd, base, files)`（仅范围内文件的 base..HEAD diff + 当前工作区内容哈希）；证据/全量 `codeFingerprint`、`testCodeFingerprint` 口径不变（锁文件/构建脚本变化仍使测试证据指纹失效）。
+  - `src/gates.ts`：`currentReviewHash` 的 `code_review`/`test_code_review` 分支改用 `reviewScopeHash`（范围外变化不使评审/评审材料失效，范围内源码变化必失效）；`canAdvance` 在 `code_review`/`test_code_review` 调用 `reviewScopeBlockers`。`review_submit`/`finding.close`/`reviewGate`/`statusText` 均经 `currentReviewHash`，口径一致。
+  - `src/service/review-input.ts`：`codeDiff` 只取 `scope.included` 并显示检视范围/排除数量（`code_review` 只含产品源码，`test_code_review` 只含测试源码）；新增 `## 已排除的第三方/非源码交付件` 段落（说明 + 已排除数量 + `路径 | 类别 | 原因` 表）；`test_code_review` 的「产品源码改动（仅路径）」仅列第一方产品源码（不含第三方/锁文件等）供 TR-03 核对；材料清单与 `sources` 反映检视范围。
+  - `src/constants.ts` / `src/service/common.ts` / `roles.js` / `index.js` / `README.md` / `docs/SPEC.md`：CR-17（代码评审）、TR-07（测试代码评审）与范围文字（`CR-01..CR-17`、`TR-01..TR-07`）；`req_review_input`/`req_review_submit` 描述同步。
+- 测试：`test/review-scope.test.mjs`（混合 diff 下 `code_review` 材料只含 `src/app.js`、`test_code_review` 只含 `tests/app.test.js`，排除清单逐项列出第三方/锁文件/证据/构建产物/文档并带类别与原因；仅第三方/锁文件/证据/文档变化时评审哈希不变而 `codeFingerprint` 变化；改 `src/app.js` 使代码评审哈希变化但不影响测试代码评审，改测试文件反之；设计清单外 `src/extra.js` 阻断、`acceptedItems=["scope:src/extra.js"]` 豁免并警告、无关接受项仍阻断；分类器路径/类别/原因断言）。同步更新 `test/cache-pathspec.test.mjs`。
 
 ### 12. 缺陷回归分层（2026-12-16 新增）
 
-- 状态：待修
+- 状态：已完成（2026-12-16）
 - 需求：缺陷修复的回归验证分层——局部修复先跑受影响测试（含缺陷复现用例），局部通过后全局验证只执行一次；全局影响修复直接全局一次；同一修复轮次重复全量拒绝。
 - 涉及位置：`src/service/dev.ts` 的 `defectRegressionBlocker`、`req_verify`/`req_defect` schema、`Evidence` 字段、模板/检查项。
+- 实现位置：
+  - `src/types.ts`：`Evidence` 增加可选 `scope?: "targeted" | "global"`、`targets?: string[]`、`defectId?: string`；`Defect` 增加可选 `impactScope?: "local" | "global"`、`affectedTests?: string[]`、`impactAnalysis?: string`；`VerificationCommandName` 增加 `targeted`。旧 state/旧证据缺字段兼容（缺陷缺 `impactScope` 按 `global`；证据缺 `scope` 按 `kind` 推断，`functional`/`test` 为 global）。
+  - `src/service/dev.ts`：`runConfiguredCommands` 支持 targeted 运行、证据字段与日志；`applyTargets` 安全替换/追加 `{targets}`（空目标、控制字符、危险 shell 字符拒绝）；`verify` 入参扩展 `scope`/`targets`/`defectId`，`scope="targeted"`（或 `names` 含 `targeted`）运行 `targeted` 槽位，`targets` 缺省可从缺陷 `affectedTests` 取；全局执行前 `globalVerifyPreflightBlocker` 拒绝「局部修复尚无通过局部证据就执行全局」与「同一修复轮次第二次全局」；`defectAction(fix)` 校验并存储影响面（local 必须有非空 `affectedTests`；open/fixed 均可再次 fix 刷新 `fixedAt` 开启新一轮）；`evidenceScope`/`targetCovers`/`defectRegressionLayeredBlocker`（局部：通过 targeted 覆盖 `linkedCase`+`affectedTests` 且 exit 0、当前指纹、≥fixedAt，之后唯一一次通过的全局证据；全局：通过全局证据即可；同轮 >1 全局证据拒绝）；`defectRegressionBlocker` 保留旧单证据签名并转发分层判定。
+  - `src/service/create.ts`：`autoDetectCommands` 识别 `test:targeted`/`test:affected` 生成 `targeted` 槽位（`npm run test:targeted -- {targets}`）。
+  - `index.js`：`req_config.commands.targeted`、`req_verify` 的 `scope`/`targets`/`defectId`（`names` 可省略）、`req_defect` 的 `impactScope`/`affectedTests`/`impactAnalysis` 及描述。
+  - `src/constants.ts`（test-report 模板 §9「缺陷回归验证」、测试清单 TS-19、简报/范围 `TS-01..TS-19`）、`src/service/common.ts`、`roles.js`（开发/测试/代码评审指令与 persona 同步缺陷分层与评审范围）、`README.md`、`docs/SPEC.md`。
+- 测试：`test/defect-regression-layering.test.mjs`（1 局部修复仅有全局证据 → 前置校验/verify 阻断；2 局部证据 exit!=0 阻断；3 先局部通过后全局一次通过 → verify 成功；4 顺序颠倒（全局早于局部）前置校验拦截 + 分层判定报错；5 同轮第二次全局 verify 拒绝且注入双全局证据 verify 拒绝；6 全局修复直接全局一次，缺全局阻断；7 再次 fix / 新代码指纹开启新一轮可再执行一次全局；8 局部目标未覆盖 linkedCase → 阻断，补全覆盖后通过；9 局部缺 affectedTests 拒绝、模板/TS-19/CR-17/TR-07/简报断言）。既有 `test/lifecycle.test.mjs` 缺陷回归流程（旧缺陷无 impactScope 按 global）与 `test/rules.test.mjs` 单证据契约保持兼容。
 
 ### 13. git 交付产物甄别：过程产物/结果产物不得入 git 历史（含测试证据目录）（P0，2026-12-16 新增）
 
@@ -154,7 +168,7 @@
 | IMP-0021（含 IMP-0035） | 验收口径边界语义需在澄清阶段写死 | accepted（0035 已并入 0021） | 澄清模板增加可验证语义字段组（判定入口、边界条件、反证条件、阈值归属）；提交校验对不可判定条目阻断；评审清单对齐 | 待修 |
 | IMP-0036 | 非阻塞评审观察缺少结构化承接 | accepted | 意见表支持低优先级非阻塞观察条目，带负责人/阶段/状态/处置结论；阶段推进门禁校验其已处置 | 待修 |
 | IMP-0037 | 声明的模式/接口未接线到测试设计才暴露 | accepted | 合并落入第 1、4 条门禁：声明项枚举与代码引用比对、入口可达性检查、字段生产—传输—消费链路断言；代码评审必查端到端验证 | 已完成（2026-12-16，见第 1、3、4、5 条）：设计条目枚举（REQ/FP/TP/MOD/IF/WB/DTC/契约项/UI）、存在性/负向测试、契约生产—传输—消费接线矩阵与 TS-17/TS-18/CR-14/CR-15/TR-06 已落地；真实入口可达性由 smoke（GET 页面+静态资源+浏览器渲染/交互）强制执行；声明项与实现/测试的比对由第 5 条设计声明文件对账（`file:<path>`）+ 注册表驱动测试覆盖完成；未单独引入 AST 级符号引用静态分析，声明文件/元素映射对账为当前口径 |
-| IMP-0038 | 缺陷修复未按影响面重验全套验证 | accepted | 缺陷闭环（fix→verify）强制按影响面重跑全套验证；触及执行路径的修复要求 NFR 证据；测试脚本加进程清收与泄漏检查 | 待修 |
+| IMP-0038 | 缺陷修复未按影响面重验全套验证 | accepted | 缺陷闭环（fix→verify）强制按影响面重跑全套验证；触及执行路径的修复要求 NFR 证据；测试脚本加进程清收与泄漏检查 | 部分完成（2026-12-16，见第 12 条）：已落地缺陷回归分层——局部修复先跑覆盖 linkedCase/affectedTests 的 targeted 证据，再执行全局验证一次；全局修复直接全局一次；同一修复轮次（fixedAt+当前指纹）重复全局拒绝；新修复/新指纹开启新一轮。未单独落地：触及执行路径的修复强制 NFR 证据、测试脚本进程清收与泄漏检查（仍按既有 NFR/测试证据流程） |
 | IMP-0027（含 IMP-0039） | 基线验证命令可行性与预期结果未前置确认 | accepted（0039 已并入 0027） | 开发启动前做验证配置自检（命令可解析、依赖就绪、基线失败结果标注预期/配置错误）；门禁区分“基线分诊已完成”与“变更后全绿” | 待修 |
 | IMP-0040 | 界面交付断言只检查源码存在性 | accepted | 三层界面冒烟门禁：真实服务资源校验、设计清单文件核对、无头浏览器渲染与交互（见第 3 条） | 已完成（2026-12-16，见第 3 条）：`smoke` 命令槽位 + `SMOKE_HTTP_OK`/逐资源 `SMOKE_ASSET_OK`/`SMOKE_ASSETS_OK`/`SMOKE_BROWSER_OK` 协议 + 无浏览器须 `acceptedItems` 接受 `smoke:browser` 的 development/code_review/test_code_review/testing/GA 门禁；设计清单文件核对见第 5 条 |
 | IMP-0041 | 契约字段只在纯函数单测中验证 | accepted | 生产端→传输帧→前端消费端链路断言；设计字段/界面元素到测试的映射，缺失即失败（见第 4 条） | 已完成（2026-12-16，见第 4 条） |

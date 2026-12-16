@@ -357,7 +357,7 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_config',
       description:
-        '配置构建/单测/功能测试/界面冒烟命令，或重新自动探测。仅主控可调用。界面类需求或含前端/静态资源变更的交付必须在开发/代码评审/测试/GA 前有当前代码指纹下通过的 smoke 证据（req_verify(names=["smoke"])）。',
+        '配置构建/单测/功能测试/局部回归/界面冒烟命令，或重新自动探测。仅主控可调用。targeted 为缺陷局部回归命令（可含 {targets} 占位，执行时替换为受影响测试路径/名称；未含占位则追加 targets）。界面类需求或含前端/静态资源变更的交付必须在开发/代码评审/测试/GA 前有当前代码指纹下通过的 smoke 证据（req_verify(names=["smoke"])）。',
       parameters: params({
         requirementId: requirementIdParam,
         commands: obj({
@@ -367,6 +367,7 @@ function toolDefinitions(config) {
           lint: str('静态检查命令'),
           nfr: str('NFR 验证命令'),
           smoke: str('界面冒烟命令：启动真实服务后 GET 页面并断言 SMOKE_HTTP_OK、逐个断言页面引用的静态资源（SMOKE_ASSET_OK）与汇总（SMOKE_ASSETS_OK）、有浏览器时无头浏览器 1280x800 渲染并至少一次关键交互（SMOKE_BROWSER_OK viewport=1280x800 interaction=...）'),
+          targeted: str('缺陷局部回归命令（受影响测试）：可含 {targets} 占位，req_verify(scope="targeted", targets=[...]) 时替换为测试路径/名称；autoDetect 识别 package.json 的 test:targeted / test:affected'),
         }),
         redetect: bool('重新自动探测命令'),
       }),
@@ -431,7 +432,7 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_review_input',
       description:
-        '取得评审材料：插件交付的、评审人唯一允许看到的本地材料（原始需求、澄清问答、被评审交付件与上游冻结件、代码 diff、验证证据、归档状态；GA 分析阶段为生命周期摘要与已有通用改进项清单）。分页返回，取完全部页面后才能提交评审；交付件或代码在取材料后变化会使材料失效。只有当前阶段的评审人可以调用。',
+        '取得评审材料：插件交付的、评审人唯一允许看到的本地材料（原始需求、澄清问答、被评审交付件与上游冻结件、评审范围内的代码 diff、已排除第三方/非源码交付件清单、验证证据、归档状态；GA 分析阶段为生命周期摘要与已有通用改进项清单）。代码评审只含产品源码交付件 diff，测试代码评审只含测试源码交付件 diff；排除项单列（路径/数量/原因）。分页返回，取完全部页面后才能提交评审；交付件或评审范围内代码在取材料后变化会使材料失效（第三方/非源码交付件变化不会）。只有当前阶段的评审人可以调用。',
       parameters: params({
         requirementId: requirementIdParam,
         part: {
@@ -533,19 +534,20 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_verify',
       description:
-        '实际执行配置中的构建/单测/功能测试/界面冒烟命令，记录退出码、日志、耗时与代码指纹。names 支持 build、unit、functional、lint、nfr、smoke；smoke 证据以 kind="smoke" 记录，界面类/前端静态资源交付在开发/代码评审/测试/GA 前必须有当前指纹下通过的 smoke 证据。开发或测试可调用；代码评审（test_code_review）返工时由本阶段作者重跑。',
-      parameters: params(
-        {
-          requirementId: requirementIdParam,
-          names: arr(str(), '命令名，例如 build、unit、functional、nfr、smoke'),
-        },
-        ['names'],
-      ),
+        '实际执行配置中的构建/单测/功能测试/局部回归/界面冒烟命令，记录退出码、日志、耗时与代码指纹。names 支持 build、unit、functional、lint、nfr、smoke、targeted；scope="targeted" 执行 targeted 命令（targets 为受影响测试路径/名称，或传 defectId 使用其 affectedTests），证据以 kind="targeted"、scope="targeted" 记录；scope="global" 或 functional/test 记为全局证据（scope="global"）。缺陷回归分层：局部修复须先局部证据通过再执行一次全局验证；同一修复轮次（fixedAt+当前指纹）重复全局验证被拒绝。smoke 证据以 kind="smoke" 记录，界面类/前端静态资源交付在开发/代码评审/测试/GA 前必须有当前指纹下通过的 smoke 证据。开发或测试可调用；代码评审（test_code_review）返工时由本阶段作者重跑。',
+      parameters: params({
+        requirementId: requirementIdParam,
+        names: arr(str(), '命令名，例如 build、unit、functional、nfr、smoke；scope="targeted" 时可省略'),
+        scope: enumOf(['targeted', 'global'], '检视/验证范围：targeted=受影响测试局部回归，global=全局验证（functional/test 默认全局）'),
+        targets: arr(str(), 'scope="targeted" 的受影响测试路径/名称（须覆盖缺陷 linkedCase 与 affectedTests）；省略时若传 defectId 则取该缺陷 affectedTests'),
+        defectId: str('关联缺陷 ID（可选，记录在证据中；局部回归目标可取自缺陷 affectedTests）'),
+      }),
       run: (args, call) => service.verify(call.controlDir, call.service, args),
     }),
     tool({
       toolName: 'req_defect',
-      description: '缺陷操作：add（测试）、fix（开发）、verify（测试）、reject（测试，需理由）。',
+      description:
+        '缺陷操作：add（测试）、fix（开发）、verify（测试）、reject（测试，需理由）。fix 须声明影响面：impactScope="local" 时 affectedTests 必填（局部修复须先用 req_verify(scope="targeted", targets=[...]) 跑通过的受影响测试，再执行一次全局验证）；impactScope="global"（缺省/旧缺陷按全局）直接全局验证一次；同一修复轮次（fixedAt+当前指纹）重复全局运行被拒绝，新修复/新指纹开启新一轮。',
       parameters: params(
         {
           requirementId: requirementIdParam,
@@ -559,6 +561,9 @@ function toolDefinitions(config) {
           linkedCase: str('关联测试用例'),
           note: str('说明'),
           rejectionReason: str('拒绝理由'),
+          impactScope: enumOf(['local', 'global'], '修复影响面：local=局部修复（须先跑受影响测试 targeted，再全局一次）；global=全局影响（直接全局一次）；缺省按 global'),
+          affectedTests: arr(str(), '局部修复的受影响测试路径/名称清单（impactScope="local" 时必填）'),
+          impactAnalysis: str('影响面分析说明'),
         },
         ['action'],
       ),

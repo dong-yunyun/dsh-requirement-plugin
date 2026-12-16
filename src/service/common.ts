@@ -424,10 +424,11 @@ export function briefText(state: RequirementState, role: Role): string {
         "CR-14：逐个契约项（IF/接口字段/帧字段/界面元素）核对是否真实实现并断言了生产端→传输帧→消费端链路；仅测构造函数/纯函数不算覆盖，未接线即提 blocker/major。",
         "CR-15：界面类需求或含前端/静态资源变更的交付必须有当前代码指纹下通过的 smoke 证据（日志含 SMOKE_HTTP_OK、SMOKE_ASSETS_OK、逐资源 SMOKE_ASSET_OK；有浏览器时 SMOKE_BROWSER_OK viewport=1280x800 interaction=...；无浏览器时须有真人 acceptedItems 接受 smoke:browser）；仅静态源码断言不算。",
         "CR-16：核对设计与实现文件清单一致——二阶段设计/简易设计声明的 MOD 路径、界面元素映射文件、交付文件清单均实际存在于代码目录且非空，界面元素/接口条目均已映射到实现文件与测试；缺失未获真人接受（file:<path>）或未经变更流程改写设计即提 blocker。",
+        "CR-17：检视目标仅含当前阶段产品源码交付件（不含测试源码）；第三方依赖/工具链缓存、锁文件、构建脚本与产物、证据、文档等非源码交付件已在「已排除的第三方/非源码交付件」段落逐项列明（路径/数量/原因），不得因排除项未进入 diff 而当作已检查；设计交付文件清单外的产品源码改动未获真人 acceptedItems(scope:<path>) 接受即提 blocker。",
       );
       if (stage === "test_code_review") {
         instructions.push(
-          "测试代码评审按 TR-01..TR-06 逐项核对；必须以测试计划的 §6 设计条目覆盖矩阵、§7 存在性/负向测试、§11 契约接线矩阵为依据，覆盖全部设计条目，不允许只审已实现部分。",
+          "测试代码评审按 TR-01..TR-07 逐项核对；必须以测试计划的 §6 设计条目覆盖矩阵、§7 存在性/负向测试、§11 契约接线矩阵为依据，覆盖全部设计条目，不允许只审已实现部分；TR-07 核对测试代码检视范围仅测试源码交付件，排除清单已列明，产品源码改动路径单独列出用于 TR-03 核对。",
         );
       }
     }
@@ -437,8 +438,8 @@ export function briefText(state: RequirementState, role: Role): string {
       "先调用 req_dev_start 建/切分支并记录基线。",
       `按${simple ? "简易设计（design-simple.md）" : "二阶段设计（design-p2.md）"}实现；编写开发视角单测与功能测试。`,
       "源码完成后用 req_artifact(kind=agents-guide) 交付代码目录根 AGENTS.md。",
-      "提交所有代码（含 AGENTS.md），确保工作区干净。",
-      "调用 req_verify 跑 build/unit/functional，必须全部通过。",
+      "提交所有代码（含 AGENTS.md），确保工作区干净。代码评审只检视本需求的产品源码交付件（不含测试源码、第三方、锁文件、构建产物、证据、文档）；设计交付文件清单外的产品源码改动会被门禁阻断，需移除或走变更/升级接受。",
+      "调用 req_verify 跑 build/unit/functional，必须全部通过。缺陷修复时在 req_defect(action=\"fix\") 声明影响面：局部修复传 impactScope=\"local\" 与 affectedTests=[...]，先让测试/开发用 req_verify(scope=\"targeted\", targets=[...]) 跑受影响测试（需主控配置 targeted 命令，支持 {targets} 占位），局部通过后全局验证只执行一次；全局修复省略或传 impactScope=\"global\"。同一修复轮次重复全局验证被拒绝，需重新修复进入新一轮。",
       "界面类需求或含前端/静态资源变更（html/css/js/jsx/tsx/vue/svelte 或设计声明的前端交付文件）时，必须让主控用 req_config(commands={smoke:\"...\"}) 配置界面冒烟命令，并用 req_verify(names=[\"smoke\"]) 产出当前代码指纹下 exit=0 的 smoke 证据：日志含 SMOKE_HTTP_OK、逐资源 SMOKE_ASSET_OK、汇总 SMOKE_ASSETS_OK；有浏览器时 SMOKE_BROWSER_OK viewport=1280x800 interaction=<动作>，无浏览器时须由真人 req_escalate(action=\"resolve\", acceptedItems=[\"smoke:browser\"]) 接受真实渲染风险。",
       "设计声明的必需交付文件（MOD 路径、界面元素映射文件、交付文件清单）必须真实存在于代码目录且非空；缺失不得静默省略，必须实现，或由真人 req_escalate(action=\"resolve\", acceptedItems=[\"file:<path>\"]) 接受 / 走变更流程改写设计。",
       "用 req_artifact 提交 dev-report，变更文件包含 AGENTS.md。",
@@ -470,7 +471,7 @@ export function briefText(state: RequirementState, role: Role): string {
       "未覆盖/未自动化/人工走查/无法测量条目不得只写进风险：test-report 必须有「计划 vs 实际执行」（全部计划 TC 的结果与证据ID）和「未覆盖/未自动化条目」（每行填升级ID ESC-xxx，指向已由真人 req_escalate(action=\"resolve\", acceptedItems=[...]) 解决并明确接受的记录），否则 testing/GA 门禁阻断。",
       "新增自动化测试代码放在测试目录；测试代码评审通过后再执行。",
       "界面类/含前端静态资源变更的交付必须执行 smoke 命令并留存当前代码指纹下 exit=0 的 smoke 证据（req_verify(names=[\"smoke\"])；日志含 SMOKE_HTTP_OK、SMOKE_ASSETS_OK、逐资源 SMOKE_ASSET_OK；有浏览器时 SMOKE_BROWSER_OK viewport=1280x800 interaction=...；无浏览器时须有真人 acceptedItems 接受 smoke:browser）；仅源码静态断言不算覆盖（TS-18）。",
-      "调用 req_verify 执行功能回归；用 req_defect 提缺陷/验证缺陷。",
+      "调用 req_verify 执行功能回归；用 req_defect 提缺陷/验证缺陷。缺陷回归分层（TS-19）：局部修复先要求开发用 req_defect(action=\"fix\", impactScope=\"local\", affectedTests=[...]) 登记，再用 req_verify(scope=\"targeted\", targets=[...]) 跑受影响测试（目标须覆盖缺陷 linkedCase 与 affectedTests），局部通过后再执行一次全局验证（req_verify(names=[\"functional\"])）；全局修复直接全局一次；同一修复轮次（fixedAt+当前指纹）重复全局验证会被拒绝，需修复进入新一轮。test-report 必须有「缺陷回归验证」章节（缺陷/影响面/局部证据/全局证据（每轮一次）/说明）。",
       "所有缺陷闭环、NFR 有证据后，用 req_artifact 提交 test-report。",
     );
   } else if (role === "req-improvement-analyst") {

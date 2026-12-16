@@ -1029,6 +1029,16 @@ PASS
 无。
 
 > 非空时用 Markdown 表格逐条列出（列：条目、类别/原因、升级ID、接受结论；直接写表头即可，不需要保留“无”）。每行必须填 \`升级ID\`（ESC-xxx），且该升级已由真人通过 \`req_escalate(action="resolve", acceptedItems=[...], decision=...)\` 解决并在 acceptedItems 中明确接受该条目；否则校验 error，testing/GA 门禁阻断。未自动化、人工走查、无法测量等风险一律不得只写进风险条款或默认转嫁验收人。
+
+## 9. 缺陷回归验证
+
+> 逐条列出缺陷的修复影响面与分层回归证据（TS-19）。局部修复（impactScope=local）必须先有通过的 targeted 证据（\`req_verify(scope="targeted", targets=[...])\`，目标覆盖 linkedCase 与 affectedTests），再有通过的一次全局证据（functional/test）；全局影响修复（impactScope=global）直接全局一次。同一修复轮次（fixedAt + 当前代码指纹）只允许一次全局验证；新修复或新指纹开启新一轮。
+
+| 缺陷 | 影响面（local/global） | 局部证据（targeted） | 全局证据（每轮一次） | 说明 |
+|---|---|---|---|---|
+| BUG-001 | global | — | EV-001 | 修复后全局回归一次通过 |
+
+没有缺陷时写“无”。
 `,
   "hotfix-note": `# 热修说明
 
@@ -1295,6 +1305,7 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     { id: "CR-14", item: "契约接线：设计声明的每个接口字段/帧字段/界面元素都实现并断言了生产端→传输帧→消费端链路；仅测构造函数/纯函数不算覆盖，未接线即阻断" },
     { id: "CR-15", item: "界面冒烟证据：界面类需求或含前端/静态资源变更的交付有当前代码指纹下通过的 smoke 证据（日志含 SMOKE_HTTP_OK、SMOKE_ASSETS_OK 与逐资源 SMOKE_ASSET_OK 断言；有浏览器时含 SMOKE_BROWSER_OK viewport=1280x800 interaction=...；无浏览器时已由真人 acceptedItems 接受 smoke:browser）；仅静态源码断言不算" },
     { id: "CR-16", item: "设计—实现文件清单一致：设计声明的必需交付文件（MOD 路径、界面元素映射文件、交付文件清单）均实际存在于代码目录且非空，缺失项已由真人升级接受（file:<path>）或经变更流程改写设计；界面元素/接口条目均已映射到实现文件与测试" },
+    { id: "CR-17", item: "检视目标仅含当前阶段的产品源码交付件（不含测试源码）；第三方依赖/工具链缓存、锁文件、构建脚本与产物、证据、文档等非源码交付件已排除并在评审材料的「已排除的第三方/非源码交付件」段落逐项说明（路径/数量/原因），未被静默省略；设计交付文件清单外的产品源码改动已阻断或获真人 acceptedItems(scope:<path>) 接受" },
   ],
   "test-code-review": [
     { id: "TR-01", item: "测试代码可读、结构清晰、命名明确" },
@@ -1303,6 +1314,7 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     { id: "TR-04", item: "覆盖关键 REQ/TP，且与测试计划一致" },
     { id: "TR-05", item: "可维护、无重复/脆弱断言/调试残留" },
     { id: "TR-06", item: "测试覆盖全部契约接线项（IF/字段/帧字段/界面元素的生产端→传输帧→消费端）与设计条目覆盖矩阵的全部设计条目，并含存在性/负向用例" },
+    { id: "TR-07", item: "测试代码检视范围仅测试源码交付件（diff 只含测试源码）；第三方/非源码交付件已在「已排除的第三方/非源码交付件」段落列明（路径/数量/原因），测试阶段未修改产品源码（或改动路径已单列核对）" },
   ],
   "simple-design": [
     { id: "SM-01", item: "功能需求有唯一 REQ ID、描述、可判定的验收标准与优先级；范围外明确列出不做内容且非空" },
@@ -1337,6 +1349,7 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     { id: "TS-16", item: "测试报告「计划 vs 实际执行」列出全部计划 TC 的结果与证据；未覆盖/未自动化/人工走查/无法测量条目逐条在「未覆盖/未自动化条目」带升级ID（ESC-xxx）指向已 resolved 且 acceptedItems 明确接受的真人裁决，不得只写进风险" },
     { id: "TS-17", item: "§11 契约接线矩阵：全部接口字段/帧字段/界面元素都有生产端→传输帧→消费端端到端断言与对应 TC；仅测构造函数/纯函数不算覆盖；无契约项须显式写「不适用：无接口/帧/界面字段」" },
     { id: "TS-18", item: "界面类交付真实入口冒烟证据：当前代码指纹下通过的 smoke 证据（SMOKE_HTTP_OK / SMOKE_ASSETS_OK / 逐资源 SMOKE_ASSET_OK；有浏览器时 SMOKE_BROWSER_OK 1280x800 + 关键交互；无浏览器时真人 acceptedItems 接受 smoke:browser）；仅源码静态断言不算，缺失/失败阻断" },
+    { id: "TS-19", item: "缺陷回归分层：局部修复先跑受影响测试（targeted 证据覆盖 linkedCase/affectedTests，exit=0、当前指纹、晚于修复），局部通过后再执行一次全局验证（functional/test）；全局影响修复直接全局一次；同一修复轮次（fixedAt+当前指纹）第二次全局运行/证据被拒绝，新修复或新指纹开启新一轮；测试报告「缺陷回归验证」章节记录缺陷/影响面/局部证据/全局证据（每轮一次）" },
   ],
   improvement: [
     { id: "IM-01", item: "只提炼与项目无关的通用模式" },
@@ -1489,7 +1502,7 @@ const TEST_THINKING_FRAMEWORK_BRIEF = [
   "3. 去重 + 按风险×频率排序，至少保留 1 条「低概率高后果」用例。",
   "4. 写覆盖矩阵与缺口（REQ→验收→TC→证据），并说明未覆盖项的风险。",
   "5. 冻结用例后再执行；执行中发现新场景只能新增用例并注明触发原因，不得静默改预期。",
-  "**22 类启发式（H-01～H-22）与 10 种方法（M-01～M-10）都必须过一遍**，不适用就写理由；不同需求适用面不同，不要求每类都产出用例，但不允许跳过不写。测试计划按 TS-01..TS-18 自检：§6 设计条目覆盖矩阵、§7 存在性/负向测试、§8.1/§8.2 逐行、§9 覆盖矩阵、§10 退出准则、§11 契约接线矩阵缺一不可；界面类交付还必须有当前代码指纹下通过的 smoke 证据（TS-18）。",
+  "**22 类启发式（H-01～H-22）与 10 种方法（M-01～M-10）都必须过一遍**，不适用就写理由；不同需求适用面不同，不要求每类都产出用例，但不允许跳过不写。测试计划按 TS-01..TS-19 自检：§6 设计条目覆盖矩阵、§7 存在性/负向测试、§8.1/§8.2 逐行、§9 覆盖矩阵、§10 退出准则、§11 契约接线矩阵缺一不可；界面类交付还必须有当前代码指纹下通过的 smoke 证据（TS-18）；缺陷回归按 TS-19 分层执行（局部修复先跑 targeted 受影响测试并通过，再全局验证一次；全局修复直接全局一次；同一修复轮次重复全局拒绝）。",
   "",
   "## 测试设计以设计条目为输入（硬性）",
   "- 测试设计必须从上游设计条目注册表出发（标准模式：clarification 的 REQ、design-p1 的 FP/TP、design-p2 的 MOD/IF/WB/DTC/接口契约字段与界面元素；简易模式：simple-design 的 REQ/FP/TP/MOD/契约项），先枚举全部设计条目再映射 TC；**覆盖矩阵缺任一条目 ID 即校验 error 并阻断 test_design 门禁**，不得只覆盖已实现部分。",
@@ -1520,14 +1533,14 @@ export const STAGE_BRIEFS: Record<Stage, string> = {
     "按二阶段设计实现代码；先调用 req_dev_start 建/切分支并记录基线；编写开发视角单测与功能测试；源码完成后用 req_artifact(kind=agents-guide) 交付代码目录根 AGENTS.md（覆盖架构/插件契约/目录入口/构建测试/编码约束/扩展点）；提交所有代码（含 AGENTS.md）；调用 req_verify 跑构建/单测/功能测试；产出 dev-report。界面类需求或含前端/静态资源变更（diff 中 html/css/js/jsx/tsx/vue/svelte，或设计声明的交付文件/前端目录文件）时**必须**：主控用 req_config(commands={smoke:\"...\"}) 配置界面冒烟命令（package.json 有 test:smoke/smoke 脚本会自动探测），开发/测试用 req_verify(names=[\"smoke\"]) 产出当前代码指纹下 exit=0 的 smoke 证据；命令/日志协议：启动真实服务后 GET 页面并输出 SMOKE_HTTP_OK url=... status=200 mime=...，逐个解析页面引用的静态资源并输出 SMOKE_ASSET_OK url=... status=200 mime=... bytes=<n>，汇总输出 SMOKE_ASSETS_OK count=<n>（与明细行数一致），有浏览器时用无头浏览器按 1280x800 渲染并至少驱动一次关键交互输出 SMOKE_BROWSER_OK viewport=1280x800 interaction=<动作>；环境无浏览器时前两层仍须执行，并通过 req_escalate(action=\"resolve\", acceptedItems=[\"smoke:browser\"]) 由真人明确接受真实渲染风险，否则 development/code_review/testing/GA 门禁阻断。设计声明的必需交付文件（MOD 路径、界面元素映射文件、交付文件清单）必须真实存在于代码目录且非空；缺失不得静默省略，须实现，或由真人 req_escalate(action=\"resolve\", acceptedItems=[\"file:<path>\"]) 接受 / 走变更流程改写设计。" +
     ARCHITECTURE_QUALITY_BRIEF,
   code_review:
-    "评审 base..head 代码与开发测试：需求/设计保真、正确性、边界、测试、安全、错误处理、可维护性、范围蔓延；按 CR-01..CR-16 逐项给出可核查证据；CR-11～CR-13（内聚/耦合/复用）必须引用 dev-report §7「架构与复用」的具体行（模块/职责与行数、依赖方向、复用文件:行号、重复实现检查），只写「合理/已检查」不算证据；CR-14 逐项核对设计声明的接口字段/帧字段/界面元素是否实现并断言了生产端→传输帧→消费端链路（仅测构造函数/纯函数不算覆盖，未接线即阻断）；CR-15 核对界面类/前端变更交付的 smoke 证据（当前代码指纹、exit=0、SMOKE_HTTP_OK/SMOKE_ASSETS_OK/逐资源 SMOKE_ASSET_OK；有浏览器时 SMOKE_BROWSER_OK 1280x800+关键交互，无浏览器时真人 acceptedItems 接受 smoke:browser），仅有源码静态断言不算；CR-16 核对设计与实现文件清单一致：设计声明的必需交付文件均存在于代码目录且非空，界面元素/接口条目均映射到实现文件与测试，缺失未获真人接受（file:<path>）即阻断；给出结构化意见。",
+    "评审 base..head 代码与开发测试：需求/设计保真、正确性、边界、测试、安全、错误处理、可维护性、范围蔓延；按 CR-01..CR-17 逐项给出可核查证据；CR-11～CR-13（内聚/耦合/复用）必须引用 dev-report §7「架构与复用」的具体行（模块/职责与行数、依赖方向、复用文件:行号、重复实现检查），只写「合理/已检查」不算证据；CR-14 逐项核对设计声明的接口字段/帧字段/界面元素是否实现并断言了生产端→传输帧→消费端链路（仅测构造函数/纯函数不算覆盖，未接线即阻断）；CR-15 核对界面类/前端变更交付的 smoke 证据（当前代码指纹、exit=0、SMOKE_HTTP_OK/SMOKE_ASSETS_OK/逐资源 SMOKE_ASSET_OK；有浏览器时 SMOKE_BROWSER_OK 1280x800+关键交互，无浏览器时真人 acceptedItems 接受 smoke:browser），仅有源码静态断言不算；CR-16 核对设计与实现文件清单一致：设计声明的必需交付文件均存在于代码目录且非空，界面元素/接口条目均映射到实现文件与测试，缺失未获真人接受（file:<path>）即阻断；CR-17 核对检视目标仅含当前阶段产品源码交付件：评审材料 diff 不含测试源码/第三方/锁文件/构建产物/证据/文档，排除项已在「已排除的第三方/非源码交付件」段落列明，设计文件清单外的产品源码改动已阻断或获 acceptedItems(scope:<path>) 接受；给出结构化意见。",
   test_design:
     "从测试视角独立设计功能测试与 NFR 验证方案；先独立设计，再对照 P2 用例写差异；**测试设计以设计条目注册表为输入**（clarification 的 REQ、design-p1 的 FP/TP、design-p2 的 MOD/IF/WB/DTC/接口契约字段与界面元素），产出 test-plan：§6 设计条目覆盖矩阵（全部条目逐条覆盖，缺项阻断）、§7 存在性/负向测试、§8.1 M-01～M-10 逐条过一遍、§8.2 H-01～H-22 逐类过一遍、§9 覆盖矩阵与缺口、§10 退出准则与风险、§11 契约接线矩阵（生产端→传输帧→消费端，全部契约项，无则写不适用）；覆盖矩阵缺项/缺存在性测试/缺契约接线一律 error 阻断；界面类交付还须把真实入口冒烟（smoke 命令：HTTP 页面/静态资源断言、浏览器渲染与关键交互）纳入测试执行证据，仅源码静态断言不算覆盖（TS-18）；在测试目录编写自动化测试代码。" +
     TEST_THINKING_FRAMEWORK_BRIEF,
   test_code_review:
-    "对测试角色新增的自动化测试代码做轻量评审：可读性、可维护性、断言质量、不修改产品代码、覆盖关键场景；按 TR-01..TR-06 逐项给出证据，必须按设计清单（测试计划 §6 设计条目覆盖矩阵、§7 存在性/负向测试、§11 契约接线矩阵）核对，不允许只审已实现部分；TR-06 核对全部契约接线项（IF/字段/帧字段/界面元素的生产端→传输帧→消费端）与全部设计条目均被覆盖。",
+    "对测试角色新增的自动化测试代码做轻量评审：可读性、可维护性、断言质量、不修改产品代码、覆盖关键场景；按 TR-01..TR-07 逐项给出证据，必须按设计清单（测试计划 §6 设计条目覆盖矩阵、§7 存在性/负向测试、§11 契约接线矩阵）核对，不允许只审已实现部分；TR-06 核对全部契约接线项（IF/字段/帧字段/界面元素的生产端→传输帧→消费端）与全部设计条目均被覆盖；TR-07 核对测试代码检视范围仅测试源码交付件，排除项已在「已排除的第三方/非源码交付件」段落列明，产品源码改动路径单列供核对。",
   testing:
-    "执行功能回归与 NFR 验证；记录每条用例结果与证据；提缺陷；开发修复后回归验证；所有缺陷闭环后产出 test-report。执行冻结后的用例：发现新场景只能新增用例并注明触发原因。test-report 必须有「计划 vs 实际执行」（列出测试计划全部 TC 的计划/实际结果与证据 ID）和「未覆盖/未自动化条目」；未覆盖/未自动化/人工走查/无法测量条目必须逐条填升级ID（ESC-xxx）指向已由真人 req_escalate(action=\"resolve\", acceptedItems=[...]) 解决并明确接受的记录，否则 testing/GA 门禁阻断；不得只写进风险或转嫁验收人。界面类/含前端静态资源变更的交付必须有当前代码指纹下通过的 smoke 证据（req_verify(names=[\"smoke\"])；日志含 SMOKE_HTTP_OK/SMOKE_ASSETS_OK/逐资源 SMOKE_ASSET_OK；有浏览器时 SMOKE_BROWSER_OK viewport=1280x800 interaction=...；无浏览器时须有真人 acceptedItems 接受 smoke:browser），否则 testing/GA 门禁阻断；设计声明的交付文件缺失且未获真人 file:<path> 接受也阻断。" +
+    "执行功能回归与 NFR 验证；记录每条用例结果与证据；提缺陷；开发修复后回归验证；所有缺陷闭环后产出 test-report。执行冻结后的用例：发现新场景只能新增用例并注明触发原因。缺陷回归分层（TS-19）：局部修复（req_defect(action=\"fix\", impactScope=\"local\", affectedTests=[...])）必须先用 req_verify(scope=\"targeted\", targets=[...]) 跑通过的受影响测试（覆盖 linkedCase/affectedTests），再执行一次全局验证（functional/test）；全局修复直接全局一次；同一修复轮次（fixedAt+当前指纹）重复全局验证会被拒绝，需重新修复进入新一轮。test-report 必须有「计划 vs 实际执行」（列出测试计划全部 TC 的计划/实际结果与证据 ID）、「未覆盖/未自动化条目」与「缺陷回归验证」章节（缺陷/影响面/局部证据/全局证据（每轮一次）/说明）；未覆盖/未自动化/人工走查/无法测量条目必须逐条填升级ID（ESC-xxx）指向已由真人 req_escalate(action=\"resolve\", acceptedItems=[...]) 解决并明确接受的记录，否则 testing/GA 门禁阻断；不得只写进风险或转嫁验收人。界面类/含前端静态资源变更的交付必须有当前代码指纹下通过的 smoke 证据（req_verify(names=[\"smoke\"])；日志含 SMOKE_HTTP_OK/SMOKE_ASSETS_OK/逐资源 SMOKE_ASSET_OK；有浏览器时 SMOKE_BROWSER_OK viewport=1280x800 interaction=...；无浏览器时须有真人 acceptedItems 接受 smoke:browser），否则 testing/GA 门禁阻断；设计声明的交付文件缺失且未获真人 file:<path> 接受也阻断。" +
     TEST_THINKING_FRAMEWORK_BRIEF,
   ga_analysis:
     "GA 通用改进分析：只提取与项目无关的通用原因与插件改进项；不写项目复盘；通过 req_improvement 提交 0..10 条。提交前对照材料中的已有通用改进项清单，同属一个通用模式时用 mergeInto 合并到已有条目，不要新建编号。",
