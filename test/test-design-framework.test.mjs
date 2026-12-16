@@ -20,15 +20,90 @@ import {
 } from "../lib/constants.js";
 import { normalizeChecklist } from "../lib/service/review.js";
 import { personaFor } from "../roles.js";
-import { clarificationMd, testPlanTraversal } from "./fixtures.mjs";
+import { clarificationMd, testPlanCoverage, testPlanTraversal } from "./fixtures.mjs";
 
 const METHOD_IDS = Array.from({ length: 10 }, (_, i) => `M-${String(i + 1).padStart(2, "0")}`);
 const HEURISTIC_IDS = Array.from({ length: 22 }, (_, i) => `H-${String(i + 1).padStart(2, "0")}`);
 
+/** Minimal upstream designs for the registry: REQ-001 -> FP-001 -> TP-001/TP-002 -> MOD/IF/FIELD/WB/DTC. */
+const P1_MD = `# 第一阶段需求设计
+
+## 1. 功能点分解
+
+| ID | 名称 | 对应REQ | 描述 | 验收标准 |
+|---|---|---|---|---|
+| FP-001 | 减法计算 | REQ-001 | 实现 subtract(a,b) | 5-3=2；非数字抛错 |
+
+## 2. 功能测试点
+
+| ID | 对应FP | 前置条件 | 步骤 | 预期结果 |
+|---|---|---|---|---|
+| TP-001 | FP-001 | 输入数字 | 调用 subtract(5,3) | 返回 2 |
+| TP-002 | FP-001 | 输入非数字 | 调用 subtract("a",1) | 抛出 TypeError |
+`;
+
+const P2_MD = `# 第二阶段需求设计
+
+## 1. 模块与文件清单
+
+| ID | 路径 | 职责 | 对应FP |
+|---|---|---|---|
+| MOD-001 | index.js | 导出 subtract | FP-001 |
+
+## 2. 接口设计
+
+| ID | 模块 | 签名 | 入参 | 出参 | 错误码 |
+|---|---|---|---|---|---|
+| IF-001 | MOD-001 | subtract(a, b) | number, number | number | TypeError |
+
+## 3. 接口契约字段与界面元素清单
+
+| 契约项ID | 类型 | 名称 | 所属接口/帧/界面 | 生产端 | 传输/承载 | 消费端 |
+|---|---|---|---|---|---|---|
+| FIELD-001 | 接口字段 | 返回值 | IF-001 | index.js | 返回值 | 调用方 |
+
+## 4. 白盒测试设计
+
+| ID | 模块 | 覆盖点 | 方法 | 预期 |
+|---|---|---|---|---|
+| WB-001 | MOD-001 | 正常输入 | 单元测试 | 返回差 |
+
+## 5. 功能测试设计（开发视角）
+
+| ID | 对应TP | 前置 | 步骤 | 预期 |
+|---|---|---|---|---|
+| DTC-001 | TP-001 | 输入数字 | subtract(5,3) | 2 |
+`;
+
+const COVERAGE = testPlanCoverage({
+  entries: [
+    ["REQ-001", "REQ / clarification", "TC-001"],
+    ["FP-001", "FP / design-p1", "TC-001"],
+    ["TP-001", "TP / design-p1", "TC-001"],
+    ["TP-002", "TP / design-p1", "TC-002"],
+    ["MOD-001", "MOD / design-p2", "TC-001"],
+    ["IF-001", "IF / design-p2", "TC-001"],
+    ["WB-001", "WB / design-p2", "TC-001"],
+    ["DTC-001", "DTC / design-p2", "TC-001"],
+    ["FIELD-001", "FIELD / design-p2", "TC-001"],
+  ],
+  existence: [
+    ["FP-001", "功能点行为存在", "调用 subtract 断言结果", "TC-001"],
+    ["MOD-001", "文件存在且可导入", "import 断言", "TC-001"],
+    ["IF-001", "接口存在且可调用", "调用返回结果", "TC-001"],
+    ["FIELD-001", "返回值字段存在", "断言 typeof 结果", "TC-001"],
+  ],
+  contract: [
+    ["IF-001", "index.js subtract", "函数返回值", "调用方", "TC-001"],
+    ["FIELD-001", "index.js subtract", "返回值", "调用方断言结果数值", "TC-001"],
+  ],
+});
+
 /**
- * A complete test plan: standard-mode registry (fixture clarification + no P1 => REQ only, no TP),
- * one case per REQ, and the shared §8–§10 block. Validating it yields no errors and no warnings, so
- * the per-row warning cases can tell exactly which warning they caused.
+ * A complete test plan: standard-mode registry (clarification + P1 + P2), cases covering every
+ * TP/REQ, the design-entry/existence/contract matrices and the shared §8–§10 block. Validating it
+ * yields no errors and no warnings, so the per-row warning cases can tell exactly which warning
+ * they caused.
  */
 const VALID_PLAN = `# 测试计划
 
@@ -57,16 +132,17 @@ const VALID_PLAN = `# 测试计划
 
 | ID | 对应TP/REQ | 类型 | 前置 | 步骤 | 预期 | 优先级 |
 |---|---|---|---|---|---|---|
-| TC-001 | REQ-001 | 功能 | 无 | 调用 subtract(5,3) | 返回 2 | P0 |
+| TC-001 | TP-001 / REQ-001 | 功能 | 无 | 调用 subtract(5,3) | 返回 2 | P0 |
+| TC-002 | TP-002 / REQ-001 | 异常 | 无 | 调用 subtract("a",1) | 抛出 TypeError | P0 |
 
 ## 5. 与 P2 用例差异
 
 补充负数与小数边界；开发视角用例只覆盖正常与非数字异常。
 
-${testPlanTraversal(["TC-001"])}`;
+${COVERAGE}${testPlanTraversal(["TC-001", "TC-002"])}`;
 
 function validate(markdown) {
-  return validateTestPlan(markdown, clarificationMd, "", undefined, "standard");
+  return validateTestPlan(markdown, clarificationMd, P1_MD, P2_MD, undefined, "standard");
 }
 
 /** Remove one level-2 chapter (from its heading to the next `## ` heading, or EOF). */
@@ -234,7 +310,7 @@ test("the test checklist adds TS-10…TS-13 for methods, heuristics, matrix and 
   }
   // The tester self-check list is what both test stages expose.
   const ids = checklistForStage("test_design", "standard").map((item) => item.id);
-  for (const id of ["TS-10", "TS-11", "TS-12", "TS-13"]) {
+  for (const id of ["TS-10", "TS-11", "TS-12", "TS-13", "TS-14", "TS-15", "TS-16", "TS-17"]) {
     assert.ok(ids.includes(id), `test_design must expose ${id}`);
   }
   assert.deepEqual(checklistForStage("testing", "standard").map((item) => item.id), ids);
@@ -256,7 +332,7 @@ test("the tester persona and both test briefs state the thinking framework", () 
     assert.match(brief, /## 用例思考框架（硬性）/);
     assert.match(brief, /22 类/);
     assert.match(brief, /过一遍/);
-    assert.match(brief, /TS-01\.\.TS-13/);
+    assert.match(brief, /TS-01\.\.TS-17/);
   }
 });
 

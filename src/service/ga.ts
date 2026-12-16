@@ -54,6 +54,20 @@ const DOWNSTREAM_ARTIFACTS: ArtifactKind[] = [
   "ga",
 ];
 
+/** Resolved escalations and the items the human explicitly accepted, for the GA document. */
+function acceptedEscalationLines(state: RequirementState): string[] {
+  const resolved = (state.escalations ?? []).filter(
+    (escalation) => escalation.status === "resolved",
+  );
+  if (resolved.length === 0) return ["无"];
+  return resolved.map(
+    (escalation) =>
+      `- ${escalation.id}：${escalation.topic}；裁决：${escalation.decision ?? "(无)"}；明确接受的条目：${
+        escalation.acceptedItems?.length ? escalation.acceptedItems.join("、") : "（无结构化接受条目）"
+      }`,
+  );
+}
+
 function invalidateDownstream(state: RequirementState): void {
   for (const kind of DOWNSTREAM_ARTIFACTS) {
     delete state.artifacts[kind];
@@ -194,6 +208,8 @@ export async function escalateAction(
     note?: string;
     /** Structured disposition; only an explicit `cancel` cancels the requirement. Default continue. */
     requirementAction?: "continue" | "cancel";
+    /** Items the human ruling explicitly accepts/waives (uncovered/unautomated test items, risks). */
+    acceptedItems?: string[];
     findingId?: string;
     findingAction?: "close" | "waive";
   },
@@ -237,10 +253,21 @@ export async function escalateAction(
       if (requirementAction === "cancel" && state.status !== "active") {
         throw new Error(`需求状态是 ${state.status}，只有 active 需求可以取消。`);
       }
+      if (input.acceptedItems !== undefined && !Array.isArray(input.acceptedItems)) {
+        throw new Error("acceptedItems 必须是字符串数组。");
+      }
+      const acceptedItems = [
+        ...new Set(
+          (input.acceptedItems ?? [])
+            .map((item) => String(item ?? "").trim())
+            .filter((item) => item.length > 0),
+        ),
+      ];
       escalation.status = "resolved";
       escalation.decision = input.decision.trim();
       escalation.note = input.note?.trim();
       escalation.requirementAction = requirementAction;
+      if (acceptedItems.length > 0) escalation.acceptedItems = acceptedItems;
       escalation.resolvedAt = nowIso();
       if (input.findingId) {
         const finding = state.reviews
@@ -275,6 +302,9 @@ export async function escalateAction(
         requirementAction === "cancel"
           ? "需求已按结构化 requirementAction=cancel 置为 cancelled。"
           : "需求状态保持不变（requirementAction=continue）。",
+        escalation.acceptedItems?.length
+          ? `已记录真人明确接受的条目：${escalation.acceptedItems.join("、")}。`
+          : "未记录结构化接受条目（acceptedItems）；未覆盖/未自动化/人工走查条目仍会被门禁阻断。",
       ].join("\n");
     },
   );
@@ -359,6 +389,9 @@ export async function deliverGa(
               .map((defect) => `- ${defect.id} ${defect.severity} ${defect.status} ${defect.title}`)
               .join("\n")
           : "无",
+        "",
+        "## 已接受的升级与豁免",
+        ...acceptedEscalationLines(state),
         "",
         "## 通用改进项",
         improvementIds.length ? improvementIds.join("、") : "本次未提交通用改进项",

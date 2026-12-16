@@ -20,7 +20,7 @@ import * as service from "../lib/service/index.js";
 import { loadState, saveState } from "../lib/store.js";
 import { validateArtifact } from "../lib/validation.js";
 import { TEMPLATES } from "../lib/constants.js";
-import { testPlanTraversal } from "./fixtures.mjs";
+import { testPlanCoverage, testPlanTraversal } from "./fixtures.mjs";
 
 const SIMPLE_DESIGN = TEMPLATES["simple-design"];
 const SIMPLE_MARKER = "简易设计唯一来源标记 SIMPLE-DESIGN-MARKER";
@@ -170,7 +170,27 @@ const SIMPLE_PLAN = `# 测试计划
 
 简易模式没有 P2 用例，本套与开发用例做差异说明。
 
-${testPlanTraversal(["TC-001", "TC-002"])}`;
+${testPlanCoverage({
+  entries: [
+    ["REQ-001", "REQ / simple-design", "TC-001"],
+    ["FP-001", "FP / simple-design", "TC-001"],
+    ["TP-001", "TP / simple-design", "TC-001"],
+    ["TP-002", "TP / simple-design", "TC-002"],
+    ["MOD-001", "MOD / simple-design", "TC-001"],
+    ["IF-001", "IF / simple-design", "TC-001"],
+    ["FIELD-001", "FIELD / simple-design", "TC-001"],
+  ],
+  existence: [
+    ["FP-001", "功能存在", "调用断言结果", "TC-001"],
+    ["MOD-001", "文件存在且可加载", "文件存在性检查 + 导入断言", "TC-001"],
+    ["IF-001", "接口存在", "调用断言结果", "TC-001"],
+    ["FIELD-001", "字段存在", "断言返回值字段", "TC-001"],
+  ],
+  contract: [
+    ["IF-001", "src/example.js", "函数返回值", "调用方", "TC-001"],
+    ["FIELD-001", "src/example.js", "返回值", "调用方断言结果", "TC-001"],
+  ],
+})}${testPlanTraversal(["TC-001", "TC-002"])}`;
 
 /** A standard-mode clarification with the eight NFR indicators of the shared fixture. */
 const STANDARD_CLARIFICATION = `# 需求澄清：增加减法函数
@@ -274,15 +294,54 @@ const STANDARD_CLARIFICATION = `# 需求澄清：增加减法函数
 本澄清件经需求提出人确认后冻结。
 `;
 
-/** Only the 功能测试点 table matters to the registry; the rest of standard mode is pinned elsewhere. */
+/** Only the registry tables matter here; the rest of standard mode is pinned elsewhere. */
 const STANDARD_P1 = `# 第一阶段需求设计
 
-## 1. 功能测试点
+## 1. 功能点分解
+
+| ID | 名称 | 对应REQ | 描述 | 验收标准 |
+|---|---|---|---|---|
+| FP-001 | 减法计算 | REQ-001 | 实现 subtract(a,b) | 5-3=2；非数字抛错 |
+
+## 2. 功能测试点
 
 | ID | 对应FP | 前置条件 | 步骤 | 预期结果 |
 |---|---|---|---|---|
 | TP-001 | FP-001 | 输入数字 | subtract(5,3) | 返回 2 |
 | TP-002 | FP-001 | 输入非数字 | subtract("a",1) | 抛出 TypeError |
+`;
+
+const STANDARD_P2 = `# 第二阶段需求设计
+
+## 1. 模块与文件清单
+
+| ID | 路径 | 职责 | 对应FP |
+|---|---|---|---|
+| MOD-001 | index.js | 导出 subtract | FP-001 |
+
+## 2. 接口设计
+
+| ID | 模块 | 签名 | 入参 | 出参 | 错误码 |
+|---|---|---|---|---|---|
+| IF-001 | MOD-001 | subtract(a, b) | number, number | number | TypeError |
+
+## 3. 接口契约字段与界面元素清单
+
+| 契约项ID | 类型 | 名称 | 所属接口/帧/界面 | 生产端 | 传输/承载 | 消费端 |
+|---|---|---|---|---|---|---|
+| FIELD-001 | 接口字段 | 返回值 | IF-001 | index.js | 返回值 | 调用方 |
+
+## 4. 白盒测试设计
+
+| ID | 模块 | 覆盖点 | 方法 | 预期 |
+|---|---|---|---|---|
+| WB-001 | MOD-001 | 正常输入 | 单元测试 | 返回差 |
+
+## 5. 功能测试设计（开发视角）
+
+| ID | 对应TP | 前置 | 步骤 | 预期 |
+|---|---|---|---|---|
+| DTC-001 | TP-001 | 输入数字 | subtract(5,3) | 2 |
 `;
 
 const STANDARD_PLAN = `# 测试计划
@@ -319,7 +378,29 @@ const STANDARD_PLAN = `# 测试计划
 
 补充边界用例。
 
-${testPlanTraversal(["TC-001", "TC-002"])}`;
+${testPlanCoverage({
+  entries: [
+    ["REQ-001", "REQ / clarification", "TC-001"],
+    ["FP-001", "FP / design-p1", "TC-001"],
+    ["TP-001", "TP / design-p1", "TC-001"],
+    ["TP-002", "TP / design-p1", "TC-002"],
+    ["MOD-001", "MOD / design-p2", "TC-001"],
+    ["IF-001", "IF / design-p2", "TC-001"],
+    ["WB-001", "WB / design-p2", "TC-001"],
+    ["DTC-001", "DTC / design-p2", "TC-001"],
+    ["FIELD-001", "FIELD / design-p2", "TC-001"],
+  ],
+  existence: [
+    ["FP-001", "功能存在", "调用断言结果", "TC-001"],
+    ["MOD-001", "文件存在且可加载", "文件存在性检查 + 导入断言", "TC-001"],
+    ["IF-001", "接口存在", "调用断言结果", "TC-001"],
+    ["FIELD-001", "字段存在", "断言返回值字段", "TC-001"],
+  ],
+  contract: [
+    ["IF-001", "index.js", "函数返回值", "调用方", "TC-001"],
+    ["FIELD-001", "index.js", "返回值", "调用方断言结果", "TC-001"],
+  ],
+})}${testPlanTraversal(["TC-001", "TC-002"])}`;
 
 // ----------------------------------------------------------------------------------- handoff
 
@@ -445,6 +526,7 @@ test("a standard-mode test plan keeps using clarification + design-p1", () => {
   const state = save({ ...stateFor(dir), stage: "test_design" });
   writeFactSource(state, "clarification.md", STANDARD_CLARIFICATION);
   writeFactSource(state, "design-p1.md", STANDARD_P1);
+  writeFactSource(state, "design-p2.md", STANDARD_P2);
   // A stray merged design must not become the registry while the standard sources exist.
   writeFactSource(state, "design-simple.md", `${SIMPLE_DESIGN.replace("TP-002：非法输入", "TP-009：非法输入")}`);
 
@@ -496,6 +578,16 @@ PASS
 ## 6. 代码指纹
 
 abc123
+
+## 7. 计划 vs 实际执行
+
+| TC | 计划 | 实际结果 | 证据ID | 升级ID |
+|---|---|---|---|---|
+| TC-001 | 通过 | 通过 | EV-001 | — |
+
+## 8. 未覆盖/未自动化条目
+
+无。
 `;
 
   const result = validateArtifact("test-report", report, state);

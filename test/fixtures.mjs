@@ -149,6 +149,61 @@ export const feasibilityMd = `# 可行性评估
 `;
 
 /**
+ * §6/§7/§11 of a test plan: design-entry coverage matrix, existence/negative tests and the
+ * contract wiring matrix. `entries` / `existence` / `contract` accept a bare ID or a tuple whose
+ * last element can override the referenced TC.
+ */
+export function testPlanCoverage({
+  entries = [],
+  existence = [],
+  contract = [],
+  tc = "TC-001",
+  evidence = "EV-001",
+} = {}) {
+  const entryRows = entries.map((entry) => {
+    const [id, kindSource = "设计条目", entryTc = tc] = Array.isArray(entry)
+      ? entry
+      : [entry, "设计条目"];
+    return `| ${id} | ${kindSource} | ${entryTc} | ${evidence} 断言覆盖 ${id} |`;
+  });
+  const existenceRows = existence.map((row) => {
+    if (Array.isArray(row)) {
+      const [id, expected = "存在且可观察", method = "自动化断言", rowTc = tc] = row;
+      return `| ${id} | ${expected} | ${method} | ${rowTc} |`;
+    }
+    return `| ${row} | 存在且可观察（缺实现时用例失败） | 自动化存在性/负向断言 | ${tc} |`;
+  });
+  const contractRows = contract.map((row) => {
+    if (Array.isArray(row)) {
+      const [id, producer = "生产端", transport = "传输帧", consumer = "消费端", rowTc = tc] =
+        row;
+      return `| ${id} | ${producer} | ${transport} | ${consumer} | ${rowTc} / ${evidence} |`;
+    }
+    return `| ${row} | 生产端 | 传输帧 | 消费端 | ${tc} / ${evidence} |`;
+  });
+  return [
+    "## 6. 设计条目覆盖矩阵",
+    "",
+    "| 设计条目 | 条目类型/来源 | 对应TC | 证据/断言 |",
+    "|---|---|---|---|",
+    ...entryRows,
+    "",
+    "## 7. 存在性/负向测试",
+    "",
+    "| 条目 | 预期 | 判定方式 | 对应TC |",
+    "|---|---|---|---|",
+    ...existenceRows,
+    "",
+    "## 11. 契约接线矩阵",
+    "",
+    ...(contractRows.length
+      ? ["| 契约项ID | 生产端 | 传输帧 | 消费端 | TC/证据 |", "|---|---|---|---|---|", ...contractRows]
+      : ["不适用：无接口/帧/界面字段。"]),
+    "",
+  ].join("\n");
+}
+
+/**
  * §8–§10 of a test plan: method/heuristic traversal, coverage matrix and exit criteria.
  *
  * Shared by every test-plan fixture so the §8–§10 contract lives in one place. `tcs` only feeds the

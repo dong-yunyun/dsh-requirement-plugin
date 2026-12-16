@@ -565,7 +565,7 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_escalate',
       description:
-        '真人裁决：open 由主控开启；resolve 由主控记录真人决定，可同时关闭/豁免某条评审意见。需求是否取消只由结构化字段 requirementAction 决定（默认 continue；仅显式 cancel 才把需求置为 cancelled），裁决正文 decision 中的“取消/cancel”等字样不影响需求状态。',
+        '真人裁决：open 由主控开启；resolve 由主控记录真人决定，可同时关闭/豁免某条评审意见。需求是否取消只由结构化字段 requirementAction 决定（默认 continue；仅显式 cancel 才把需求置为 cancelled），裁决正文 decision 中的“取消/cancel”等字样不影响需求状态。resolve 时用 acceptedItems 结构化记录真人明确接受/豁免的条目（未覆盖/未自动化/人工走查风险、对应 TC/设计条目等）；未列入 acceptedItems 的条目不算被接受，testing/GA 门禁继续阻断。',
       parameters: params(
         {
           requirementId: requirementIdParam,
@@ -578,6 +578,10 @@ function toolDefinitions(config) {
           requirementAction: enumOf(
             ['continue', 'cancel'],
             '裁决后的需求动作：默认 continue（需求继续）；仅 cancel 会取消需求。正文中的取消/cancel 字样无效。',
+          ),
+          acceptedItems: arr(
+            str(),
+            '真人明确接受/豁免的条目（如 TC-002、UI-001、人工走查等）；未列入的未覆盖/未自动化/人工走查条目仍被门禁阻断',
           ),
           note: str('说明'),
           findingId: str('关联评审意见'),

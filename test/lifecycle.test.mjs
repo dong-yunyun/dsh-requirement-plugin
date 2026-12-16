@@ -51,8 +51,8 @@ const CHECKLIST_IDS = {
   simple_review: ["SM-01", "SM-02", "SM-03", "SM-04", "SM-05", "SM-06", "SM-07", "SM-08", "SM-09", "SM-10", "SM-11"],
   design_p1_review: ["P1-01", "P1-02", "P1-03", "P1-04", "P1-05", "P1-06", "P1-07", "P1-08", "P1-09", "P1-10", "P1-11"],
   design_p2_review: ["P2-01", "P2-02", "P2-03", "P2-04", "P2-05", "P2-06", "P2-07", "P2-08", "P2-09", "P2-10", "P2-11"],
-  code_review: ["CR-01", "CR-02", "CR-03", "CR-04", "CR-05", "CR-06", "CR-07", "CR-08", "CR-09", "CR-10", "CR-11", "CR-12", "CR-13"],
-  test_code_review: ["TR-01", "TR-02", "TR-03", "TR-04", "TR-05"],
+  code_review: ["CR-01", "CR-02", "CR-03", "CR-04", "CR-05", "CR-06", "CR-07", "CR-08", "CR-09", "CR-10", "CR-11", "CR-12", "CR-13", "CR-14"],
+  test_code_review: ["TR-01", "TR-02", "TR-03", "TR-04", "TR-05", "TR-06"],
 };
 
 function reviewChecklist(stage) {
@@ -119,7 +119,7 @@ function requirementId(text) {
 }
 
 // Artifact fixtures shared with the isolation tests.
-import { clarificationMd, feasibilityMd, testPlanTraversal } from "./fixtures.mjs";
+import { clarificationMd, feasibilityMd, testPlanCoverage, testPlanTraversal } from "./fixtures.mjs";
 import { TEMPLATES } from "../lib/constants.js";
 
 const p1Md = `# 第一阶段需求设计
@@ -255,6 +255,12 @@ const p2Md = `# 第二阶段需求设计
 | ID | 模块 | 签名 | 入参 | 出参 | 错误码 |
 |---|---|---|---|---|---|
 | IF-001 | MOD-001 | subtract(a, b) | number, number | number | TypeError（非数字） |
+
+## 3.1 接口契约字段与界面元素清单
+
+| 契约项ID | 类型 | 名称 | 所属接口/帧/界面 | 生产端 | 传输/承载 | 消费端 |
+|---|---|---|---|---|---|---|
+| FIELD-001 | 接口字段 | 返回值 | IF-001 | index.js subtract | 函数返回值 | 调用方与测试 |
 
 ## 4. 代码现状与影响分析
 
@@ -409,7 +415,31 @@ const testPlanMd = `# 测试计划
 
 补充了负数与小数边界；开发视角用例主要覆盖正常与非数字异常。
 
-${testPlanTraversal(["TC-001", "TC-002", "TC-003"])}`;
+${testPlanCoverage({
+  entries: [
+    ["REQ-001", "REQ / clarification", "TC-001"],
+    ["FP-001", "FP / design-p1", "TC-001"],
+    ["TP-001", "TP / design-p1", "TC-001"],
+    ["TP-002", "TP / design-p1", "TC-002"],
+    ["MOD-001", "MOD / design-p2", "TC-001"],
+    ["IF-001", "IF / design-p2", "TC-001"],
+    ["WB-001", "WB / design-p2", "TC-001"],
+    ["WB-002", "WB / design-p2", "TC-002"],
+    ["DTC-001", "DTC / design-p2", "TC-001"],
+    ["DTC-002", "DTC / design-p2", "TC-002"],
+    ["FIELD-001", "FIELD / design-p2", "TC-001"],
+  ],
+  existence: [
+    ["FP-001", "减法功能存在", "调用 subtract 断言结果", "TC-001"],
+    ["MOD-001", "index.js 文件存在且导出 subtract", "import 断言导出函数", "TC-001"],
+    ["IF-001", "接口可调用", "调用 subtract(5,3) 返回数值", "TC-001"],
+    ["FIELD-001", "返回值字段存在", "断言 typeof 结果为 number", "TC-001"],
+  ],
+  contract: [
+    ["IF-001", "index.js subtract", "函数返回值", "调用方断言结果", "TC-001"],
+    ["FIELD-001", "index.js subtract", "返回值", "调用方断言结果数值", "TC-001"],
+  ],
+})}${testPlanTraversal(["TC-001", "TC-002", "TC-003"])}`;
 
 test("full lifecycle reaches GA and records a generic improvement", async () => {
   const project = makeProject();
@@ -756,6 +786,18 @@ PASS
 ## 6. 代码指纹
 
 ${state.codeFingerprint}
+
+## 7. 计划 vs 实际执行
+
+| TC | 计划 | 实际结果 | 证据ID | 升级ID |
+|---|---|---|---|---|
+| TC-001 | 通过 | 通过 | ${testFunctionalEv.id} | — |
+| TC-002 | 通过 | 通过 | ${testFunctionalEv.id} | — |
+| TC-003 | 通过 | 通过 | ${testFunctionalEv.id} | — |
+
+## 8. 未覆盖/未自动化条目
+
+无。
 `;
   await service.artifactAction(project, tester, {
     requirementId: id,

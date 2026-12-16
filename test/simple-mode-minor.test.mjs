@@ -23,7 +23,7 @@ import { validateArtifact } from "../lib/validation.js";
 import { sensitiveTokens, validateGenericItem } from "../lib/improvements.js";
 import { TEMPLATES } from "../lib/constants.js";
 import { sha256 } from "../lib/util.js";
-import { testPlanTraversal } from "./fixtures.mjs";
+import { testPlanCoverage, testPlanTraversal } from "./fixtures.mjs";
 
 const lead = { agent: "req-lead", sessionID: "ses_minor_lead" };
 const clarifier = { agent: "req-clarifier", sessionID: "ses_minor_clarifier" };
@@ -130,7 +130,27 @@ const SIMPLE_PLAN = `# 测试计划
 
 简易模式没有 P2 用例，本套与开发用例做差异说明。
 
-${testPlanTraversal(["TC-001", "TC-002"])}`;
+${testPlanCoverage({
+  entries: [
+    ["REQ-001", "REQ / simple-design", "TC-001"],
+    ["FP-001", "FP / simple-design", "TC-001"],
+    ["TP-001", "TP / simple-design", "TC-001"],
+    ["TP-002", "TP / simple-design", "TC-002"],
+    ["MOD-001", "MOD / simple-design", "TC-001"],
+    ["IF-001", "IF / simple-design", "TC-001"],
+    ["FIELD-001", "FIELD / simple-design", "TC-001"],
+  ],
+  existence: [
+    ["FP-001", "功能存在", "调用断言结果", "TC-001"],
+    ["MOD-001", "文件存在且可加载", "文件存在性检查 + 导入断言", "TC-001"],
+    ["IF-001", "接口存在", "调用断言结果", "TC-001"],
+    ["FIELD-001", "字段存在", "断言返回值字段", "TC-001"],
+  ],
+  contract: [
+    ["IF-001", "src/example.js", "函数返回值", "调用方", "TC-001"],
+    ["FIELD-001", "src/example.js", "返回值", "调用方断言结果", "TC-001"],
+  ],
+})}${testPlanTraversal(["TC-001", "TC-002"])}`;
 
 const TEST_REPORT = `# 测试报告
 
@@ -165,6 +185,17 @@ PASS
 ## 6. 代码指纹
 
 abc123
+
+## 7. 计划 vs 实际执行
+
+| TC | 计划 | 实际结果 | 证据ID | 升级ID |
+|---|---|---|---|---|
+| TC-001 | 通过 | 通过 | EV-001 | — |
+| TC-002 | 通过 | 通过 | EV-001 | — |
+
+## 8. 未覆盖/未自动化条目
+
+无。
 `;
 
 // ------------------------------------------------------------------------------------- AUD-09
@@ -532,6 +563,7 @@ test("AUD-16: validation registries follow executionMode, never file presence", 
   const simpleDir = makeDir();
   const simple = save({ ...stateFor(simpleDir), mode: "simple", stage: "test_design" });
   writeFactSource(simple, "design-simple.md", SIMPLE_DESIGN);
+  writeFactSource(simple, "test-plan.md", SIMPLE_PLAN);
   assert.deepEqual(validateArtifact("test-plan", SIMPLE_PLAN, simple).errors, []);
   assert.ok(
     validateArtifact("test-report", TEST_REPORT, simple).errors.length === 0,

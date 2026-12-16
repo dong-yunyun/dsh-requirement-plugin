@@ -421,7 +421,13 @@ export function briefText(state: RequirementState, role: Role): string {
       instructions.push("代码评审还要确认代码目录根 AGENTS.md 已提交且与项目一致（CR-10）。");
       instructions.push(
         "逐项给证据；CR-11（内聚）、CR-12（耦合）、CR-13（复用）必须引用 dev-report §7「架构与复用」的具体行（模块/职责与行数、依赖方向、复用文件:行号、重复实现检查），只写「合理/已检查」不算证据。",
+        "CR-14：逐个契约项（IF/接口字段/帧字段/界面元素）核对是否真实实现并断言了生产端→传输帧→消费端链路；仅测构造函数/纯函数不算覆盖，未接线即提 blocker/major。",
       );
+      if (stage === "test_code_review") {
+        instructions.push(
+          "测试代码评审按 TR-01..TR-06 逐项核对；必须以测试计划的 §6 设计条目覆盖矩阵、§7 存在性/负向测试、§11 契约接线矩阵为依据，覆盖全部设计条目，不允许只审已实现部分。",
+        );
+      }
     }
   } else if (role === "req-developer") {
     const simple = executionMode(state) === "simple";
@@ -455,6 +461,9 @@ export function briefText(state: RequirementState, role: Role): string {
       );
     }
     instructions.push(
+      "测试设计以设计条目注册表为输入（从上游设计件抽取的 REQ/FP/TP/MOD/IF/WB/DTC/接口契约字段与界面元素）：test-plan 必须有 §6 设计条目覆盖矩阵（全部条目逐条覆盖）、§7 存在性/负向测试、§11 契约接线矩阵（生产端→传输帧→消费端）；缺任一条目/缺存在性用例/缺契约接线都会被校验 error 阻断，不得只覆盖已实现部分。",
+      "契约项（IF/字段/帧字段/界面元素）必须断言端到端链路并对应已有 TC；仅测构造函数/纯函数不算覆盖；设计要求无契约项时 test-plan 写「不适用：无接口/帧/界面字段」。",
+      "未覆盖/未自动化/人工走查/无法测量条目不得只写进风险：test-report 必须有「计划 vs 实际执行」（全部计划 TC 的结果与证据ID）和「未覆盖/未自动化条目」（每行填升级ID ESC-xxx，指向已由真人 req_escalate(action=\"resolve\", acceptedItems=[...]) 解决并明确接受的记录），否则 testing/GA 门禁阻断。",
       "新增自动化测试代码放在测试目录；测试代码评审通过后再执行。",
       "调用 req_verify 执行功能回归；用 req_defect 提缺陷/验证缺陷。",
       "所有缺陷闭环、NFR 有证据后，用 req_artifact 提交 test-report。",
@@ -672,8 +681,10 @@ export function traceabilityMarkdown(state: RequirementState): string {
     testPlan,
     clarification,
     p1,
+    p2,
     simpleDesign || undefined,
     simple ? "simple" : "standard",
+    state,
   );
   const tcs = (tpData.data?.tcs as string[] | undefined) ?? [];
 

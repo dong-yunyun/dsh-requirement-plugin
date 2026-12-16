@@ -260,6 +260,33 @@ function tableCell(value: string): string {
 }
 
 /**
+ * Resolved human escalations and the items explicitly accepted, shown to reviewers/GA.
+ *
+ * A risk waiver only counts when the human ruling listed the accepted item (`acceptedItems`); the
+ * review material carries that record so later review decisions can see what was accepted instead
+ * of inheriting a bare risk sentence.
+ */
+function acceptedEscalationsSection(state: RequirementState): string | undefined {
+  const resolved = (state.escalations ?? []).filter(
+    (escalation) => escalation.status === "resolved",
+  );
+  if (resolved.length === 0) return undefined;
+  return [
+    "## 已接受的升级与豁免（真人裁决）",
+    "",
+    "| 升级ID | 主题 | 裁决 | requirementAction | 明确接受的条目 |",
+    "|---|---|---|---|---|",
+    ...resolved.map(
+      (escalation) =>
+        `| ${escalation.id} | ${tableCell(escalation.topic)} | ${tableCell(escalation.decision ?? "")} | ${escalation.requirementAction ?? "continue"} | ${tableCell((escalation.acceptedItems ?? []).join("、") || "（无结构化接受条目）")} |`,
+    ),
+    "",
+    "> 只有 `acceptedItems` 中明确列出的条目才视为被真人接受/豁免；未列入的未覆盖/未自动化/人工走查条目仍会被门禁阻断。",
+    "",
+  ].join("\n");
+}
+
+/**
  * Existing generic improvements, shown to the GA analyst so a new session reuses an existing ID
  * instead of filing a duplicate. The analyst reports the reuse through `mergeInto`.
  */
@@ -372,6 +399,9 @@ export function buildReviewMaterial(
     ].join("\n"),
   );
 
+  const acceptedSection = acceptedEscalationsSection(state);
+  if (acceptedSection) blocks.push(acceptedSection);
+
   const baseline = reviewerBaseline(state, reviewer);
   if (baseline) {
     blocks.push(
@@ -407,6 +437,16 @@ export function buildReviewMaterial(
     blocks.push(section("验证证据（req_verify 记录）", evidenceSection(state)));
   }
   if (stage === "test_code_review") {
+    blocks.push(
+      [
+        "## 测试设计评审依据（设计清单）",
+        "",
+        "- 必须按测试计划的 §6 设计条目覆盖矩阵、§7 存在性/负向测试、§11 契约接线矩阵逐项核对全部设计条目，不允许只审已实现的部分。",
+        "- 每个契约项（IF/接口字段/帧字段/界面元素）必须有生产端→传输帧→消费端端到端断言；仅测构造函数/纯函数不算覆盖。",
+        "- 测试计划中的未自动化/人工走查/无法测量条目必须关联已 resolved 且 acceptedItems 明确接受的升级；否则不得批准。",
+        "",
+      ].join("\n"),
+    );
     sources.push("git diff(base..HEAD) -- 测试文件", "git diff --name-only");
     blocks.push(section("测试代码改动（仅测试文件）", codeDiff(state, true)));
     // TR-03 asks whether product code was touched during the test phase; answering it needs the

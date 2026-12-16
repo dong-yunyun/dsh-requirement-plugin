@@ -1,5 +1,6 @@
 import type {
   ArtifactKind,
+  Escalation,
   ExecutionMode,
   RequirementState,
   Severity,
@@ -15,10 +16,21 @@ import {
   extractIds,
   findSection,
   normalizeTitle,
+  parseAllTables,
   parseFirstTable,
   parseSections,
+  tableCell as cell,
   tableRows,
 } from "./util.js";
+import {
+  buildDesignRegistry,
+  CONTRACT_ENTRY_KINDS,
+  entriesOfKinds,
+  EXISTENCE_ENTRY_KINDS,
+  extractDesignIds,
+  isValidDesignId,
+  type DesignRegistry,
+} from "./design-registry.js";
 import { readArtifact, evidenceById } from "./store.js";
 
 export interface ValidationResult {
@@ -84,13 +96,6 @@ function requireTable(
     out.errors.push(`${label} 表格没有数据行`);
   }
   return table.rows;
-}
-
-function cell(row: Record<string, string>, name: string): string {
-  const key = Object.keys(row).find(
-    (header) => normalizeTitle(header).includes(normalizeTitle(name)),
-  );
-  return key ? row[key] : "";
 }
 
 function checkAmbiguity(markdown: string, out: ValidationResult): void {
@@ -265,19 +270,6 @@ function scopeItemKeys(item: string): string[] {
 
 function isScopePlaceholder(value: string): boolean {
   return SCOPE_PLACEHOLDER.test(value.trim().replace(/[。；;，,\s]+$/, ""));
-}
-
-function parseAllTables(body: string): MarkdownTable[] {
-  const lines = body.replace(/\r\n/g, "\n").split("\n");
-  const tables: MarkdownTable[] = [];
-  for (let index = 0; index < lines.length; index += 1) {
-    if (!lines[index].trim().startsWith("|")) continue;
-    const start = index;
-    while (index < lines.length && lines[index].trim().startsWith("|")) index += 1;
-    const table = parseFirstTable(lines.slice(start, index).join("\n"));
-    if (table) tables.push(table);
-  }
-  return tables;
 }
 
 function findTable(
@@ -820,6 +812,8 @@ export interface ClarificationData {
   notDoCapabilities: string[];
   /** Per-angle not-do rows of §10.1, the richer source for design inheritance checks. */
   angleNotDo: ScopeAngleNotDo[];
+  /** Design-entry registry extracted from this deliverable (shared with downstream validators). */
+  designRegistry: DesignRegistry;
 }
 
 /** Every §「功能需求」/「基线需求」 section, in document order (multiple tables/sections merge). */
@@ -1089,6 +1083,7 @@ export function validateClarification(
       .filter((candidate) => candidate.verdict === "不做" || candidate.verdict === "下期")
       .map((candidate) => candidate.name),
     angleNotDo: scopeBounding.angleRows,
+    designRegistry: buildDesignRegistry({ mode: "standard", clarificationMarkdown: markdown }),
   } satisfies ClarificationData;
   return out;
 }
@@ -1200,6 +1195,7 @@ export interface P1Data {
   tps: string[];
   nfrIndicators: string[];
   stateTransitions: StateTransition[];
+  designRegistry: DesignRegistry;
 }
 
 export function validateP1(
@@ -1385,7 +1381,13 @@ export function validateP1(
     missingSection: "list",
   });
 
-  out.data = { fps, tps, nfrIndicators, stateTransitions } satisfies P1Data;
+  const designRegistry = buildDesignRegistry({
+    mode: "standard",
+    clarificationMarkdown,
+    p1Markdown: markdown,
+  });
+  out.errors.push(...designRegistry.errors);
+  out.data = { fps, tps, nfrIndicators, stateTransitions, designRegistry } satisfies P1Data;
   return out;
 }
 
@@ -1394,6 +1396,7 @@ export interface P2Data {
   wbs: string[];
   dtcs: string[];
   nfrIndicators: string[];
+  designRegistry: DesignRegistry;
 }
 
 export function validateP2(
@@ -1590,7 +1593,14 @@ export function validateP2(
     missingSection: "once",
   });
 
-  out.data = { mods, wbs, dtcs, nfrIndicators } satisfies P2Data;
+  const designRegistry = buildDesignRegistry({
+    mode: "standard",
+    clarificationMarkdown,
+    p1Markdown,
+    p2Markdown: markdown,
+  });
+  out.errors.push(...designRegistry.errors);
+  out.data = { mods, wbs, dtcs, nfrIndicators, designRegistry } satisfies P2Data;
   return out;
 }
 
@@ -1603,6 +1613,7 @@ export interface SimpleDesignData {
   fps: string[];
   tps: string[];
   nfrIndicators: string[];
+  designRegistry: DesignRegistry;
 }
 
 /**
@@ -1763,11 +1774,14 @@ export function validateSimpleDesign(markdown: string): ValidationResult {
   checkSimpleDesignAngles(markdown, out);
   checkSimpleDesignScopeInheritance(markdown, out);
 
+  const designRegistry = buildDesignRegistry({ mode: "simple", simpleDesignMarkdown: markdown });
+  out.errors.push(...designRegistry.errors);
   out.data = {
     requirements,
     fps: extractIds(markdown, "FP"),
     tps: extractIds(markdown, "TP"),
     nfrIndicators,
+    designRegistry,
   } satisfies SimpleDesignData;
   return out;
 }
@@ -1825,65 +1839,229 @@ export interface TestPlanData {
   tcs: string[];
   coveredTps: string[];
   coveredReqs: string[];
+  coveredFps: string[];
+  designRegistry: DesignRegistry;
 }
 
 interface TestRegistry {
   requirements: string[];
   tps: string[];
   nfrIndicators: string[];
+  registry: DesignRegistry;
 }
 
 /**
- * The REQ/TP/NFR registry a test artifact is checked against, chosen by execution mode alone.
+ * The REQ/TP/NFR registry plus the full design-entry registry a test artifact is checked against,
+ * chosen by execution mode alone.
  *
- * Standard mode derives it from `clarification` (REQ + NFR) and `design-p1` (TP). Simple mode has
- * neither file: the merged `simple-design` carries both the REQ table and the FP→TP table, so it is
- * the registry source there. The mode is passed in from `executionMode(state)`; it is never inferred
- * from which file happens to exist. The rules themselves are untouched: unknown TP/REQ still fail.
+ * Standard mode derives it from `clarification` (REQ + NFR), `design-p1` (FP/TP) and `design-p2`
+ * (MOD/IF/WB/DTC/contract items). Simple mode has none of those files: the merged `simple-design`
+ * carries the REQ table, the FP→TP table, the module table and the contract table, so it is the
+ * registry source there. The mode is passed in from `executionMode(state)`; it is never inferred
+ * from which file happens to exist.
  */
 function testRegistry(
   clarificationMarkdown: string,
   p1Markdown: string,
+  p2Markdown: string,
   simpleDesignMarkdown: string | undefined,
   mode: ExecutionMode,
 ): TestRegistry {
+  const registry = buildDesignRegistry({
+    mode,
+    clarificationMarkdown,
+    p1Markdown,
+    p2Markdown,
+    simpleDesignMarkdown,
+  });
+  const requirements = entriesOfKinds(registry, ["REQ"]).map((entry) => entry.id);
+  const tps = entriesOfKinds(registry, ["TP"]).map((entry) => entry.id);
+  let nfrIndicators: string[] = [];
   if (mode === "simple") {
     const simple = validateSimpleDesign(simpleDesignMarkdown ?? "");
-    return {
-      requirements: (simple.data?.requirements as string[] | undefined) ?? [],
-      tps: (simple.data?.tps as string[] | undefined) ?? [],
-      nfrIndicators: (simple.data?.nfrIndicators as string[] | undefined) ?? [],
-    };
+    nfrIndicators = (simple.data?.nfrIndicators as string[] | undefined) ?? [];
+  } else {
+    const clarification = validateClarification(clarificationMarkdown);
+    nfrIndicators = (clarification.data?.nfrIndicators as string[] | undefined) ?? [];
   }
-  const clarification = validateClarification(clarificationMarkdown);
-  const p1 = validateP1(p1Markdown, clarificationMarkdown);
-  return {
-    requirements: (clarification.data?.requirements as string[] | undefined) ?? [],
-    tps: (p1.data?.tps as string[] | undefined) ?? [],
-    nfrIndicators: (clarification.data?.nfrIndicators as string[] | undefined) ?? [],
-  };
+  return { requirements, tps, nfrIndicators, registry };
 }
 
 /**
- * Error text when the mode's registry deliverable is missing.
+ * Error texts when one of the mode's registry deliverables is missing.
  *
  * Standard mode must fail loudly instead of quietly validating against a stray `simple-design`;
- * simple mode must say which merged design is absent. Returns `undefined` when the source is there.
+ * simple mode must say which merged design is absent. Returns an empty list when all sources exist.
  */
-function missingRegistrySource(
+function missingRegistrySources(
   mode: ExecutionMode,
   clarificationMarkdown: string,
   p1Markdown: string,
+  p2Markdown: string,
   simpleDesignMarkdown: string | undefined,
-): string | undefined {
+): string[] {
   if (mode === "simple") {
     return (simpleDesignMarkdown ?? "").trim().length > 0
-      ? undefined
-      : "缺少简易设计交付件（simple-design），无法确定测试注册表。";
+      ? []
+      : ["缺少简易设计交付件（simple-design），无法确定测试注册表。"];
   }
-  return clarificationMarkdown.trim().length > 0 || p1Markdown.trim().length > 0
-    ? undefined
-    : "缺少标准交付件（clarification / design-p1）：标准模式不能改用 simple-design 充当测试注册表。";
+  const missing: string[] = [];
+  if (!clarificationMarkdown.trim()) {
+    missing.push("缺少标准交付件：clarification（功能需求表）；标准模式不能改用 simple-design 充当测试注册表。");
+  }
+  if (!p1Markdown.trim()) {
+    missing.push("缺少标准交付件：design-p1（功能点/测试点表）；标准模式不能改用 simple-design 充当测试注册表。");
+  }
+  if (!p2Markdown.trim()) {
+    missing.push("缺少标准交付件：design-p2（模块/接口/白盒/契约条目表）；标准模式不能改用 simple-design 充当测试注册表。");
+  }
+  if (missing.length === 3) {
+    return [
+      "缺少标准交付件（clarification / design-p1 / design-p2）：标准模式不能改用 simple-design 充当测试注册表。",
+    ];
+  }
+  return missing;
+}
+
+/** Human-accepted escalation helpers shared by test-report validation, gates and review material. */
+const RISK_KEYWORD_PATTERN =
+  /未自动化|未自动验证|人工走查|无法测量|待人工确认|人工确认|人工验收|人工核验|无浏览器/;
+
+function normalizeAcceptanceText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[\s`*_#>|,，。；;：:、（）()\-—–/\\]+/g, "");
+}
+
+/**
+ * Whether one resolved escalation explicitly accepts the given item/risk text.
+ *
+ * Acceptance is structured (`acceptedItems`): a resolved-but-unspecified ruling accepts nothing.
+ * Matching is normalized substring against each accepted item, so either the item ID (`TC-001`,
+ * `UI-001`) or the risk label (`人工走查`) can be listed.
+ */
+export function escalationAcceptsText(
+  escalation: Escalation | undefined,
+  text: string,
+): boolean {
+  if (!escalation || escalation.status !== "resolved") return false;
+  const target = normalizeAcceptanceText(text);
+  if (!target) return false;
+  const accepted = (escalation.acceptedItems ?? [])
+    .map((item) => normalizeAcceptanceText(String(item)))
+    .filter((item) => item.length >= 2 || item === "*");
+  if (accepted.length === 0) return false;
+  return accepted.some(
+    (item) =>
+      item === "*" ||
+      item === "全部" ||
+      target.includes(item) ||
+      item.includes(target),
+  );
+}
+
+/** Resolved escalations that carry at least one explicitly accepted item. */
+export function acceptedEscalations(state: RequirementState): Escalation[] {
+  return (state.escalations ?? []).filter(
+    (escalation) =>
+      escalation.status === "resolved" && (escalation.acceptedItems?.length ?? 0) > 0,
+  );
+}
+
+function escalationIdsIn(text: string): string[] {
+  return [...new Set([...text.matchAll(/\bESC-\d{3}\b/g)].map((match) => match[0]))];
+}
+
+function checkAcceptedEscalation(
+  state: RequirementState | undefined,
+  escalationId: string,
+  texts: string[],
+  label: string,
+  out: ValidationResult,
+): Escalation | undefined {
+  const escalation = state?.escalations?.find((entry) => entry.id === escalationId);
+  if (!escalation) {
+    out.errors.push(`${label} 引用的升级 ${escalationId} 不存在。`);
+    return undefined;
+  }
+  if (escalation.status !== "resolved") {
+    out.errors.push(`${label} 引用的升级 ${escalationId} 尚未由真人解决（当前 ${escalation.status}）。`);
+    return undefined;
+  }
+  if (!texts.some((text) => escalationAcceptsText(escalation, text))) {
+    out.errors.push(
+      `${label} 关联的升级 ${escalationId} 未在 resolved 时通过 acceptedItems 明确接受该项；请在 req_escalate(action="resolve", acceptedItems=[...]) 中列出被接受的条目，否则不得放行：${(texts[0] ?? "").slice(0, 100)}`,
+    );
+    return undefined;
+  }
+  return escalation;
+}
+
+/** Any line mentioning an unautomated / manual-walkthrough / unmeasurable risk needs an accepted escalation. */
+function checkRiskEscalationLine(
+  state: RequirementState | undefined,
+  line: string,
+  label: string,
+  out: ValidationResult,
+): void {
+  const ids = escalationIdsIn(line);
+  if (ids.length === 0) {
+    out.errors.push(
+      `${label}包含未自动验证/人工走查/无法测量等风险条目但未关联已解决且明确接受的升级记录（ESC-xxx）：${line.trim().slice(0, 120)}。风险不得默认转嫁验收人；请先通过 req_escalate(action="resolve", acceptedItems=[...]) 由真人明确接受该项。`,
+    );
+    return;
+  }
+  for (const id of ids) {
+    const escalation = state?.escalations?.find((entry) => entry.id === id);
+    if (!escalation) {
+      out.errors.push(`${label}引用的升级 ${id} 不存在。`);
+      continue;
+    }
+    if (escalation.status !== "resolved") {
+      out.errors.push(`${label}引用的升级 ${id} 尚未由真人解决（当前 ${escalation.status}）。`);
+      continue;
+    }
+    if (!escalationAcceptsText(escalation, line)) {
+      out.errors.push(
+        `${label}关联的升级 ${id} 未在 resolved 时通过 acceptedItems 明确接受该项：${line.trim().slice(0, 120)}。`,
+      );
+    }
+  }
+}
+
+type ExecutionOutcome = "pass" | "fail" | "not_run" | "unknown";
+
+function executionOutcome(status: string): ExecutionOutcome {
+  const value = status.trim();
+  if (/^(通过|pass|passed|ok)$/i.test(value)) return "pass";
+  if (/^(失败|fail|failed)$/i.test(value)) return "fail";
+  if (/^(未执行|未运行|未覆盖|未自动化|not\s*run|not\s*executed|unexecuted|skipped?)$/i.test(value)) {
+    return "not_run";
+  }
+  return "unknown";
+}
+
+/** Lines of a report outside the given level-2 sections. */
+function linesOutsideSections(markdown: string, sectionNames: string[]): string[] {
+  const wanted = sectionNames.map(normalizeTitle);
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const kept: string[] = [];
+  let skipping = false;
+  for (const line of lines) {
+    const heading = /^##\s+(.+?)\s*$/.exec(line);
+    if (heading) {
+      const normalized = normalizeTitle(heading[1]);
+      skipping = wanted.some(
+        (name) =>
+          normalized === name ||
+          normalized.startsWith(name) ||
+          normalized.includes(name),
+      );
+      continue;
+    }
+    if (!skipping) kept.push(line);
+  }
+  return kept;
 }
 
 /** Fixed test-method catalogue (§8.1): every method must appear in the traversal table. */
@@ -2008,8 +2186,10 @@ export function validateTestPlan(
   markdown: string,
   clarificationMarkdown: string,
   p1Markdown: string,
+  p2Markdown: string,
   simpleDesignMarkdown: string | undefined,
   mode: ExecutionMode,
+  state?: RequirementState,
 ): ValidationResult {
   const out = result();
   requireSections(
@@ -2022,6 +2202,9 @@ export function validateTestPlan(
       { label: "测试方法与启发式遍历" },
       { label: "覆盖矩阵与缺口" },
       { label: "退出准则与风险" },
+      { label: "设计条目覆盖矩阵" },
+      { label: "存在性/负向测试" },
+      { label: "契约接线矩阵" },
     ],
     out,
   );
@@ -2032,22 +2215,29 @@ export function validateTestPlan(
     checkMethodTraversal(traversal.body, out);
     checkHeuristicTraversal(traversal.body, out);
   }
-  const missingSource = missingRegistrySource(
+  for (const message of missingRegistrySources(
     mode,
     clarificationMarkdown,
     p1Markdown,
+    p2Markdown,
     simpleDesignMarkdown,
-  );
-  if (missingSource) out.errors.push(missingSource);
-  const registry = testRegistry(
+  )) {
+    out.errors.push(message);
+  }
+  const registryResult = testRegistry(
     clarificationMarkdown,
     p1Markdown,
+    p2Markdown,
     simpleDesignMarkdown,
     mode,
   );
-  const requirements = registry.requirements;
-  const nfrIndicators = registry.nfrIndicators;
-  const tps = registry.tps;
+  const designRegistry = registryResult.registry;
+  out.errors.push(...designRegistry.errors);
+  const requirements = registryResult.requirements;
+  const nfrIndicators = registryResult.nfrIndicators;
+  const tps = registryResult.tps;
+  const fps = entriesOfKinds(designRegistry, ["FP"]).map((entry) => entry.id);
+  const registryIds = new Set(designRegistry.entries.map((entry) => entry.id));
 
   const rows = requireTable(
     markdown,
@@ -2057,21 +2247,30 @@ export function validateTestPlan(
     out,
   );
   const tcs: string[] = [];
+  const tcSet = new Set<string>();
   const coveredTps: string[] = [];
   const coveredReqs: string[] = [];
+  const coveredFps: string[] = [];
   for (const row of rows) {
     const id = cell(row, "ID").trim();
     if (!/^TC-\d{3}$/.test(id)) {
       out.errors.push(`测试用例 ID 非法：${id || "(空)"}，期望 TC-001。`);
       continue;
     }
+    if (tcSet.has(id)) {
+      out.errors.push(`测试用例 ID 重复：${id}。`);
+      continue;
+    }
+    tcSet.add(id);
     tcs.push(id);
-    const refs = cell(row, "对应TP/REQ");
+    const refs = cell(row, "对应TP/REQ") || cell(row, "对应TP/REQ/FP");
     const tpRefs = extractIds(refs, "TP");
     const reqRefs = extractIds(refs, "REQ");
+    const fpRefs = extractIds(refs, "FP");
     coveredTps.push(...tpRefs);
     coveredReqs.push(...reqRefs);
-    if (tpRefs.length === 0 && reqRefs.length === 0) {
+    coveredFps.push(...fpRefs);
+    if (tpRefs.length === 0 && reqRefs.length === 0 && fpRefs.length === 0) {
       out.errors.push(`测试用例 ${id} 未关联 TP 或 REQ。`);
     }
     for (const ref of tpRefs) {
@@ -2080,6 +2279,9 @@ export function validateTestPlan(
     for (const ref of reqRefs) {
       if (!requirements.includes(ref)) out.errors.push(`测试用例 ${id} 引用了不存在的需求 ${ref}。`);
     }
+    for (const ref of fpRefs) {
+      if (!fps.includes(ref)) out.errors.push(`测试用例 ${id} 引用了不存在的功能点 ${ref}。`);
+    }
     if (!cell(row, "预期").trim()) out.errors.push(`测试用例 ${id} 缺少预期结果。`);
   }
   for (const tp of tps) {
@@ -2087,6 +2289,239 @@ export function validateTestPlan(
   }
   for (const req of requirements) {
     if (!coveredReqs.includes(req)) out.errors.push(`需求 ${req} 没有被任何测试用例覆盖。`);
+  }
+  // FP coverage: a direct TC reference to the FP, or a covered TP that points at the FP.
+  const coveredFpSet = new Set(coveredFps);
+  for (const tp of coveredTps) {
+    const tpEntry = designRegistry.entries.find((entry) => entry.id === tp);
+    for (const ref of tpEntry?.refs ?? []) {
+      if (fps.includes(ref)) coveredFpSet.add(ref);
+    }
+  }
+  for (const fp of fps) {
+    if (!coveredFpSet.has(fp)) {
+      out.errors.push(`功能点 ${fp} 没有被任何测试用例覆盖（直接引用 FP 或经 TP 覆盖）。`);
+    }
+  }
+
+  // --------------------------------------------------- §6 design-entry coverage matrix
+  const matrixSection = findSection(markdown, ["设计条目覆盖矩阵"]);
+  if (matrixSection) {
+    const table = parseFirstTable(matrixSection.body);
+    if (!table) {
+      out.errors.push("设计条目覆盖矩阵 缺少 Markdown 表格（设计条目 | 条目类型/来源 | 对应TC | 证据/断言）。");
+    } else {
+      for (const header of ["设计条目", "条目类型/来源", "对应TC", "证据/断言"]) {
+        if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
+          out.errors.push(`设计条目覆盖矩阵 表格缺少列：${header}`);
+        }
+      }
+      const covered = new Set<string>();
+      table.rows.forEach((row, index) => {
+        const entryText = cell(row, "设计条目");
+        const entryIds = extractDesignIds(entryText);
+        if (entryIds.length === 0) {
+          out.errors.push(
+            `设计条目覆盖矩阵 第 ${index + 1} 行缺少可识别的设计条目 ID（${entryText || "(空)"}）。`,
+          );
+          return;
+        }
+        if (!cell(row, "条目类型/来源").trim()) {
+          out.errors.push(`设计条目覆盖矩阵 ${entryIds.join("、")} 缺少条目类型/来源。`);
+        }
+        const tcRefs = extractIds(cell(row, "对应TC"), "TC");
+        if (tcRefs.length === 0) {
+          out.errors.push(`设计条目覆盖矩阵 ${entryIds.join("、")} 缺少对应 TC。`);
+        }
+        for (const tc of tcRefs) {
+          if (!tcSet.has(tc)) {
+            out.errors.push(`设计条目覆盖矩阵 引用了不存在的测试用例 ${tc}。`);
+          }
+        }
+        if (cell(row, "证据/断言").trim().length < 2) {
+          out.errors.push(`设计条目覆盖矩阵 ${entryIds.join("、")} 缺少证据/断言。`);
+        }
+        for (const id of entryIds) {
+          if (!isValidDesignId(id)) {
+            out.errors.push(`设计条目覆盖矩阵 编号格式非法：${id}。`);
+            continue;
+          }
+          if (!registryIds.has(id)) {
+            out.errors.push(`设计条目覆盖矩阵 引用了不存在的设计条目 ${id}（孤儿引用）。`);
+            continue;
+          }
+          covered.add(id);
+        }
+      });
+      const missingEntries = designRegistry.entries.filter((entry) => !covered.has(entry.id));
+      if (missingEntries.length > 0) {
+        out.errors.push(
+          `设计条目覆盖矩阵缺少设计条目：${missingEntries.map((entry) => entry.id).join("、")}。每条设计条目（REQ/FP/TP/MOD/IF/WB/DTC/字段/帧/UI）至少一个测试用例/证据，缺项阻断；不得只覆盖已实现部分。`,
+        );
+      }
+      if (covered.size !== designRegistry.entries.length) {
+        out.errors.push(
+          `设计条目覆盖计数不一致：注册表共 ${designRegistry.entries.length} 条，覆盖矩阵有效覆盖 ${covered.size} 条（${designRegistry.entries.length - covered.size} 条未覆盖）。`,
+        );
+      }
+    }
+  }
+
+  // ------------------------------------------- §7 existence / negative test matrix
+  const existenceSection = findSection(markdown, ["存在性/负向测试"]);
+  if (existenceSection) {
+    const table = parseFirstTable(existenceSection.body);
+    if (!table) {
+      out.errors.push("存在性/负向测试 缺少 Markdown 表格（条目 | 预期 | 判定方式 | 对应TC）。");
+    } else {
+      for (const header of ["条目", "预期", "判定方式", "对应TC"]) {
+        if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
+          out.errors.push(`存在性/负向测试 表格缺少列：${header}`);
+        }
+      }
+      const coveredExistence = new Set<string>();
+      table.rows.forEach((row, index) => {
+        const entryIds = extractDesignIds(cell(row, "条目"));
+        if (entryIds.length === 0) {
+          out.errors.push(
+            `存在性/负向测试 第 ${index + 1} 行缺少可识别的设计条目 ID（${cell(row, "条目") || "(空)"}）。`,
+          );
+          return;
+        }
+        if (cell(row, "预期").trim().length < 2) {
+          out.errors.push(`存在性/负向测试 ${entryIds.join("、")} 缺少预期结果。`);
+        }
+        if (cell(row, "判定方式").trim().length < 2) {
+          out.errors.push(`存在性/负向测试 ${entryIds.join("、")} 缺少判定方式。`);
+        }
+        const tcRefs = extractIds(cell(row, "对应TC"), "TC");
+        if (tcRefs.length === 0) {
+          out.errors.push(`存在性/负向测试 ${entryIds.join("、")} 缺少对应 TC。`);
+        }
+        for (const tc of tcRefs) {
+          if (!tcSet.has(tc)) {
+            out.errors.push(`存在性/负向测试 引用了不存在的测试用例 ${tc}。`);
+          }
+        }
+        for (const id of entryIds) {
+          if (!isValidDesignId(id)) {
+            out.errors.push(`存在性/负向测试 编号格式非法：${id}。`);
+            continue;
+          }
+          if (!registryIds.has(id)) {
+            out.errors.push(`存在性/负向测试 引用了不存在的设计条目 ${id}（孤儿引用）。`);
+            continue;
+          }
+          coveredExistence.add(id);
+        }
+      });
+      const requiredExistence = entriesOfKinds(designRegistry, EXISTENCE_ENTRY_KINDS);
+      const missingExistence = requiredExistence.filter((entry) => !coveredExistence.has(entry.id));
+      if (missingExistence.length > 0) {
+        out.errors.push(
+          `存在性/负向测试缺少条目：${missingExistence.map((entry) => entry.id).join("、")}。设计存在但当前实现可能缺失的条目（文件/模块、路由/接口、资源、字段/帧字段、界面元素、点击响应等）必须设计存在性/负向测试；缺实现时测试必须失败。`,
+        );
+      }
+    }
+  }
+
+  // --------------------------------------------- §11 contract wiring matrix
+  const contractEntries = entriesOfKinds(designRegistry, CONTRACT_ENTRY_KINDS);
+  const contractSection = findSection(markdown, ["契约接线矩阵"]);
+  if (contractSection) {
+    if (contractEntries.length === 0) {
+      if (
+        !/不适用/.test(contractSection.body) ||
+        !/(无接口|无帧|无界面|无契约)/.test(contractSection.body)
+      ) {
+        out.errors.push(
+          "契约接线矩阵：设计要求未声明任何接口/字段/帧/界面元素时，必须显式写「不适用：无接口/帧/界面字段」。",
+        );
+      }
+    } else {
+      const table = parseFirstTable(contractSection.body);
+      if (!table) {
+        out.errors.push(
+          "契约接线矩阵 缺少 Markdown 表格（契约项ID | 生产端 | 传输帧 | 消费端 | TC/证据）。",
+        );
+      } else {
+        for (const header of ["契约项ID", "生产端", "传输帧", "消费端", "TC/证据"]) {
+          if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
+            out.errors.push(`契约接线矩阵 表格缺少列：${header}`);
+          }
+        }
+        const coveredContract = new Set<string>();
+        table.rows.forEach((row, index) => {
+          const id =
+            cell(row, "契约项ID").trim() || cell(row, "ID").trim();
+          if (!id) {
+            out.errors.push(`契约接线矩阵 第 ${index + 1} 行缺少契约项 ID。`);
+            return;
+          }
+          if (!isValidDesignId(id)) {
+            out.errors.push(`契约接线矩阵 编号格式非法：${id}。`);
+            return;
+          }
+          const entry = designRegistry.entries.find((item) => item.id === id);
+          if (!entry || !CONTRACT_ENTRY_KINDS.includes(entry.kind)) {
+            out.errors.push(`契约接线矩阵 引用了不存在的契约项 ${id}（孤儿引用）。`);
+            return;
+          }
+          const endpoints: Array<[string, string]> = [
+            ["生产端", cell(row, "生产端").trim()],
+            ["传输帧", cell(row, "传输帧").trim()],
+            ["消费端", cell(row, "消费端").trim()],
+          ];
+          for (const [label, value] of endpoints) {
+            if (!value || /^(—|-|无|待定|n\/a)$/i.test(value)) {
+              out.errors.push(
+                `契约接线矩阵 ${id} 缺少${label}；必须断言生产端→传输帧→消费端的端到端链路，仅测构造函数/纯函数不算覆盖。`,
+              );
+            }
+          }
+          const tcRefs = extractIds(cell(row, "TC/证据"), "TC");
+          if (tcRefs.length === 0) {
+            out.errors.push(`契约接线矩阵 ${id} 缺少对应 TC（TC/证据列必须引用测试用例）。`);
+          }
+          for (const tc of tcRefs) {
+            if (!tcSet.has(tc)) {
+              out.errors.push(`契约接线矩阵 ${id} 引用了不存在的测试用例 ${tc}。`);
+            }
+          }
+          coveredContract.add(id);
+        });
+        const missingContract = contractEntries.filter((entry) => !coveredContract.has(entry.id));
+        if (missingContract.length > 0) {
+          out.errors.push(
+            `契约接线矩阵缺少契约项：${missingContract.map((entry) => entry.id).join("、")}。每个接口/字段/帧字段/界面元素至少一行生产端→传输帧→消费端断言/证据，并对应已有 TC。`,
+          );
+        }
+      }
+    }
+  }
+
+  // IMP-0024 mechanical precheck: no orphan IDs and no malformed IDs anywhere in the plan.
+  for (const rawId of extractDesignIds(markdown)) {
+    if (!isValidDesignId(rawId)) {
+      out.errors.push(`测试计划引用了编号格式非法的设计条目：${rawId}（应为 前缀-3 位数字）。`);
+    } else if (!registryIds.has(rawId)) {
+      out.errors.push(`测试计划引用了不存在的设计条目 ${rawId}（孤儿引用）。`);
+    }
+  }
+  const tcTokens = new Set<string>();
+  for (const match of markdown.matchAll(/\bTC-\d+\b/g)) tcTokens.add(match[0]);
+  for (const id of tcTokens) {
+    if (!/^TC-\d{3}$/.test(id)) {
+      out.errors.push(`测试计划引用了编号格式非法的测试用例：${id}（应为 TC-3 位数字）。`);
+    } else if (!tcSet.has(id)) {
+      out.errors.push(`测试计划引用了不存在的测试用例 ${id}（孤儿引用）。`);
+    }
+  }
+
+  // Risks that say "unautomated / manual walkthrough" must be accepted by a human escalation.
+  for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
+    if (!RISK_KEYWORD_PATTERN.test(line)) continue;
+    checkRiskEscalationLine(state, line, "测试计划", out);
   }
 
   const nfrPlan = sectionText(markdown, ["NFR 验证方案", "NFR验证", "非功能验证"]);
@@ -2108,7 +2543,13 @@ export function validateTestPlan(
     out.errors.push("必须说明与开发视角用例的差异（标准模式 P2 用例 / 简易模式简易设计的 FP→TP），证明独立设计。");
   }
 
-  out.data = { tcs, coveredTps: [...new Set(coveredTps)], coveredReqs: [...new Set(coveredReqs)] } satisfies TestPlanData;
+  out.data = {
+    tcs,
+    coveredTps: [...new Set(coveredTps)],
+    coveredReqs: [...new Set(coveredReqs)],
+    coveredFps: [...new Set(coveredFpSet)],
+    designRegistry,
+  } satisfies TestPlanData;
   return out;
 }
 
@@ -2127,6 +2568,8 @@ export function validateTestReport(
       { label: "NFR 验证结果" },
       { label: "最终结论" },
       { label: "代码指纹" },
+      { label: "计划 vs 实际执行" },
+      { label: "未覆盖/未自动化条目" },
     ],
     out,
   );
@@ -2140,38 +2583,219 @@ export function validateTestReport(
       : (readArtifact(state.controlDir, state.id, "clarification") ?? "");
   const p1Markdown =
     mode === "simple" ? "" : (readArtifact(state.controlDir, state.id, "design-p1") ?? "");
+  const p2Markdown =
+    mode === "simple" ? "" : (readArtifact(state.controlDir, state.id, "design-p2") ?? "");
   const simpleDesignMarkdown =
     mode === "simple"
       ? (readArtifact(state.controlDir, state.id, "simple-design") ?? undefined)
       : undefined;
-  const missingSource = missingRegistrySource(
+  for (const message of missingRegistrySources(
     mode,
     clarificationMarkdown,
     p1Markdown,
+    p2Markdown,
     simpleDesignMarkdown,
-  );
-  if (missingSource) out.errors.push(missingSource);
+  )) {
+    out.errors.push(message);
+  }
   const testPlan = validateTestPlan(
     testPlanMarkdown,
     clarificationMarkdown,
     p1Markdown,
+    p2Markdown,
     simpleDesignMarkdown,
     mode,
+    state,
   );
   const tcs = (testPlan.data?.tcs as string[] | undefined) ?? [];
+  const acceptedTcs = new Set<string>();
+
+  // ------------------------------ 未覆盖/未自动化条目: each row needs a human-accepted escalation
+  const uncoveredSection = findSection(markdown, ["未覆盖/未自动化条目"]);
+  if (uncoveredSection) {
+    const body = uncoveredSection.body.trim();
+    const firstLine = body.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
+    const table = parseFirstTable(body);
+    const emptyBody =
+      !body || (!body.includes("|") && /^(无|暂无|none|—|-)[。.]?$/i.test(firstLine));
+    if (!table && !emptyBody) {
+      out.errors.push(
+        "未覆盖/未自动化条目 必须用 Markdown 表格逐条列出（条目 | 类别/原因 | 升级ID | 接受结论），或写「无」。",
+      );
+    } else if (table) {
+      for (const header of ["条目", "升级ID", "接受结论"]) {
+        if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
+          out.errors.push(`未覆盖/未自动化条目 表格缺少列：${header}`);
+        }
+      }
+      table.rows.forEach((row, index) => {
+        const item = cell(row, "条目").trim();
+        const reason =
+          cell(row, "类别/原因").trim() ||
+          cell(row, "类别").trim() ||
+          cell(row, "原因").trim();
+        const acceptance = cell(row, "接受结论").trim();
+        const escIds = escalationIdsIn(cell(row, "升级ID"));
+        if (!item) {
+          out.errors.push(`未覆盖/未自动化条目 第 ${index + 1} 行缺少条目。`);
+          return;
+        }
+        if (!reason) {
+          out.errors.push(`未覆盖/未自动化条目「${item}」缺少类别/原因。`);
+        }
+        if (!acceptance || /未接受|待确认|待定|拒绝|pending/i.test(acceptance)) {
+          out.errors.push(`未覆盖/未自动化条目「${item}」缺少明确的真人接受结论。`);
+        }
+        if (escIds.length === 0) {
+          out.errors.push(
+            `未覆盖/未自动化条目「${item}」缺少 升级ID（ESC-xxx）；未覆盖/未自动化/人工走查条目必须由真人通过 req_escalate(action="resolve", acceptedItems=[...]) 明确接受，否则 testing/GA 门禁阻断。`,
+          );
+          return;
+        }
+        let accepted = false;
+        for (const id of escIds) {
+          const escalation = checkAcceptedEscalation(state, id, [item], "未覆盖/未自动化条目", out);
+          if (escalation) accepted = true;
+        }
+        if (accepted) {
+          for (const tc of tcs) {
+            if (item.includes(tc)) acceptedTcs.add(tc);
+          }
+          for (const id of escIds) {
+            const escalation = state.escalations.find((entry) => entry.id === id);
+            if (!escalation) continue;
+            for (const tc of tcs) {
+              if (escalationAcceptsText(escalation, tc)) acceptedTcs.add(tc);
+            }
+          }
+        }
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------- 用例结果
   const resultRows = tableRows(markdown, ["用例结果"]);
+  const resultOutcome = new Map<string, ExecutionOutcome>();
   const seen = new Set<string>();
   for (const row of resultRows) {
     const tc = cell(row, "TC").trim();
     const status = cell(row, "结果").trim();
     if (!tc) continue;
     seen.add(tc);
-    if (!/^(通过|pass|passed|ok)$/i.test(status)) {
+    const outcome = executionOutcome(status);
+    resultOutcome.set(tc, outcome);
+    if (outcome !== "pass" && outcome !== "not_run") {
       out.errors.push(`用例 ${tc} 结果为“${status}”，未通过。`);
     }
   }
   for (const tc of tcs) {
     if (!seen.has(tc)) out.errors.push(`测试报告缺少用例 ${tc} 的结果。`);
+  }
+
+  // ------------------------------------------------------- 计划 vs 实际执行
+  const planActualSection = findSection(markdown, ["计划 vs 实际执行"]);
+  const planActualOutcome = new Map<string, ExecutionOutcome>();
+  if (planActualSection) {
+    const table = parseFirstTable(planActualSection.body);
+    if (!table) {
+      out.errors.push(
+        "计划 vs 实际执行 缺少 Markdown 表格（TC | 计划 | 实际结果 | 证据ID | 升级ID）。",
+      );
+    } else {
+      for (const header of ["TC", "计划", "实际结果", "证据ID"]) {
+        if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
+          out.errors.push(`计划 vs 实际执行 表格缺少列：${header}`);
+        }
+      }
+      const seenActual = new Set<string>();
+      table.rows.forEach((row, index) => {
+        const tc = cell(row, "TC").trim();
+        if (!tc) {
+          out.errors.push(`计划 vs 实际执行 第 ${index + 1} 行缺少 TC。`);
+          return;
+        }
+        if (!/^TC-\d{3}$/.test(tc)) {
+          out.errors.push(`计划 vs 实际执行 用例编号格式非法：${tc}。`);
+        }
+        if (!tcs.includes(tc)) {
+          out.errors.push(`计划 vs 实际执行 引用了测试计划中不存在的测试用例 ${tc}。`);
+        }
+        if (seenActual.has(tc)) {
+          out.errors.push(`计划 vs 实际执行 用例 ${tc} 重复。`);
+        }
+        seenActual.add(tc);
+        if (!cell(row, "计划").trim()) {
+          out.errors.push(`计划 vs 实际执行 用例 ${tc} 缺少计划结果。`);
+        }
+        const actualText = cell(row, "实际结果").trim();
+        const actual = executionOutcome(actualText);
+        planActualOutcome.set(tc, actual);
+        if (actual === "unknown") {
+          out.errors.push(
+            `计划 vs 实际执行 用例 ${tc} 实际结果非法：「${actualText}」，应为 通过/失败/未执行。`,
+          );
+        }
+        if (actual === "fail") {
+          out.errors.push(`计划 vs 实际执行 用例 ${tc} 实际结果为失败。`);
+        }
+        const evidence = cell(row, "证据ID").trim() || cell(row, "证据").trim();
+        if (!evidence) {
+          out.errors.push(`计划 vs 实际执行 用例 ${tc} 缺少证据 ID。`);
+        }
+        if (actual === "pass" && !/EV-\d{3}/.test(evidence)) {
+          out.errors.push(`计划 vs 实际执行 用例 ${tc} 缺少证据 ID（EV-xxx）。`);
+        }
+        if (actual === "not_run") {
+          const escIds = escalationIdsIn(cell(row, "升级ID"));
+          if (escIds.length === 0) {
+            out.errors.push(
+              `计划 vs 实际执行 用例 ${tc} 未执行，但未关联已解决且明确接受的升级记录（ESC-xxx）；请列入「未覆盖/未自动化条目」并取得真人接受。`,
+            );
+          } else {
+            for (const id of escIds) {
+              const escalation = state.escalations.find((entry) => entry.id === id);
+              if (!escalation) {
+                out.errors.push(`计划 vs 实际执行 引用的升级 ${id} 不存在。`);
+              } else if (escalation.status !== "resolved") {
+                out.errors.push(
+                  `计划 vs 实际执行 引用的升级 ${id} 尚未由真人解决（当前 ${escalation.status}）。`,
+                );
+              }
+            }
+          }
+        }
+      });
+      for (const tc of tcs) {
+        if (!seenActual.has(tc)) {
+          out.errors.push(`计划 vs 实际执行缺少用例 ${tc} 的记录。`);
+        }
+      }
+    }
+  }
+
+  // Uncovered / unexecuted cases may only pass with a resolved, item-accepting human escalation.
+  for (const tc of tcs) {
+    const result = resultOutcome.get(tc);
+    const actual = planActualOutcome.get(tc);
+    if ((result === "not_run" || actual === "not_run") && !acceptedTcs.has(tc)) {
+      out.errors.push(
+        `测试用例 ${tc} 为未执行/未覆盖/未自动化，但未在「未覆盖/未自动化条目」中关联已由真人明确接受该项的升级记录（ESC-xxx 已 resolved 且 acceptedItems 含 ${tc}）。不得只写进风险或转嫁验收人。`,
+      );
+    }
+    if (result && actual && result !== actual) {
+      out.errors.push(
+        `用例 ${tc} 在「用例结果」与「计划 vs 实际执行」中的结果不一致（${result} vs ${actual}）。`,
+      );
+    }
+  }
+
+  // Any remaining risk line in the report (outside the uncovered table) must also point at an
+  // accepted escalation; a risk sentence alone never passes the gate.
+  for (const line of linesOutsideSections(markdown, ["未覆盖/未自动化条目"])) {
+    if (!RISK_KEYWORD_PATTERN.test(line)) continue;
+    const lineTcs = extractIds(line, "TC");
+    if (lineTcs.some((tc) => acceptedTcs.has(tc))) continue;
+    checkRiskEscalationLine(state, line, "测试报告", out);
   }
 
   const openDefects = state.defects.filter(
@@ -2184,6 +2808,7 @@ export function validateTestReport(
   const nfrIndicators = testRegistry(
     clarificationMarkdown,
     p1Markdown,
+    p2Markdown,
     simpleDesignMarkdown,
     mode,
   ).nfrIndicators;
@@ -2353,11 +2978,13 @@ export function validateArtifact(
         mode === "simple" ? "" : (readArtifact(state.controlDir, state.id, "clarification") ?? "");
       const p1 =
         mode === "simple" ? "" : (readArtifact(state.controlDir, state.id, "design-p1") ?? "");
+      const p2 =
+        mode === "simple" ? "" : (readArtifact(state.controlDir, state.id, "design-p2") ?? "");
       const simpleDesign =
         mode === "simple"
           ? (readArtifact(state.controlDir, state.id, "simple-design") ?? undefined)
           : undefined;
-      out = validateTestPlan(content, clarification, p1, simpleDesign, mode);
+      out = validateTestPlan(content, clarification, p1, p2, simpleDesign, mode, state);
       break;
     }
     case "test-report":

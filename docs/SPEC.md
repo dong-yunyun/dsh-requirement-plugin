@@ -85,10 +85,11 @@
   简易模式投 `design-simple.md`（简易设计），标准模式投 `design-p2.md`；不会把不存在的
   `design-p2.md` 当作空设计交给评审人。代码评审返工后，作者（`req-developer`）可在 `code_review`
   阶段重新提交 `dev-report`（先重跑 `req_verify` 更新证据）。
-- **测试校验注册表**：`test-plan`/`test-report` 的 REQ/TP/NFR 注册表在标准模式来自
-  `clarification` + `design-p1`；两份都不存在时（简易模式）改取 `simple-design`（REQ 表、FP→TP 表、
-  NFR 表）。未知 TP/REQ、未关联、缺章节等校验规则不变，标准模式路径逐字节不变。
-  测试计划提交时生成的 `traceability.md` 同样按该来源生成 REQ→FP→TP→TC。
+- **测试校验注册表**：`test-plan`/`test-report` 的 REQ/TP/NFR 注册表与设计条目注册表按执行模式选择：
+  标准模式来自 `clarification` + `design-p1` + `design-p2`（REQ、FP/TP、MOD/IF/WB/DTC 与接口契约字段/帧字段/
+  界面元素）；简易模式（没有标准交付件）改取 `simple-design`（REQ 表、FP→TP 表、MOD 表、契约清单、NFR 表）。
+  缺失模式所需的任一份上游交付件都是 error（标准模式绝不改用游离的 `simple-design`）；未知 TP/REQ、未关联、
+  缺章节等既有校验规则不变。测试计划提交时生成的 `traceability.md` 同样按该来源生成 REQ→FP→TP→TC。
 - **NFR 来源**：简易模式下 `testing` 门禁的 NFR 指标取自 `simple-design` 的 NFR 表；标准模式仍取
   自 `clarification`。
 - **变更请求**：简易模式开 CR 后回到 `simple_design`（模式保留）；关闭 CR 需要统一评审批准且无
@@ -202,12 +203,12 @@
 | `design_p2` | 二阶段设计人 | FP→MOD→WB、TP→DTC、接口/异常、流程与状态细化；CR 打开时 P2-11 变更影响与就地扩展 |
 | `design_p2_review` | 一阶段设计人 + 二阶段评审人 | 双批准、哈希一致、意见闭环；CR 打开时核对 P2-11 |
 | `development` | 开发 | dev-start/base、AGENTS.md 一致、构建+单测+功能测试证据、工作区干净、git 交付产物审计、dev-report §7 架构与复用 |
-| `code_review` | 代码评审人 | AGENTS.md 一致、代码指纹一致、批准、意见闭环、git 交付产物审计；按 CR-01..CR-13 逐项给证据（CR-11～CR-13 引用 dev-report §7 的具体行） |
-| `test_design` | 测试 | 独立设计、TC 覆盖 TP/REQ、NFR 验证方法、§8.1 M-01～M-10 与 §8.2 H-01～H-22 逐条过一遍、§9 覆盖矩阵、§10 退出准则 |
-| `test_code_review` | 代码评审人 | 仅测试代码 diff 的轻量评审、git 交付产物审计 |
-| `testing` | 测试 | AGENTS.md 一致、全用例证据、NFR 证据、缺陷全闭环、指纹一致、git 交付产物审计；按冻结的用例执行 |
-| `ga_analysis` | 改进分析人 | 只提交项目无关的通用改进项（先取完生命周期摘要与已有改进项清单；同模式用 `mergeInto` 合并，不新建编号）、git 交付产物审计 |
-| `ga` | 主控 | AGENTS.md 一致、生成 `ga.md`、本地文档导出、冻结需求、git 交付产物审计 |
+| `code_review` | 代码评审人 | AGENTS.md 一致、代码指纹一致、批准、意见闭环、git 交付产物审计；按 CR-01..CR-14 逐项给证据（CR-11～CR-13 引用 dev-report §7 的具体行；CR-14 核对契约项生产端→传输帧→消费端实现/断言） |
+| `test_design` | 测试 | 独立设计、设计条目注册表全覆盖（§6 覆盖矩阵，缺项阻断）、§7 存在性/负向测试、§11 契约接线矩阵、TC 覆盖 TP/REQ/FP、NFR 验证方法、§8.1 M-01～M-10 与 §8.2 H-01～H-22 逐条过一遍、§9 覆盖矩阵、§10 退出准则；孤儿引用/重复/计数/格式 error |
+| `test_code_review` | 代码评审人 | 仅测试代码 diff 的轻量评审（TR-01..TR-06，按设计清单核对，不允许只审已实现部分；test-plan 覆盖/存在性/契约/风险升级校验不通过不允许进入评审）、git 交付产物审计 |
+| `testing` | 测试 | AGENTS.md 一致、全用例证据、test-report「计划 vs 实际执行」与「未覆盖/未自动化条目」（未覆盖/未自动化/人工走查项逐条须已 resolved 且 acceptedItems 明确接受的 ESC，否则阻断）、NFR 证据、缺陷全闭环、指纹一致、git 交付产物审计；按冻结的用例执行 |
+| `ga_analysis` | 改进分析人 | 只提交项目无关的通用改进项（先取完生命周期摘要与已有改进项清单；同模式用 `mergeInto` 合并，不新建编号）、git 交付产物审计、测试报告风险接受校验（未接受的未覆盖风险阻断） |
+| `ga` | 主控 | AGENTS.md 一致、生成 `ga.md`（含「已接受的升级与豁免」）、本地文档导出、冻结需求、git 交付产物审计 |
 
 **缺陷回归门禁**：`req_defect(action="verify")` 前必须存在一条非基线、`kind ∈ {functional, test}` 的
 **最新**证据，且满足：`exitCode === 0`、`fingerprint === 当前代码指纹`、`at >= defect.fixedAt`；
@@ -218,6 +219,12 @@
 仅当显式 `requirementAction="cancel"` 时把 `state.status="cancelled"`、`state.stage="cancelled"` 并记录 history
 （仅 active 需求可取消）；自由文本 `decision` 中的“取消/cancel”等字样**绝不**影响需求状态。
 open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；工具 schema 与描述同步声明该字段。
+
+**结构化接受条目**：resolve 另接收 `acceptedItems?: string[]`（`Escalation.acceptedItems`），记录真人明确
+接受/豁免的条目（未覆盖/未自动化/人工走查/无法测量风险、对应 TC/设计条目 ID 或风险标签）；空数组/省略不写入
+（旧 `state.json` 无该字段视为什么都没接受）。测试报告/测试计划的未覆盖与风险条目只有在关联的升级已
+`resolved` 且 `acceptedItems` 规范化后能匹配该条目（或该行文本/TC ID）时才放行；`acceptedItems` 为 `*`/`全部`
+表示全部接受。`req_review_input` 材料与 `ga.md` 展示已解决升级及 `acceptedItems`。
 
 **澄清件基线表格解析与声明条数**：`validateClarification` 收集「功能需求」（以及标题含“基线”+“需求”的章节）
 内**全部**符合表头的需求表（多张表、中间夹说明文字/小标题均合并；非需求表在存在需求表时忽略），
@@ -435,18 +442,59 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
 
 **检查项**：测试清单在 TS-01..TS-09 之后追加 **TS-10**（§8.1 M-01～M-10 全部过一遍）、
 **TS-11**（§8.2 H-01～H-22 全部过一遍，逐类有触发问句与产出或不适用理由，不得跳行）、
-**TS-12**（§9 覆盖矩阵 REQ→验收→TC→EV 可追溯）、**TS-13**（§10 退出准则、缺陷分级与回归范围依据）。
-测试简报的清单范围同步写作 `TS-01..TS-13`。
+**TS-12**（§9 覆盖矩阵 REQ→验收→TC→EV 可追溯）、**TS-13**（§10 退出准则、缺陷分级与回归范围依据）、
+**TS-14**（§6 设计条目覆盖矩阵齐备、缺项阻断）、**TS-15**（§7 存在性/负向测试）、
+**TS-16**（报告计划 vs 实际执行 + 未覆盖项逐条真人接受升级）、**TS-17**（§11 契约接线矩阵）。
+代码评审清单追加 **CR-14**（契约项生产端→传输帧→消费端实现/断言），测试代码评审清单追加 **TR-06**
+（覆盖全部契约接线项与设计条目）。测试简报的清单范围同步写作 `TS-01..TS-17`，代码评审写作
+`CR-01..CR-14`，测试代码评审写作 `TR-01..TR-06`。
 
 **error / warning 口径**（`validateTestPlan`）：
 
 - 缺 `## 8. 测试方法与启发式遍历` / `## 9. 覆盖矩阵与缺口` / `## 10. 退出准则与风险` → **error**
-  「缺少章节：…」；
+  「缺少章节：…」；缺 `## 6. 设计条目覆盖矩阵` / `## 7. 存在性/负向测试` / `## 11. 契约接线矩阵`
+  同样是 **error**「缺少章节：…」；
 - §8.1 表格缺任一 `M-01`～`M-10` 编号 → **error**「§8.1 缺少方法 M-xx」；§8.2 表格缺任一
   `H-01`～`H-22` 编号 → **error**「§8.2 缺少启发式 H-xx」；表格整体缺失 → **error**；
 - 行级软告警（**warning**）：某行「是否适用」为空、既无 TC 编号也无「不适用/无产出」类文字、
   §8.2 某行「触发问句」为空；
 - 既有校验不放宽：TP/REQ 引用、TC 覆盖、NFR 验证方案、与开发视角用例差异章节仍必需。
+
+### 设计条目注册表与覆盖门禁
+
+共享模块 `src/design-registry.ts` 从上游交付件确定性抽取设计条目
+`{ id, kind, source, section, refs }`，供 `validateTestPlan`/`validateTestReport`/设计件校验共用：
+
+- **抽取来源**：标准模式 = clarification「功能需求」REQ、design-p1「功能点分解」FP +「功能测试点」TP、
+  design-p2「模块与文件清单」MOD +「接口设计」IF +「白盒测试设计」WB +「功能测试设计」DTC +
+  「接口契约字段与界面元素清单」FIELD/FRAME/UI（以及列在契约表中的 IF）；简单模式 = simple-design「功能需求」
+  REQ、「设计要点」FP→TP 表（FP 与 TP）、模块/文件表（模块ID）、契约表（IF/FIELD/FRAME/UI）。
+- **不静默漏项**：缺章节/缺表格/缺必需列、ID 非法（非 `KIND-3 位数字`）、重复 ID、引用不存在的条目
+  都是 **error**。设计要求无契约项时，design-p2/simple-design 必须在契约章节写
+  「不适用：无接口/帧/界面字段」，否则 error。模块/接口/白盒/功能测试设计表的 ID 规则与上述一致。
+- **test-plan §6 设计条目覆盖矩阵**（表头 `设计条目 | 条目类型/来源 | 对应TC | 证据/断言`）：注册表每条
+  设计条目至少一行、引用已有 TC、证据/断言非空；缺项 error 列出缺少条目 ID 并阻断 `test_design`；
+  覆盖计数与注册表条数不一致、孤儿引用、编号格式非法均为 error。TC 必须覆盖全部 REQ/TP（FP 可被 TC
+  直接引用或经被覆盖的 TP 的 `对应FP` 覆盖）；`对应TP/REQ/FP` 均可。文档/清单明确：不得只覆盖已实现部分。
+- **§7 存在性/负向测试**（表头 `条目 | 预期 | 判定方式 | 对应TC`）：FP/MOD/IF/FIELD/FRAME/UI（设计存在但
+  当前实现可能缺失的条目：文件/模块、路由/接口、资源、字段/帧字段、界面元素、点击响应等）每条至少一行
+  且引用已有 TC、预期与判定方式非空；缺项 error。缺实现时测试必须失败而不是省略。
+- **§11 契约接线矩阵**（表头 `契约项ID | 生产端 | 传输帧 | 消费端 | TC/证据`）：覆盖注册表全部
+  IF/FIELD/FRAME/UI；每项至少一行，生产端/传输帧/消费端非空（不得是占位），TC/证据必须引用已有 TC；
+  缺行/缺端点/缺 TC/孤儿引用为 error。设计无契约项时章节必须写「不适用：无接口/帧/界面字段」。
+  仅测构造函数/纯函数不算契约覆盖；文档、评审清单（CR-14/TR-06/TS-17）同步要求端到端断言。
+- **IMP-0024 机械预检**：REQ/FP/TP/TC 全覆盖、无孤儿引用（测试计划任意位置引用不存在的设计条目/TC 均
+  error）、重复 TC、覆盖计数复算、编号格式（设计条目与 TC 均为 3 位数字）全部 error。
+- **test-report §7 计划 vs 实际执行**（表头 `TC | 计划 | 实际结果 | 证据ID | 升级ID`）：测试计划每个 TC 必须
+  出现且与「用例结果」一致；结果为 通过/失败/未执行（或同义状态），通过必须有 `EV-xxx`，失败即 error；
+  未执行行必须填 `升级ID` 或在该报告 §8 取得接受。
+- **test-report §8 未覆盖/未自动化条目**（表头 `条目 | 类别/原因 | 升级ID | 接受结论`，或写「无」）：
+  每行 `升级ID`（ESC-xxx）必须指向 `state.escalations` 中已 `resolved` 且 `acceptedItems` 明确接受该条目
+  （或该 TC ID）的升级；否则 error，`testing` 与 `ga_analysis` 门禁阻断，GA 文档不生成。报告其它位置
+  出现「未自动化/未自动验证/人工走查/无法测量/无浏览器/人工确认/人工验证」等风险行时，也必须关联已解决
+  且 `acceptedItems` 明确接受该行文本的升级（已被 §8 接受对应 TC 的行除外）；只写风险条款不放行。
+- `test_code_review` 提交评审前会校验 test-plan（含上述覆盖/存在性/契约/风险升级），不通过拒绝评审；
+  review 材料展示「已接受的升级与豁免（真人裁决）」与测试设计评审依据。
 
 ## 8. 交付件目录
 

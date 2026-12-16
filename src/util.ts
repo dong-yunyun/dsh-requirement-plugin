@@ -199,6 +199,28 @@ export function tableRows(
   return table?.rows ?? [];
 }
 
+/** Every Markdown table in a body, in document order (used where multiple tables share a chapter). */
+export function parseAllTables(body: string): MarkdownTable[] {
+  const lines = body.replace(/\r\n/g, "\n").split("\n");
+  const tables: MarkdownTable[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!lines[index].trim().startsWith("|")) continue;
+    const start = index;
+    while (index < lines.length && lines[index].trim().startsWith("|")) index += 1;
+    const table = parseFirstTable(lines.slice(start, index).join("\n"));
+    if (table) tables.push(table);
+  }
+  return tables;
+}
+
+/** One row's cell matched by a header name (normalized, substring match). */
+export function tableCell(row: Record<string, string>, name: string): string {
+  const key = Object.keys(row).find(
+    (header) => normalizeTitle(header).includes(normalizeTitle(name)),
+  );
+  return key ? row[key] : "";
+}
+
 export function extractIds(text: string, prefix: string): string[] {
   const regex = new RegExp(`\\b${escapeRegExp(prefix)}-(\\d{3,})\\b`, "g");
   const ids = new Set<string>();

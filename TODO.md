@@ -2,13 +2,13 @@
 
 > 来源：REQ-20261214-001 使用反馈与排查（2026-12-15）。这些是插件自身需要修复/增强的地方；已归档的通用改进项在 `improvements/index.json`，但归档不等于已落地，修复后请回查本表。
 >
-> 说明：记录日期 2026-12-15。**2026-12-16 已完成第 7、8、13 项**（人工裁决结构化动作、基线表格全量解析与声明条数校验、git 交付产物甄别）；其余条目（含本次新增的第 11、12 项）仍为**待修**状态。已归档改进项的实际落地状态以本表为准。
+> 说明：记录日期 2026-12-15。**2026-12-16 已完成第 1、4、6、7、8、13 项**（测试设计来自设计条目注册表、契约生产—传输—消费接线校验、未自动化/人工走查风险结构化真人接受、人工裁决结构化动作、基线表格全量解析与声明条数校验、git 交付产物甄别）；其余条目（含第 11、12 项）仍为**待修**状态。已归档改进项的实际落地状态以本表为准。
 
 ## P0
 
 ### 1. 测试设计必须来自设计阶段的功能点，而不是实现现状
 
-- 状态：待修
+- 状态：已完成（2026-12-16）
 - 问题：测试阶段按已实现代码来写用例/断言，导致设计明确要求但未实现的功能（布局样式、四家牌河、赤宝牌标记、复盘全知视角、回放时间轴等）没有对应测试；测试全绿掩盖缺项。测试报告还可能把所有未实现项轻描淡写地放进“未自动化/人工走查”风险里。
 - 现状定位：`src/validation.ts` 的 `validateTestPlan` / `validateTestReport` 只按 REQ/TP 与用例结果表做覆盖检查，没有从设计阶段的功能点/接口清单（FP、F、IF、WB、DTC 或通用功能点清单）反向生成“设计条目→测试用例→证据”覆盖矩阵；`src/gates.ts` 的 `test_design` / `testing` 分支只校验交付件文本与功能证据指纹；`src/constants.ts` 的测试计划/报告模板与 `test` 检查清单（TS-01～TS-13）未要求设计条目覆盖矩阵；`src/service/common.ts` 的测试角色指令与 `roles.js` 的 `req-tester` persona 也未要求以设计条目为输入。
 - 修复要求：
@@ -18,6 +18,13 @@
   - 测试设计评审人按设计清单核对，不允许只审“已实现的部分”。
 - 目标位置：`src/validation.ts`（测试计划/测试报告校验器 `validateTestPlan`、`validateTestReport`）、`src/constants.ts`（模板与评审清单 `TEMPLATES`、`CHECKLISTS.test`）、`src/gates.ts`（测试阶段门禁 `test_design`、`testing`）、`src/service/common.ts`（角色指令）、`roles.js`（测试角色 persona）、`src/types.ts`（如需结构化字段）。
 - 验收：删掉某条设计功能点对应的测试用例后门禁失败；实现缺失某项设计功能时，对应测试失败或未覆盖清单阻断，不能全绿通过。
+- 实现位置：
+  - `src/design-registry.ts`（新增）：确定性设计条目注册表，统一抽取标准模式（clarification REQ、design-p1 FP/TP、design-p2 MOD/IF/WB/DTC/契约项 IF/FIELD/FRAME/UI）与简易模式（simple-design REQ/FP/TP/MOD/契约项）条目 `{id, kind, source, section, refs}`；缺章节/表/列、非法/重复 ID、孤儿引用均 error，不静默截断。模板补 design-p2 §3.1「接口契约字段与界面元素清单」与 simple-design §5.3 模块/契约表，无契约项须写「不适用：无接口/帧/界面字段」。
+  - `src/validation.ts`：`validateTestPlan` 签名改为 `(markdown, clarification, p1, p2, simpleDesign, mode, state?)` 并接收全量上游；强制 §6 设计条目覆盖矩阵（注册表全部条目，缺项 error 列出 ID 阻断 test_design）、§7 存在性/负向测试（FP/MOD/IF/FIELD/FRAME/UI 必测）、IMP-0024 机械预检（REQ/FP/TP/TC 全覆盖、孤儿引用、重复/覆盖计数复算、3 位编号格式 error）。`validateTestReport` 强制「计划 vs 实际执行」（全部计划 TC 的结果/证据并与用例结果一致）与「未覆盖/未自动化条目」（每行 ESC-xxx 指向已 resolved 且 acceptedItems 明确接受的升级，否则 error 并阻断 testing/ga_analysis）；其它章节的未自动化/人工走查/无法测量风险行同样必须关联已接受升级。
+  - `src/gates.ts`：`test_design` 经 validateArtifact 阻断缺项；`testing` 经 validateArtifact 阻断未接受风险；`ga_analysis` 新增 test-report 校验；`src/service/review.ts` 的 `test_code_review` 提交前校验 test-plan；`src/service/review-input.ts` 材料展示「已接受的升级与豁免」与测试设计评审依据；`src/service/ga.ts` 的 `ga.md` 新增已接受升级节。
+  - `src/types.ts` + `src/service/ga.ts` + `index.js`：`Escalation.acceptedItems?: string[]`、`req_escalate(resolve)` 结构化接受字段（旧 state 兼容，缺省视为未接受任何条目）；`requirementAction` 语义不变。
+  - `src/constants.ts`：test-plan/test-plan-simple 模板加 §6/§7/§11，test-report 模板加 §7/§8；测试清单追加 TS-14～TS-17，简报/persona 写明以设计注册表为输入、缺项阻断、未覆盖须真人升级；范围文字同步 `TS-01..TS-17`（代码/测试评审对应 `CR-01..CR-14`、`TR-01..TR-06`）。`src/service/common.ts`、`roles.js` 同步指令/persona 并重生成 `cordis.patch.yml`。
+- 测试：`test/design-coverage-gate.test.mjs`（合法全覆盖计划通过；删覆盖行报 error 并阻断 test_design；删存在性/负向行报 error；重复/孤儿/非法 ID error；未执行 TC 无升级阻断 testing 门禁、有 resolved+acceptedItems 放行；acceptedItems 不匹配仍阻断；「人工走查」风险行必须关联已接受升级；ga_analysis 门禁复核；`req_escalate` 结构化 acceptedItems 回归；评审材料与 ga.md 展示接受记录；reviewSubmit 拒绝未接受风险的 test-plan）。既有夹具（lifecycle/simple-mode-*/test-design-framework）同步补齐设计契约表与覆盖章节。
 
 ### 2. 前端/GUI 类需求必须把示意图作为正式设计交付物
 
@@ -44,11 +51,13 @@
 
 ### 4. 契约字段/帧/界面元素的生产—传输—消费接线校验
 
-- 状态：待修
+- 状态：已完成（2026-12-16）
 - 问题：纯函数单测通过（例如标签函数输出正确），但真实 options 帧没带 labels、前端没消费 action_labels、`ui_model` 未接入；界面元素有 ID 但没数据。
 - 修复要求：测试计划/代码评审清单要求每个声明的接口字段、帧字段、界面元素至少有一条「服务端生产端→传输帧→前端消费端」的断言或证据；仅测构造函数/纯函数不算覆盖；未接线字段必须能被测试发现并阻断。
 - 目标位置：`src/validation.ts`、`src/constants.ts`、`scripts`/测试模板、`roles.js`。
 - 归档对应：IMP-0041（accepted）。归档只是索引，需按本条落到校验器与评审清单。
+- 实现位置：`src/design-registry.ts` 把 IF/FIELD/FRAME/UI 作为契约项（`CONTRACT_ENTRY_KINDS`）；design-p2 §3.1 与 simple-design §5.3 模板强制声明契约项（无则显式写不适用）；`src/validation.ts` 的 `validateTestPlan` 强制 §11「契约接线矩阵」（`契约项ID | 生产端 | 传输帧 | 消费端 | TC/证据`），覆盖全部契约项、三个端点非空、TC 必须存在、缺项/缺端点/缺 TC/孤儿引用均 error（无契约项必须写「不适用：无接口/帧/界面字段」）；`src/constants.ts` 新增 CR-14（代码评审）与 TR-06（测试代码评审）、TS-17（测试清单）并写入 brief/persona；`src/service/review.ts`/`review-input.ts` 在测试代码评审前校验 test-plan 并交付设计清单；`src/service/common.ts` 指令同步。
+- 测试：`test/design-coverage-gate.test.mjs`（设计夹具声明 IF/FIELD/FRAME/UI；删契约接线行 → 计划 error 且 test_design 门禁失败；缺传输帧/缺 TC error；完整通过；清单/模板/persona 断言）。
 
 ### 5. 设计文件/元素清单必须与实现和测试对账
 
@@ -60,11 +69,13 @@
 
 ### 6. 未自动化/人工走查风险不得默认转嫁给验收人
 
-- 状态：待修
+- 状态：已完成（2026-12-16）
 - 问题：测试报告登记“无浏览器自动化 / 人工走查由提出人确认”，门禁仍然通过；结果缺陷直到用户实际打开页面才暴露。
 - 修复要求：测试报告/评审材料中的未自动验证、人工走查、无法测量等风险必须逐条转为 `req_escalate`（由真人明确接受/豁免），否则 GA/评审门禁阻断；不得仅以风险条款放行；已接受风险需留证并影响后续验收判断。
 - 目标位置：`src/gates.ts`、`src/validation.ts`、`src/service/ga.ts` 或评审提交校验、模板。
 - 归档对应：IMP-0043（accepted）。
+- 实现位置：`src/types.ts` 的 `Escalation.acceptedItems?: string[]`；`src/service/ga.ts` 的 `escalateAction` resolve 记录去重后的 acceptedItems（空数组/省略不写入，旧 state 兼容），`ga.md` 新增「已接受的升级与豁免」节；`index.js` 的 `req_escalate` schema 增加 `acceptedItems` 并更新描述；`src/validation.ts` 的 `validateTestReport` 强制「计划 vs 实际执行」「未覆盖/未自动化条目」并对报告其它位置的未自动化/人工走查/无法测量/无浏览器/人工确认风险行逐条要求关联已 resolved 且 acceptedItems 明确接受的 ESC（`escalationAcceptsText` 规范化匹配，`*`/`全部` 表示全部接受）；`src/gates.ts` 的 testing/ga_analysis 传递校验；`src/service/review.ts` 的 test_code_review 提交前校验 test-plan 风险行；`src/service/review-input.ts` 材料与评审依据展示已接受升级；`src/constants.ts` 的 test-report 模板与 TS-16/简报/persona 同步。
+- 测试：`test/design-coverage-gate.test.mjs`（无升级的「人工走查」风险 → 阻断；`acceptedItems` 不匹配/旧 state 无 acceptedItems → 仍阻断；resolved+acceptedItems 匹配 → 通过并放行 testing 门禁；ga_analysis 门禁复核；评审材料与 ga.md 可见接受记录；`req_escalate` 结构化字段回归）。真实入口/浏览器冒烟门禁仍属第 3 条，未在本条实现。
 
 ### 7. 修复人工裁决自由文本误触发需求取消（P0 既有缺陷）
 
@@ -122,17 +133,17 @@
 |---|---|---|---|---|
 | IMP-0031 | 人工裁决自由文本关键词驱动状态迁移 | accepted | 结构化动作字段/独立取消入口驱动状态迁移，禁止自由文本正则匹配；补回归测试（见第 7 条） | 已完成（2026-12-16，见第 7 条） |
 | IMP-0032 | 基线冻结只解析首张表导致静默截断 | accepted | 基线解析收集全部区段/表格，声明条数 vs 解析条数一致性校验，不一致阻断（见第 8 条） | 已完成（2026-12-16，见第 8 条） |
-| IMP-0024（含 IMP-0033） | 可机械校验的追溯与格式预检 | accepted（0033 已并入 0024） | 提交前校验器自动做 REQ/FP/TP/TC 全覆盖、无孤儿、计数复算与编号格式检查；与第 1、5 条协同 | 待修 |
+| IMP-0024（含 IMP-0033） | 可机械校验的追溯与格式预检 | accepted（0033 已并入 0024） | 提交前校验器自动做 REQ/FP/TP/TC 全覆盖、无孤儿、计数复算与编号格式检查；与第 1、5 条协同 | 已完成（2026-12-16，见第 1 条）：test-plan 校验器实现全覆盖/孤儿/重复/覆盖计数复算/3 位编号格式 error，设计件注册表提取同样校验非法/重复 ID 与孤儿引用；第 5 条设计文件与实现/测试对账仍待修 |
 | IMP-0017（含 IMP-0034） | 设计新增基线外约束、悬置口径带入下游 | accepted（0034 已并入 0017） | 设计模板强制“继承自基线”与“新增/待定”分区；新增约束须标来源或发起澄清；悬置项非零须升级裁决，不得带入下游 | 待修 |
 | IMP-0021（含 IMP-0035） | 验收口径边界语义需在澄清阶段写死 | accepted（0035 已并入 0021） | 澄清模板增加可验证语义字段组（判定入口、边界条件、反证条件、阈值归属）；提交校验对不可判定条目阻断；评审清单对齐 | 待修 |
 | IMP-0036 | 非阻塞评审观察缺少结构化承接 | accepted | 意见表支持低优先级非阻塞观察条目，带负责人/阶段/状态/处置结论；阶段推进门禁校验其已处置 | 待修 |
-| IMP-0037 | 声明的模式/接口未接线到测试设计才暴露 | accepted | 合并落入第 1、4 条门禁：声明项枚举与代码引用比对、入口可达性检查、字段生产—传输—消费链路断言；代码评审必查端到端验证 | 待修 |
+| IMP-0037 | 声明的模式/接口未接线到测试设计才暴露 | accepted | 合并落入第 1、4 条门禁：声明项枚举与代码引用比对、入口可达性检查、字段生产—传输—消费链路断言；代码评审必查端到端验证 | 部分完成（2026-12-16，见第 1、4 条）：设计条目枚举（REQ/FP/TP/MOD/IF/WB/DTC/契约项）、存在性/负向测试、契约生产—传输—消费接线矩阵与 TS-17/CR-14/TR-06 已落地；声明项与代码引用静态比对、入口可达性检查仍未实现（与第 3、5 条协同） |
 | IMP-0038 | 缺陷修复未按影响面重验全套验证 | accepted | 缺陷闭环（fix→verify）强制按影响面重跑全套验证；触及执行路径的修复要求 NFR 证据；测试脚本加进程清收与泄漏检查 | 待修 |
 | IMP-0027（含 IMP-0039） | 基线验证命令可行性与预期结果未前置确认 | accepted（0039 已并入 0027） | 开发启动前做验证配置自检（命令可解析、依赖就绪、基线失败结果标注预期/配置错误）；门禁区分“基线分诊已完成”与“变更后全绿” | 待修 |
 | IMP-0040 | 界面交付断言只检查源码存在性 | accepted | 三层界面冒烟门禁：真实服务资源校验、设计清单文件核对、无头浏览器渲染与交互（见第 3 条） | 待修 |
-| IMP-0041 | 契约字段只在纯函数单测中验证 | accepted | 生产端→传输帧→前端消费端链路断言；设计字段/界面元素到测试的映射，缺失即失败（见第 4 条） | 待修 |
+| IMP-0041 | 契约字段只在纯函数单测中验证 | accepted | 生产端→传输帧→前端消费端链路断言；设计字段/界面元素到测试的映射，缺失即失败（见第 4 条） | 已完成（2026-12-16，见第 4 条） |
 | IMP-0042 | 设计列出的界面文件与结构未与交付物对账 | accepted | 从设计清单生成必需文件与结构检查，缺失须显式登记获批（见第 5 条） | 待修 |
-| IMP-0043 | 用户体验验证留作人工走查却未执行 | accepted | 真实入口冒烟列为界面类交付必经门禁与证据；未自动化风险逐条转 `req_escalate`（见第 3、6 条） | 待修 |
+| IMP-0043 | 用户体验验证留作人工走查却未执行 | accepted | 真实入口冒烟列为界面类交付必经门禁与证据；未自动化风险逐条转 `req_escalate`（见第 3、6 条） | 部分完成（2026-12-16，见第 6 条）：未自动化/人工走查/无法测量风险逐条转 `req_escalate` 并由 `acceptedItems` 结构化真人接受、否则阻断 testing/ga_analysis/评审与 GA 文档已落地；真实入口/浏览器冒烟门禁仍待第 3 条 |
 | IMP-0044 | 迟到的连接关闭事件覆盖终态 | accepted | 题面为通用模板建议：终态入口守卫 + 状态迁移表 + 单元测试覆盖迟到/重复事件；真实连接层冒烟纳入回归（本需求相关条目，待落到模板/测试清单） | 待修 |
 
 ### 10. 生成代码仓时落实依赖/工具链构建原则（模板/角色指令）

@@ -223,6 +223,12 @@ export interface Escalation {
    * the requirement status.
    */
   requirementAction?: "continue" | "cancel";
+  /**
+   * Items the human ruling explicitly accepted/waived when resolving this escalation (for example
+   * uncovered/unautomated test items or manual-walkthrough risks). Absent/empty (legacy state) means
+   * nothing was explicitly accepted, so gates keep blocking on those items.
+   */
+  acceptedItems?: string[];
   openedAt: string;
   resolvedAt?: string;
 }

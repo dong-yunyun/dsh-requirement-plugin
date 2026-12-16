@@ -474,6 +474,14 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
       ) {
         out.blockers.push("GA 通用改进分析尚未完成。请调用 req-improvement-analyst。");
       }
+      // Accepted risks are part of the delivery decision: GA may not proceed while the test report
+      // still carries uncovered/unautomated items without a resolved, item-accepting escalation.
+      const report = requireArtifact(state, "test-report", out);
+      if (report) {
+        const check = validateArtifact("test-report", report, state);
+        out.blockers.push(...check.errors);
+        out.warnings.push(...check.warnings);
+      }
       break;
     }
     case "ga":

@@ -17,6 +17,7 @@ import {
   nextFindingId,
   nextReviewRound,
   openFindings,
+  readArtifact,
   resolveRequirementId,
   withState,
   writeGenerated,
@@ -41,6 +42,7 @@ import {
   statusText,
 } from "./common.js";
 import { assertReviewInput } from "./review-input.js";
+import { validateArtifact } from "../validation.js";
 
 const VALID_CATEGORIES = new Set<FindingCategory>([
   "completeness",
@@ -105,7 +107,7 @@ export type SubmittedChecklistItem = {
  *
  * Every required item must be present with a valid result and verifiable evidence; unknown IDs are
  * rejected. Exported so the same contract governs any list, not just the review stages — the tester's
- * TS-01..TS-13 list belongs to `test_design`, which has no review submission of its own.
+ * TS-01..TS-17 list belongs to `test_design`, which has no review submission of its own.
  */
 export function normalizeChecklist(
   requiredChecklist: ChecklistItem[],
@@ -175,6 +177,20 @@ export async function reviewSubmit(
     throw new Error(`不是评审阶段：${input.stage}`);
   }
   assertStage(state, [input.stage]);
+  if (input.stage === "test_code_review") {
+    // The test-code review is the review gate for the test design: a plan whose design-entry
+    // coverage, existence tests or contract wiring is incomplete (or whose risks lack a human
+    // acceptance) must not be approved here.
+    const plan = readArtifact(state.controlDir, state.id, "test-plan");
+    if (plan) {
+      const check = validateArtifact("test-plan", plan, state);
+      if (check.errors.length > 0) {
+        throw new Error(
+          `测试计划未通过设计条目覆盖/存在性/契约接线/风险升级校验，不能进入评审：\n${check.errors.map((error) => `- ${error}`).join("\n")}`,
+        );
+      }
+    }
+  }
   const requiredReviewers = STAGE_META[input.stage].reviewers ?? [];
   assertRole(context, requiredReviewers);
   const reviewer = context.agent as Role;
