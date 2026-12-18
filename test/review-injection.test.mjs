@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import * as service from "../lib/service/index.js";
+import { checklistForStage } from "../lib/constants.js";
 import { escapeUntrustedMarkers } from "../lib/service/review-input.js";
 import { requirementFile } from "../lib/requirement-paths.js";
 import { saveState } from "../lib/store.js";
@@ -70,7 +71,7 @@ test("reviewSubmit structural constraints cannot be replaced by injected text", 
   // A checklist full of pass but with no delivered material is still rejected (independence gate).
   const checklist = [
     "CL-01", "CL-02", "CL-03", "CL-04", "CL-05", "CL-06", "CL-07", "CL-08",
-    "CL-09", "CL-10", "CL-11", "CL-12", "CL-13", "CL-14", "CL-15", "CL-16",
+    "CL-09", "CL-10", "CL-11", "CL-12", "CL-13", "CL-14", "CL-15", "CL-16", "CL-17", "CL-18",
   ].map((id) => ({ id, result: "pass", evidence: "clarification.md#§1 已核对" }));
   await assert.rejects(
     () =>

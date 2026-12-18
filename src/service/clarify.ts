@@ -6,9 +6,18 @@ import type {
   QuestionDisposition,
   RequirementState,
 } from "../types.js";
-import { ROLE, STAGE_META, AGENTS_MARKER, AGENTS_USER_START, AGENTS_USER_END } from "../constants.js";
+import {
+  ROLE,
+  STAGE_META,
+  AGENTS_MARKER,
+  AGENTS_USER_START,
+  AGENTS_USER_END,
+  testDesignIsolationEnforced,
+  testDesignPhaseFor,
+} from "../constants.js";
 import { syncRequirementDocs } from "../docsync.js";
 import {
+  appendEvent,
   artifactFile,
   loadState,
   nextQuestionId,
@@ -84,6 +93,19 @@ import {
 } from "../clarification-packet.js";
 import { applyAssessmentToOpenChange, applyChangeInvalidationPlan } from "../change-impact.js";
 import { reportMismatch } from "../packet-change.js";
+import {
+  assertDesignIsolationAssignment,
+  releaseAssignmentPolicy,
+} from "../test-design-assignment.js";
+import type { IsolationPolicyRuntime } from "../isolation-policy.js";
+import {
+  buildCatalog,
+  designBasisDigest,
+  designBasisInput,
+  testBasisBlockers,
+} from "../test-basis.js";
+import { planIdsFromMarkdown } from "../test-points.js";
+import { invalidateNfrApplicability } from "../nfr-applicability.js";
 import {
   extractUserRegions,
   replaceFirstUserRegion,
@@ -757,7 +779,8 @@ export function writeAgentsGuide(
   return file;
 }
 
-function allowedArtifacts(stage: RequirementState["stage"]): ArtifactKind[] {
+function allowedArtifacts(state: RequirementState): ArtifactKind[] {
+  const stage = state.stage;
   switch (stage) {
     case "clarifying":
     case "clarification_review":
@@ -780,14 +803,22 @@ function allowedArtifacts(stage: RequirementState["stage"]): ArtifactKind[] {
       // finding about the repository guide must be closable by re-submitting agents-guide here.
       return ["dev-report", "agents-guide"];
     case "test_design":
+      if (testDesignIsolationEnforced(state)) {
+        // enforced: design-isolation assignment only submits test-plan; test-implementation
+        // receives no deliverable (test-report is submitted in `testing`).
+        return testDesignPhaseFor(state) === "design-isolation" ? ["test-plan"] : [];
+      }
+      return ["test-plan", "test-report"];
     case "test_code_review":
       // Neither stage gates AGENTS.md consistency, so the guide has nothing to rework here: the
       // allow-list stays exactly the test deliverables the stage authors.
-      return ["test-plan", "test-report"];
+      return testDesignIsolationEnforced(state) ? ["test-report"] : ["test-plan", "test-report"];
     case "testing":
       // `testing` also runs the AGENTS.md consistency gate (CR-10), so the same re-submission rule
       // applies there: an out-of-sync guide would otherwise be unfixable inside the stage.
-      return ["test-plan", "test-report", "agents-guide"];
+      return testDesignIsolationEnforced(state)
+        ? ["test-report", "agents-guide"]
+        : ["test-plan", "test-report", "agents-guide"];
     default:
       return [];
   }
@@ -806,12 +837,27 @@ function validateSubmission(
   state: RequirementState,
   context: { agent: string; sessionID: string },
   input: { kind: ArtifactKind; content?: string; data?: unknown },
+  runtime?: IsolationPolicyRuntime,
 ): { validation: ReturnType<typeof validateArtifact>; content: string } {
   const author = STAGE_META[state.stage].author;
   if (!author) throw new Error(`当前阶段 ${state.stage} 不接收交付件。`);
   assertRole(context, [author]);
   assertStageAuthor(state, context.agent as typeof author);
-  const allowed = allowedArtifacts(state.stage);
+  if (input.kind === "test-plan" && testDesignIsolationEnforced(state) && state.stage === "test_design") {
+    if (testDesignPhaseFor(state) === "test-implementation") {
+      throw new Error(
+        "[ERR-TEST-075] 测试计划已冻结（当前为 test-implementation 子阶段）：测试实现者不得修改/重新提交 test-plan；如需修改请主控 req_test_design(reopen_plan)。",
+      );
+    }
+    const assignment = assertDesignIsolationAssignment(state, context, runtime);
+    const basisBlockers = testBasisBlockers(state, context.agent, assignment.assignmentId);
+    if (basisBlockers.length > 0) throw new Error(basisBlockers.join("\n"));
+  } else if (input.kind === "test-plan" && testDesignIsolationEnforced(state)) {
+    throw new Error(
+      `[ERR-TEST-075] 当前阶段 ${state.stage} 不允许提交 test-plan（计划冻结后只能通过 req_test_design(reopen_plan) 修改）。`,
+    );
+  }
+  const allowed = allowedArtifacts(state);
   if (!allowed.includes(input.kind)) {
     throw new Error(
       `当前阶段 ${state.stage} 只允许提交：${allowed.join("、") || "(无)"}；收到 ${input.kind}。`,
@@ -872,6 +918,7 @@ export async function artifactAction(
     data?: unknown;
     dryRun?: boolean;
     overwrite?: "merge" | "replace";
+    runtime?: IsolationPolicyRuntime;
   },
 ): Promise<string> {
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
@@ -879,7 +926,8 @@ export async function artifactAction(
   if (input.dryRun) {
     // dry-run is read-only: validate against the current state without taking the write lock.
     // Never fail-fast: failures return the full preflight report (same implementation as submit).
-    const prepared = validateSubmission(entry, context, input);
+    const dryState = JSON.parse(JSON.stringify(entry)) as RequirementState;
+    const prepared = validateSubmission(dryState, context, input, input.runtime);
     const structured = parseStructuredArtifact(prepared.content, input.kind).present;
     const report = preflightArtifact(entry, input.kind, prepared.content, { state: entry });
     if (!report.ok) {
@@ -919,12 +967,12 @@ export async function artifactAction(
       // Everything that depends on mutable state is re-checked inside the lock: a concurrent
       // review/advance (or CR) may have changed the stage, author, upstream artifacts or the
       // frozen clarification hash while this submission was waiting.
-      if (current.stage !== entryStage && !allowedArtifacts(current.stage).includes(input.kind)) {
+      if (current.stage !== entryStage && !allowedArtifacts(current).includes(input.kind)) {
         throw new Error(
           `[ERR-ART-021] 交付件提交阶段已变化：入口阶段 ${entryStage}，当前阶段 ${current.stage}，交付件 ${input.kind} 在当前阶段不被接受。`,
         );
       }
-      const prepared = validateSubmission(current, context, input);
+      const prepared = validateSubmission(current, context, input, input.runtime);
       const { validation, content } = prepared;
       const report = preflightArtifact(current, input.kind, prepared.content, { state: current });
       if (!report.ok) {
@@ -1077,6 +1125,80 @@ export async function artifactAction(
             : {}),
         };
         appendArtifactRecord(current, record);
+        if (input.kind === "clarification" || input.kind === "simple-design") {
+          if (
+            current.nfrApplicability &&
+            (current.nfrApplicability.artifactHash !== written.sha256 ||
+              current.nfrApplicability.artifactVersion !== version)
+          ) {
+            invalidateNfrApplicability(current, "artifact-changed", nowIso());
+            appendEvent(current.controlDir, current.id, {
+              at: nowIso(),
+              actor: context.agent,
+              action: "nfr.applicability.invalidated",
+              stage: current.stage,
+              revision: current.revision,
+              detail: { reason: "artifact-changed", kind: input.kind, version },
+            });
+          }
+        }
+        if (input.kind === "test-plan" && testDesignIsolationEnforced(current)) {
+          // Freeze inside the same state lock: re-verify the isolated assignment + policy before
+          // writing the frozen record, then release the policy and close the assignment.
+          const assignment = assertDesignIsolationAssignment(current, context, input.runtime);
+          const basisBlockers = testBasisBlockers(current, context.agent, assignment.assignmentId);
+          if (basisBlockers.length > 0) throw new Error(basisBlockers.join("\n"));
+          const planIds = planIdsFromMarkdown(content);
+          const catalog = buildCatalog(designBasisInput(current));
+          current.testPlanFrozenHash = written.sha256;
+          current.testPlanFrozenAt = nowIso();
+          current.testPlanFrozenBy = "req-tester";
+          current.testPlanFrozenAssignmentId = assignment.assignmentId;
+          current.testPlanFrozenVersion = version;
+          current.testPlanFrozenBasisHash = designBasisDigest(current);
+          current.testPlanFrozenCatalogDigest = catalog.digest;
+          current.testPlanFrozenTdpIds = planIds.tdpIds;
+          current.testPlanFrozenTcIds = planIds.tcIds;
+          const release = releaseAssignmentPolicy(assignment, input.runtime);
+          assignment.status = "closed";
+          assignment.closedReason = "frozen";
+          assignment.closedAt = nowIso();
+          assignment.exitVerified = release.released;
+          assignment.exitAt = nowIso();
+          if (!release.released) assignment.exitNote = release.reason ?? "策略释放失败";
+          current.testDesignPhase = "test-implementation";
+          current.testDesignAssignmentId = undefined;
+          appendEvent(current.controlDir, current.id, {
+            at: nowIso(),
+            actor: context.agent,
+            action: "test.plan.frozen",
+            stage: current.stage,
+            revision: current.revision,
+            detail: {
+              hash: written.sha256,
+              version,
+              assignmentId: assignment.assignmentId,
+              basisHash: current.testPlanFrozenBasisHash,
+              catalogDigest: catalog.digest,
+              tcIds: planIds.tcIds,
+            },
+          });
+          appendEvent(current.controlDir, current.id, {
+            at: nowIso(),
+            actor: context.agent,
+            action: "test.design.assignment.closed",
+            stage: current.stage,
+            revision: current.revision,
+            detail: {
+              assignmentId: assignment.assignmentId,
+              reason: "frozen",
+              exitVerified: release.released,
+              sessionID: assignment.sessionID,
+              policyDigest: assignment.toolPolicy?.policyDigest,
+              attestation: assignment.toolPolicy?.attestation,
+            },
+          });
+        }
         if (input.kind === "clarification" || input.kind === "simple-design") {
           // TODO 52: sync the NFR-ID ledger under the same lock (IDs are never reused; indicator
           // text changes extend aliases; deletions without a CR stay active and fail validation).

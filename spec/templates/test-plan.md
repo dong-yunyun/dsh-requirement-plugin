@@ -2,6 +2,11 @@
 
 ## 1. 独立设计
 说明测试角色先独立设计的思路；不要直接套用开发视角用例。
+- 设计依据：设计件版本与 sha256 前缀（clarification/design-p1/design-p2 或 design-simple）
+- 设计测试点目录摘要：sha256=<catalog.digest 前 16 位>
+- 设计侧材料摘要：sha256=<req_test_basis 取页头显示的材料摘要前 16 位>
+
+> enforced（新需求）必须写上面三行；计划由 design-isolation assignment 的 req-tester 提交后即冻结并退出隔离 assignment，测试实现者不得修改；新增场景写 test-report「实现补充用例」。
 
 ## 2. 测试范围
 引用澄清件、一阶段设计和二阶段设计。
@@ -18,19 +23,21 @@
 | NFR-007 | 运行环境 | 测量方法 | 工具/数据 | 通过标准 |
 | NFR-008 | 错误提示 | 测量方法 | 工具/数据 | 通过标准 |
 
-如果没有 NFR，写“无”。
+> 零适用时写 `零适用（经逐类挑战确认；确认人=<role>；确认时间=...；确认记录哈希=<sha256 前 12 位>；记录见 state.nfrApplicability）`，不得写「无」或编造指标；存在适用指标时逐条写验证方法/工具/通过标准并注明证据模式（automated/review）与优先级。
 
 ## 4. 测试用例
-| ID | 对应TP/REQ | 类型 | 前置 | 步骤 | 预期 | 优先级 |
-|---|---|---|---|---|---|---|
-| TC-001 | TP-001 / REQ-001 | 功能 | 前置条件 | 测试步骤 | 预期结果 | P0 |
+> enforced（新需求）必须包含以下 9 列：`设计测试点` 列列出具体 TDP-NNN（禁止通配符）；每个 TDP 至少 1 个 TC；`正向 oracle`/`反向/边界 oracle` 必须可判定（禁止「通过/正常/OK/符合预期/已实现」等占位；反向/边界 oracle 必须写失败信号）；`证据模式` 为 automated/manual/review。旧 7 列计划仅 legacy 兼容。
+
+| ID | 对应TP/REQ | 设计测试点 | 正向 oracle | 反向/边界 oracle | 证据模式 | 前置 | 步骤 | 优先级 |
+|---|---|---|---|---|---|---|---|---|
+| TC-001 | TP-001 / REQ-001 | TDP-001 | 输入 5 和 3 返回 2（严格相等） | 输入 "5" 抛出 TypeError 且错误信息含参数名 | automated | 前置条件 | 测试步骤 | P0 |
 
 ## 5. 与 P2 用例差异
 说明本套用例与开发视角用例的差异和补充。
 
 ## 6. 设计条目覆盖矩阵
 
-> 以设计条目注册表为输入（标准模式：clarification 的 REQ、design-p1 的 FP/TP、design-p2 的 MOD/IF/WB/DTC/契约项；简易模式：simple-design 的 REQ/FP/TP/MOD/契约项）。**全部设计条目逐条覆盖，缺项校验 error 并阻断 test_design 门禁**；不得只覆盖已实现的部分。REQ/FP/TP/MOD/IF/WB/DTC/字段/帧/UI 等注册表中的全部条目每条至少一个 TC/证据。
+> 以设计条目注册表为输入（标准模式：clarification 的 REQ、design-p1 的 FP/TP、design-p2 的 MOD/IF/WB/DTC/契约项；简易模式：simple-design 的 REQ/FP/TP/MOD/契约项）。语义级验收由 §4「设计测试点」列与 TDP 目录保证；§6 只证明条目被触达。**全部设计条目逐条覆盖，缺项校验 error 并阻断 test_design 门禁**；不得只覆盖已实现的部分。REQ/FP/TP/MOD/IF/WB/DTC/字段/帧/UI 等注册表中的全部条目每条至少一个 TC/证据。
 
 | 设计条目 | 条目类型/来源 | 对应TC | 证据/断言 |
 |---|---|---|---|
@@ -145,3 +152,8 @@
 | 生命周期事件 | 预期（终态守卫） | 对应TC |
 |---|---|---|
 | 终态后收到连接关闭/超时回调 | 无操作且状态保持终态，记录事件 | TC-001 |
+
+## 14. 冻结与变更
+
+- 本计划由 design-isolation assignment 的 req-tester 提交后即冻结（写入冻结哈希/版本/assignment/基线摘要）；测试实现者不得修改。
+- 计划需变更时由主控调用 `req_test_design(reopen_plan, reason)` 重新进入 design-isolation 阶段（旧冻结与旧评审失效，须重新提交并重新评审）；testing 阶段的新场景写入 test-report「实现补充用例」（SUP-NNN append-only），不得替代冻结 TC。

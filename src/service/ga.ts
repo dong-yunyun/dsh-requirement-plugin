@@ -79,6 +79,8 @@ import {
   validateGaAnalysisRecord,
 } from "../ga-analysis.js";
 import { isWorkflowV2 } from "../workflow-version.js";
+import { releaseAssignmentPolicy } from "../test-design-assignment.js";
+import { nfrApplicabilityEnforced, nfrApplicabilityMaterialSection } from "../nfr-applicability.js";
 import {
   allocateArtifactVersion,
   allocateId,
@@ -115,6 +117,44 @@ function invalidateDownstream(
   // TODO 67/J4: append-only invalidation — artifacts/reviews are marked superseded and kept in
   // history (never physically deleted); the CR records the supersede chain.
   return invalidateDownstreamAppendOnly(state, changeId, { at });
+}
+
+/**
+ * TODO 44/46/50: a change request clears the test-design freeze/sub phase/assignments and the NFR
+ * applicability record (downstream test-plan/test-report are already invalidated). Any active
+ * isolation assignment is aborted and its policy released (best effort; failures recorded).
+ */
+function clearTestFlowRecords(state: RequirementState): void {
+  for (const assignment of state.testDesignAssignments ?? []) {
+    if (assignment.status !== "active") continue;
+    const release = releaseAssignmentPolicy(assignment, undefined);
+    assignment.status = "aborted";
+    assignment.closedReason = "reopened";
+    assignment.closedAt = nowIso();
+    assignment.exitVerified = release.released;
+    assignment.exitAt = nowIso();
+    if (!release.released) assignment.exitNote = release.reason ?? "变更失效时策略句柄不可用";
+  }
+  state.testDesignAssignmentId = undefined;
+  state.testDesignPhase = undefined;
+  state.testPlanFrozenHash = undefined;
+  state.testPlanFrozenAt = undefined;
+  state.testPlanFrozenBy = undefined;
+  state.testPlanFrozenAssignmentId = undefined;
+  state.testPlanFrozenVersion = undefined;
+  state.testPlanFrozenBasisHash = undefined;
+  state.testPlanFrozenCatalogDigest = undefined;
+  state.testPlanFrozenTdpIds = undefined;
+  state.testPlanFrozenTcIds = undefined;
+  state.testBasisDeliveries = [];
+  if (state.nfrApplicability) {
+    state.nfrApplicability = {
+      ...state.nfrApplicability,
+      status: "invalidated",
+      invalidatedAt: nowIso(),
+      invalidatedReason: "change-request",
+    };
+  }
 }
 
 export async function changeAction(
@@ -183,6 +223,7 @@ export async function changeAction(
               "- 警告：当前需求无结构化冻结澄清包（legacy/未编译），按保守旧规则处理：任何变化使下游全部失效并需全量返工。";
           }
         }
+        clearTestFlowRecords(state);
         state.changes.push(change);
         // A simple-mode change reopens the merged design stage; the mode itself is preserved.
         const simple = state.mode === "simple";
@@ -555,6 +596,11 @@ export async function deliverGa(
         "",
         "## 已接受的升级与豁免",
         ...acceptedEscalationLines(state),
+        "",
+        "## NFR 适用性结论",
+        nfrApplicabilityEnforced(state)
+          ? nfrApplicabilityMaterialSection(state).replace(/^## NFR 适用性结论（继承）\n\n/, "")
+          : "legacy（未启用 16 类逐类挑战；沿用旧 NFR 规则）",
         "",
         "## 澄清包版本",
         isWorkflowV2(state) ? packetSummaryLine(state) : "旧需求（legacy）无结构化冻结澄清包。",

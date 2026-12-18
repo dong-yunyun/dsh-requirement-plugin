@@ -501,7 +501,7 @@ test("the lightweight simple design template validates and requires every chapte
     0,
   );
   // The lightweight template stays short: the merged design is not a full standard-mode design.
-  assert.ok(template.split("\n").length <= 200, `template must stay lightweight (${template.split("\n").length} lines)`);
+  assert.ok(template.split("\n").length <= 240, `template must stay lightweight (${template.split("\n").length} lines)`);
 
   const noNfr = replaceChapter(template, 6, "");
   assert.ok(

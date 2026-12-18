@@ -61,21 +61,21 @@ test("generated checklists, ranges and brief/persona range text match the spec",
     expected[row.group].push(entry);
   }
   assert.deepEqual(CHECKLISTS, expected);
-  assert.equal(CHECKLIST_RANGES.CL, "CL-01..CL-16");
-  assert.equal(CHECKLIST_RANGES.TS, "TS-01..TS-22");
+  assert.equal(CHECKLIST_RANGES.CL, "CL-01..CL-18");
+  assert.equal(CHECKLIST_RANGES.TS, "TS-01..TS-25");
   // STAGE_BRIEFS and personas are expanded from the generated ranges at runtime.
-  assert.ok(STAGE_BRIEFS.clarification_review.includes(`CL-01..CL-16`));
+  assert.ok(STAGE_BRIEFS.clarification_review.includes(`CL-01..CL-18`));
   assert.ok(STAGE_BRIEFS.code_review.includes(`CR-01..CR-18`));
-  assert.ok(STAGE_BRIEFS.test_design.includes(`TS-01..TS-22`));
-  assert.ok(personaFor("req-tester").includes(`TS-01..TS-22`));
-  assert.ok(personaFor("req-quality-reviewer").includes(`SM-01..SM-16`));
-  assert.ok(personaFor("req-code-reviewer").includes(`TR-01..TR-07`));
+  assert.ok(STAGE_BRIEFS.test_design.includes(`TS-01..TS-25`));
+  assert.ok(personaFor("req-tester").includes(`TS-01..TS-25`));
+  assert.ok(personaFor("req-quality-reviewer").includes(`SM-01..SM-18`));
+  assert.ok(personaFor("req-code-reviewer").includes(`TR-01..TR-09`));
 });
 
 test("adding a checklist item in spec/ propagates to generated ranges and templates", () => {
   const dir = tempSpec();
   const rows = JSON.parse(readFileSync(path.join(dir, "checklists.json"), "utf8"));
-  rows.push({ group: "clarification", prefix: "CL", id: "CL-17", item: "新增检查项必须自动出现在范围里" });
+  rows.push({ group: "clarification", prefix: "CL", id: "CL-19", item: "新增检查项必须自动出现在范围里" });
   writeFileSync(path.join(dir, "checklists.json"), JSON.stringify(rows, null, 2) + "\n", "utf8");
   writeFileSync(
     path.join(dir, "templates", "extra.md"),
@@ -85,10 +85,10 @@ test("adding a checklist item in spec/ propagates to generated ranges and templa
   const spec = loadSpec(dir);
   validateSpec(spec);
   const files = compileSpec(spec);
-  assert.match(files["checklists.ts"], /"CL": "CL-01\.\.CL-17"/);
-  assert.match(files["checklists.ts"], /"id": "CL-17"/);
-  assert.match(files["templates.ts"], /范围：CL-01\.\.CL-17/);
-  assert.match(files["templates.ts"], /\[CL-17\] 新增检查项必须自动出现在范围里/);
+  assert.match(files["checklists.ts"], /"CL": "CL-01\.\.CL-19"/);
+  assert.match(files["checklists.ts"], /"id": "CL-19"/);
+  assert.match(files["templates.ts"], /范围：CL-01\.\.CL-19/);
+  assert.match(files["templates.ts"], /\[CL-19\] 新增检查项必须自动出现在范围里/);
 });
 
 test("validateSpec rejects duplicate IDs, non-contiguous numbers and broken placeholders", () => {
@@ -107,7 +107,7 @@ test("validateSpec rejects duplicate IDs, non-contiguous numbers and broken plac
 
   const nonContiguous = clone();
   const lastCl = nonContiguous.checklists.findLastIndex((row) => row.prefix === "CL");
-  nonContiguous.checklists[lastCl].id = "CL-18";
+  nonContiguous.checklists[lastCl].id = "CL-20";
   assert.throws(() => validateSpec(nonContiguous), /编号不连续/);
 
   const unknownPrefix = clone();
@@ -127,7 +127,7 @@ test("validateSpec rejects duplicate IDs, non-contiguous numbers and broken plac
 
   const stale = clone();
   stale.files["briefs/old.md"] = "检查项范围 CL-01..CL-15 已过期";
-  assert.throws(() => validateSpec(stale), /CL-01\.\.CL-15.*CL-01\.\.CL-16/);
+  assert.throws(() => validateSpec(stale), /CL-01\.\.CL-15.*CL-01\.\.CL-18/);
 });
 
 test("validateSourceRangeTokens rejects hard-coded checklist ranges in wrapper sources", () => {

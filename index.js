@@ -20,7 +20,8 @@ import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, statSync
 import { fileURLToPath } from 'node:url'
 
 import * as service from './lib/service/index.js'
-import { ROLE_LABEL, STAGE_META } from './lib/constants.js'
+import { ROLE_LABEL, STAGE_META, testDesignIsolationEnforced, testDesignPhaseFor } from './lib/constants.js'
+import { resolveIsolationPolicyRuntime } from './lib/isolation-policy.js'
 import {
   pickActiveRequirement,
   scanStates,
@@ -116,6 +117,8 @@ export const CONFIG_DEFAULTS = {
   pendingPresetLimit: 100,
   /** Lifetime of one remembered preset selection in milliseconds. */
   pendingPresetTtlMs: 600000,
+  /** Operator-only test design isolation default for NEW requirements (`enforced` | `legacy`). */
+  testDesignIsolation: 'enforced',
 }
 
 const SECTION_ROLE = 'requirement:role'
@@ -267,7 +270,7 @@ function presetOf(agent) {
  * Build one call record: the live Agent, the role its preset acts as, and the actor context the
  * ported service layer expects (`agent` there is the role id, not the Agent object).
  */
-function callContext(exec, config) {
+function callContext(exec, config, host) {
   const agent = exec?.agent
   if (!agent?.id) {
     throw new Error('该工具必须在 Agent 会话内调用（当前调用没有所属会话）。')
@@ -285,11 +288,17 @@ function callContext(exec, config) {
   } catch {
     hostQuestions = resolveHostQuestionsBridge(undefined)
   }
+  const runtime = resolveIsolationPolicyRuntime({
+    hostCtx: host?.ctx,
+    probeAgent: agent,
+    getAgent: host?.resolveLiveAgent,
+  })
   return {
     agentRef: agent,
     role,
     sessionID: agent.id,
     controlDir: controlDirFor(agent, config),
+    runtime,
     service: {
       agent: role,
       sessionID: agent.id,
@@ -322,7 +331,7 @@ function shellFor(agent) {
 // --------------------------------------------------------------------------- tool surface
 
 /** Build the model-facing tool definitions: stateless, so every requirement Agent shares them. */
-function toolDefinitions(config) {
+function toolDefinitions(config, host) {
   const tool = ({ toolName, description, parameters, run }) => ({
     name: toolName,
     description,
@@ -334,7 +343,7 @@ function toolDefinitions(config) {
       ],
     },
     async execute(args, exec) {
-      const call = callContext(exec, config)
+      const call = callContext(exec, config, host)
       return run(args ?? {}, call)
     },
   })
@@ -426,8 +435,16 @@ function toolDefinitions(config) {
         { requirementId: requirementIdParam, role: enumOf(ROLE_IDS, '角色 id') },
         ['role'],
       ),
-      run: (args, call) =>
-        appendDelegationHint(service.getBrief(call.controlDir, call.service, args), args.role),
+      run: (args, call) => {
+        const brief = service.getBrief(call.controlDir, call.service, args)
+        let state
+        try {
+          state = pickActiveRequirement(scanStates(call.controlDir).states, call.service.sessionID)
+        } catch {
+          state = undefined
+        }
+        return appendDelegationHint(brief, args.role, state)
+      },
     }),
     tool({
       toolName: 'req_config',
@@ -554,7 +571,45 @@ function toolDefinitions(config) {
         },
         ['kind'],
       ),
-      run: (args, call) => service.artifactAction(call.controlDir, call.service, args),
+      run: (args, call) =>
+        service.artifactAction(call.controlDir, call.service, { ...args, runtime: call.runtime }),
+    }),
+    tool({
+      toolName: 'req_test_basis',
+      description:
+        '取得设计侧测试设计材料（唯一来源）：原始需求、澄清问答、可行性、澄清/设计件、设计条目注册表、设计测试点目录（TDP）、验收口径语义、NFR、契约/UI、约束继承、范围外、技术栈、设计冻结状态。仅 test_design 的 design-isolation assignment 中的 req-tester 会话可用（插件在 Host 工具层以 restrict/guard 收口：无文件/搜索/shell/写入/提问/子代理；无读隔离，不阻止同机其他会话读取代码目录）；不含源码/测试代码/git diff/dev-report/agents-guide/证据/test-report/缺陷修复记录/代码目录内容。分页返回，取完全部页面后才能提交 test-plan；交付后材料变化会使已取页失效。',
+      parameters: params({
+        requirementId: requirementIdParam,
+        part: {
+          type: 'integer',
+          description: '0 起的页码，默认 0；继续取下一页时把它加一（必须是非负整数）',
+        },
+        pageChars: {
+          type: 'integer',
+          description: '每页字符数（可选，2000–20000，默认 6000）；同一 requirement/阶段/角色第一次取页后固定，再次变更会被拒绝',
+        },
+      }),
+      run: (args, call) =>
+        service.testBasisInput(call.controlDir, call.service, call.runtime, args),
+    }),
+    tool({
+      toolName: 'req_test_design',
+      description:
+        '测试设计 assignment 与计划管理（仅主控）：open_design_assignment=在 test_design 的 design-isolation 阶段为 req-tester 打开隔离 assignment（插件在 Host 工具层用 agent.ctx.tools.restrict 屏蔽继承工具 + agent.ctx.tools.guard 拒绝非白名单插件工具，并用 ctx.tools.getAll(agent) 校验可见工具集；Host 缺少 restrict/guard/getAll 或无法施加/校验时 fail-closed ERR-TEST-073；返回 assignmentId/工具策略快照（插件计算，非 Host 签发证明，无读隔离），主控据此分派 req-tester 子代理，插件在 agent/created 首步前施加策略）；cancel_design_assignment=关闭/中止当前隔离 assignment（释放 restrict/guard disposer；会话失联/策略异常）；reopen_plan=重新打开已冻结测试计划的 design-isolation 阶段（仅 test_design(test-implementation)/test_code_review；reason 必填；清空冻结字段、记录 testPlanReopens、新建隔离 assignment，旧 test_code_review 批准因计划哈希变化自动失效）；enable_isolation=把旧需求切到隔离模式（设计已评审通过且无旧 test-plan 时）；fallback_legacy_isolation=仅在真人 req_escalate 已接受 acceptedItems=["test-design:isolation-unavailable"] 后，把该需求显式切为 legacy（可审计，禁止 AI 自行降级）。',
+      parameters: params(
+        {
+          requirementId: requirementIdParam,
+          action: enumOf(
+            ['open_design_assignment', 'cancel_design_assignment', 'reopen_plan', 'enable_isolation', 'fallback_legacy_isolation'],
+            '动作',
+          ),
+          reason: str('原因（reopen_plan/cancel/fallback 必填，≥4 字符；open/enable 可选）'),
+          assignmentId: str('可选：cancel_design_assignment 指定 assignment（缺省当前 active）；必须与 state 中记录一致'),
+        },
+        ['action'],
+      ),
+      run: (args, call) =>
+        service.testDesignAction(call.controlDir, call.service, { ...args, runtime: call.runtime }),
     }),
     tool({
       toolName: 'req_review_input',
@@ -625,6 +680,22 @@ function toolDefinitions(config) {
             ),
             '非阻塞评审观察（不阻塞评审批准，但未处置会阻断阶段推进；处置用 req_finding(action="dispose", observationId="OBS-xxx", note="处置结论")）',
           ),
+          nfrApplicabilityChallenges: arr(
+            obj(
+              {
+                category: str('NFR 类别（16 类标准名之一，如 安全、可维护性）'),
+                questionId: str('挑战问句 ID（NFRQ-xx-y；可省略，按 question 文本匹配问句库）'),
+                question: str('对应该类别的挑战问句（取自 NFR_CHALLENGE_QUESTIONS）'),
+                answer: str('答辩依据（交付件中的影响面/依据引用摘要，非占位）'),
+                verdict: enumOf(['upheld', 'overturned'], 'upheld 维持不适用 / overturned 推翻为适用'),
+                reason: str('裁定理由（为何维持/推翻）'),
+              },
+              ['category', 'question', 'answer', 'verdict', 'reason'],
+            ),
+            'NFR 适用性逐类挑战记录（clarification_review/simple_review 评审人提交；按类别至少一条；零适用要求 16 类全部 upheld）',
+          ),
+          nfrApplicabilityConfirmed: bool('零适用显式确认（仅澄清/简易评审批准时有效；须逐类挑战全部 upheld）'),
+          nfrPriorityConfirmed: bool('确认适用 NFR 的阈值与优先级由需求提出人/评审确认（有适用项时批准必需）'),
         },
         ['stage', 'decision', 'summary'],
       ),
@@ -891,9 +962,36 @@ function toolDefinitions(config) {
 }
 
 /** Point the lead at the preset that owns a role, so delegation never guesses. */
-function appendDelegationHint(briefText, role) {
+function appendDelegationHint(briefText, role, state) {
   const preset = presetForRoleOrUndefined(role)
   if (!preset || role === 'req-lead') return briefText
+  if (
+    role === 'req-tester' &&
+    state &&
+    testDesignIsolationEnforced(state) &&
+    state.stage === 'test_design' &&
+    testDesignPhaseFor(state) === 'design-isolation'
+  ) {
+    const assignment = (state.testDesignAssignments ?? []).find(
+      (item) => item.assignmentId === state.testDesignAssignmentId && item.status === 'active',
+    )
+    return [
+      briefText,
+      '',
+      '## 测试设计隔离 assignment（必须遵守）',
+      `- assignmentId：${assignment?.assignmentId ?? '（尚未 open：主控先调用 req_test_design(open_design_assignment)）'}；角色仍是 req-tester，preset 仍是 requirement-tester（不新增角色/preset）。`,
+      '- 该 assignment 的会话工具面由插件在 Host 工具层施加策略：`agent.ctx.tools.restrict({allow:[\'todo\']})` 屏蔽继承的 read/read_image/write/edit/glob/grep/pwsh/bash/shell/jobs/ask_user_question/subagent 等；`agent.ctx.tools.guard` 只放行 req_test_basis、req_artifact(kind=test-plan)（及 todo）；`ctx.tools.getAll(agent)` 校验实际可见工具集。无文件/搜索/命令/写入/提问/子代理；无读隔离，不阻止同机其他会话读取代码目录。',
+      '- prompt 只能包含本简报与「先调用 req_test_basis 取完设计材料再设计」的指令；不得加入代码、diff、dev-report、实现摘要、旧计划或构造要点。',
+      '- 插件在 agent/created（首步前）、preset 恢复或 open_design_assignment（对已存活 tester）施加策略；无法施加 restrict/guard 或 getAll 可见集不符时不要分派，交由主控升级（ERR-TEST-073；仅真人 acceptedItems 含 test-design:isolation-unavailable 后可 fallback_legacy_isolation）。',
+      '- 不得要求 tester 调用 ask_user_question/req_question/req_escalate/req_scope_confirm（已被策略拒绝）；需要真人确认由主控发起后再投递结果。',
+      '- 取完全部页面后才能 req_artifact(kind=test-plan)；提交即冻结并释放策略、关闭该隔离 assignment；冻结后由主控以普通 assignment（正常工具面，建议新会话）重新分派同一 req-tester 做测试实现/执行。',
+      '',
+      '## DSH 委派',
+      `- agent_preset：\`${preset}\``,
+      `- 调用：\`subagent({ description: "...", name: "${role.replace(/^req-/, '')}", agent_preset: "${preset}", prompt: "<上面整份简报>" })\``,
+      '- 子代理看不到本会话历史：prompt 必须完整包含隔离简报，并要求它先调用 `req_test_basis`（不要要求 req_status，隔离 assignment 中该工具被策略拒绝）。',
+    ].join('\n')
+  }
   const lines = [
     briefText,
     '',
@@ -1088,6 +1186,15 @@ function doctorText(call, config, args = {}) {
   )
   const scan = scanStates(call.controlDir)
   const states = scan.states
+  let isoProbe = { supported: false, missing: ['runtime'], reason: '没有可用的 Host 工具层运行时' }
+  try {
+    isoProbe = call.runtime?.probe?.() ?? isoProbe
+  } catch (error) {
+    isoProbe = { supported: false, missing: ['runtime'], reason: String(error?.message ?? error) }
+  }
+  lines.push(
+    `- 工具层隔离能力（插件施加的 Host 工具层策略，非 Host 签发证明；无读隔离）：${isoProbe.supported ? '可用（restrict/guard/getAll/resolveAgent）' : `不可用（缺少 ${isoProbe.missing.join('/')}）：${isoProbe.reason ?? ''}；enforced 需求将 fail-closed（ERR-TEST-073）`}`,
+  )
   lines.push(`- 需求数量：${states.length}`)
   for (const state of states.slice(0, 5)) {
     lines.push(`  - ${state.id}：${state.stage} / ${state.status} / 分支 ${state.branch}`)
@@ -1645,8 +1752,27 @@ export function apply(ctx, rawConfig = {}) {
     staleMs: Number(config.stateLockStaleMs),
   })
   configureRedaction({ patterns: config.redactPatterns ?? [] })
+  if (config.testDesignIsolation !== 'enforced' && config.testDesignIsolation !== 'legacy') {
+    throw new Error(
+      `[ERR-CFG-020] 配置值非法：testDesignIsolation=${String(config.testDesignIsolation)}（只允许 enforced / legacy）。`,
+    )
+  }
   const banner = makeBannerSource(config)
-  const toolDefs = toolDefinitions(config)
+  const resolveLiveAgent = (sessionID) => {
+    try {
+      const registry = ctx.get?.('agents')
+      const direct = registry?.get?.(sessionID)
+      if (direct) return direct
+      const list = registry?.list?.()
+      if (Array.isArray(list)) {
+        return list.find((entry) => entry?.id === sessionID || entry?.session?.id === sessionID)
+      }
+    } catch {
+      return undefined
+    }
+    return undefined
+  }
+  const toolDefs = toolDefinitions(config, { ctx, resolveLiveAgent })
   const commands = commandTools(config)
   const mounts = new Map()
   /** Selections that arrived before their Agent was published (bounded + TTL, cleaned on dispose). */
@@ -1903,6 +2029,29 @@ export function apply(ctx, rawConfig = {}) {
       const mounted = presetIsOurs(preset) ? mountIfOurs(agent, preset) : false
       if (mounted) pendingPresets.delete(agent.id)
       logRuntime('agent.created', { id: agent.id, ...probe, preset: preset ?? null, mounted })
+      // TODO 44: before the isolated req-tester's first step, apply the Host tool-layer policy
+      // when an active design-isolation assignment exists for this session/requirement.
+      try {
+        const role = roleForPreset(preset, { leadPresets: config.leadPresets })
+        if (role === 'req-tester') {
+          const runtime = resolveIsolationPolicyRuntime({
+            hostCtx: ctx,
+            probeAgent: agent,
+            getAgent: resolveLiveAgent,
+          })
+          const bound = service.bindIsolationOnAgentCreated(
+            controlDirFor(agent, config),
+            agent.id,
+            agent,
+            runtime,
+          )
+          if (bound) {
+            logRuntime('agent.created.isolation.bound', { id: agent.id, ...bound })
+          }
+        }
+      } catch (error) {
+        logRuntime('agent.created.isolation.fail', { id: agent.id, error: String(error?.stack ?? error) })
+      }
     } catch (error) {
       logRuntime('agent.created.fail', { id: agent?.id, error: String(error?.stack ?? error) })
     }

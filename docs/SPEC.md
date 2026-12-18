@@ -1008,3 +1008,37 @@ label（规范化后全等，≥2 字符）或完整通配项 `*`/`全部`。提
 ### 评审深度与豁免（L11）
 - 双评审结构不变：`design_p1_review` = 澄清人 + 独立 P1 reviewer；`design_p2_review` = P1 作者 + 独立 P2 reviewer。P1 清单关注行为完整性/未知项/风险与状态（不查错误模型/契约父子等代码级细节）；P2 清单关注模块/接口/错误模型/契约/迁移/配置/代码引用/状态一致/开放问题。
 - `无独立 WB` 豁免：MOD 行 `白盒测试策略=无独立 WB：<理由>`（≥8 字、非占位）仅在低风险模块（无 IF 错误分支、非契约端点、无状态迁移、入口非路由/命令处理器）允许；否则 ERR-DES-060；未覆盖且无豁免 ERR-DES-021；FP/TP/契约/TP→DTC 覆盖仍强制。
+
+
+## 第 2B-3B 组补充规范（TODO 44/45/46/47/48/50）
+
+### 测试设计隔离（TODO 44/46）
+
+- **不新增角色/preset**：`roles.js` 的 11 个角色与 `cordis.patch.yml` 的 preset 数不变；`req-tester` 仍是唯一测试角色，在 `test_design` 按子阶段（`testDesignPhase`: `design-isolation` | `test-implementation`）区分 assignment。新需求 `createRequirementState` 写 `testDesignIsolation: "enforced"`，旧 state 缺省 legacy（warning + 显式迁移，不追溯）。
+- **隔离 assignment 模型**：`testDesignAssignments[]`（`ASG-NNN`，kind=`design-isolation`，role=`req-tester`，preset=`requirement-tester`，`toolPolicy` 快照/摘要，`basisHash`，sessionID，closedReason，exitVerified）与 `testDesignAssignmentId`、`testBasisDeliveries[]`、`testPlanReopens[]`、`testDesignIsolationFallback`。
+- **工具层策略（Host 能力边界见 docs/2026-12-18-host-capability-probe.md）**：插件对隔离 Agent 调用 `agent.ctx.tools.restrict({allow:["todo"], deny:["read","read_image","write","edit","glob","grep","pwsh","bash","shell","jobs","ask_user_question","subagent",...]})` 屏蔽继承工具，`agent.ctx.tools.guard(fn)` 只放行 `req_test_basis`、`req_artifact`（服务层再限定 kind=test-plan）与 `todo`，并用 `ctx.tools.getAll(agent)` 校验实际可见工具集必须恰为白名单。策略快照 `toolPolicy` 由插件计算并标注 `attestation: "plugin-applied-host-tool-policy"`（**不是 Host 签发证明**）；**无读隔离**，不宣称阻止同机其他会话读取 codeDir。施加点：`agent/created` 首步前（`bindIsolationOnAgentCreated`）、preset 恢复、`open_design_assignment` 后首次调用时对 live Agent；保存 disposer，冻结/取消/reopen/CR 时 release 并验证可见集恢复基线。**任何一项不可用/不符/非 live Agent → fail-closed（ERR-TEST-072/073）**，不降级为提示词隔离；仅当真人已 resolved 升级 `acceptedItems` 精确含 `test-design:isolation-unavailable` 时，主控可 `req_test_design(fallback_legacy_isolation)` 显式切 legacy（审计记录）。
+- **设计侧材料通道 `req_test_basis`**：仅 enforced 的 `test_design(design-isolation)` 中绑定会话的 `req-tester` 可调用；分页 `part`（非负整数、越界拒绝且不污染 partsRead）、`pageChars` 2000–20000 首次取页固定；材料摘要 `digest` 与 `basisHash` 变化重置已取页；投递记录写 state/事件。材料仅含设计侧：requirement.md、qa.md、feasibility.md、clarification/design-p1/design-p2（或 design-simple）、设计条目注册表、设计测试点目录（TDP）、验收口径语义、NFR、契约/UI、约束继承、范围外、技术栈、设计冻结状态、最近重开说明；**明确排除**源码/测试代码/git diff/dev-report/agents-guide/evidence/test-report/缺陷记录/state.json/events.jsonl 原文。
+- **`req_test_design` 动作**（仅 req-lead）：`open_design_assignment`、`cancel_design_assignment`、`reopen_plan`（仅 `test_design(test-implementation)`/`test_code_review`；reason 必填；清空冻结、记录 `testPlanReopens`、新建隔离 assignment；旧批准因计划哈希变化失效）、`enable_isolation`（旧需求设计已评审通过且无旧 test-plan 时）、`fallback_legacy_isolation`（见上）。
+- **冻结**：仅隔离 assignment 的 `req-tester` 经 `req_artifact(kind=test-plan)` 提交通过校验后冻结：写 `testPlanFrozenHash/At/By=req-tester/AssignmentId/Version/BasisHash/CatalogDigest/TdpIds/TcIds`，`testDesignPhase=test-implementation`，关闭 assignment（closedReason=frozen，release 并 exitVerified），事件 `test.plan.frozen`/`test.design.assignment.closed`。实现 assignment（普通工具面）`allowedArtifacts=[]`，不得提交/修改 test-plan；磁盘篡改、哈希/版本/TDP/设计材料不一致由 `frozenPlanBlockers` 报 ERR-TEST-066/067/068 阻断 test_design/test_code_review/testing/ga_analysis 门禁。CR/范围变化清空冻结、assignment 与 NFR 记录。
+
+### 设计测试点目录（TDP）与强 oracle（TODO 45）
+
+- `src/test-points.ts` 的 `buildTestPointCatalog` 仅由设计件确定性生成 `TDP-NNN`：acceptance（REQ）、acceptance-semantics、contract（IF/FIELD/FRAME/UI）、state-transition、error-boundary、nfr（适用 NFR-ID）、delivery-file；输出 `digest`；设计注册表/验收标准/语义/状态表/指标错误 fail-closed（ERR-TEST-060）；零适用 NFR 合法不生成 nfr TDP。旧需求（legacy）不启用。
+- enforced 测试计划 TC 表 9 列：`ID | 对应TP/REQ | 设计测试点 | 正向 oracle | 反向/边界 oracle | 证据模式 | 前置 | 步骤 | 优先级`（缺列 ERR-TEST-061）；每个 TC 至少 1 个具体 TDP（禁止通配符/孤儿引用，ERR-TEST-062）；全部 TDP 至少被一个 TC 覆盖；TC 映射 ≥2 TDP 时文本须锚定每个 TDP 的来源/具体 token，复制空泛 TC 拒绝（ERR-TEST-063）；oracle 校验（占位/空泛/无锚点/负向缺失败信号/证据模式非法 → ERR-TEST-064；manual/review 需观察流程）；§1 三行设计依据（设计件版本与 sha256、TDP 目录摘要、设计侧材料摘要）与 state 投递/catalog 一致（ERR-TEST-065/068）。设计校验（P1/P2/simple）同口径追加 TDP 生成错误与可测性检查（CL-17/P1-16/P2-18/SM-17）。旧 7 列计划 legacy 兼容。
+
+### TC 身份与执行证据（TODO 47）
+
+- 冻结 test-plan 的 TC-ID 集合为唯一身份；`src/test-tc-map.ts` 的 `scanTestTcMapping` 扫描常见测试框架（node:test/vitest/jest/pytest/Go/Java/C#/Gherkin 及紧邻注释），支持 `test/tc-map.json` 交叉校验；输出 TC→文件/名称；缺失/孤儿/同一测试条目多 TC/扫描截断 → ERR-EVID-023（legacy 只 warning）。`tcIdMatches` 为共享精确 token 匹配（targetCovers 复用）。
+- `src/test-evidence.ts` 的 `testCaseEvidenceBlockers`：每个冻结 TC 的用例结果/计划 vs 实际执行行存在且结果为严格枚举（通过/失败/未执行；未通过/不通过=fail）；通过须有 EV（存在、非 baseline、exit=0、当前指纹、kind ∈ functional/test/unit/targeted/smoke/nfr），结构化结果优先映射，无映射时「证据映射/说明」须≥8 字符非占位（ERR-EVID-020/021/022）；仅映射 nfr TDP 的 TC 需 kind=nfr EV；manual/review TC 须列入「未覆盖/未自动化条目」获真人 acceptedItems 精确接受；未执行未接受报 ERR-TEST-008；最终结论严格枚举 PASS/通过 或 FAIL/不通过，与结构化判定一致（ERR-TEST-070）。
+- test-report「## 12. 实现补充用例」：`SUP-NNN` append-only 表格（补充ID/来源/补充内容/关联设计条目或 TDP/执行结果/证据），不得引用 TC 替代冻结 TC，来源/结果/EV 校验（ERR-TEST-069）。
+
+### 评审/模板/检查项（TODO 48）
+
+- 检查项：TS-23（隔离设计 + 强 oracle）、TS-24（冻结与实现分离 + TC 映射）、TS-25（NFR 结论一致）、TR-08（测试代码忠实冻结计划/oracle）、TR-09（TC-ID 映射完整）；CL-17/P1-16/P2-18/SM-17（设计可测性）；CL-18/P1-17/P2-19/SM-18（NFR 适用性）。
+- test_code_review 材料增加：冻结测试计划信息（哈希/版本/时间/冻结者/assignment/材料摘要/TDP 摘要）、设计测试点目录（TDP）、TDP→TC 覆盖与 TC-ID 映射；不含 dev-report/证据日志。角色 brief/persona 同步 assignment 区分（隔离期不发起真人确认、不读实现）。
+
+### NFR 零适用可挑战（TODO 50 / H3）
+
+- 16 类 `NFR_CATEGORIES` 逐类适用性审查表（`类别|适用性|影响面与依据|依据引用|反证/再评估触发条件|优先级(适用时)`）+ 指标表（`NFR-ID|类别|指标|目标值|测量方法|[设计措施|]证据模式|依据引用`）；新需求 `createRequirementState` 写 `nfrApplicabilityMode: "enforced"`，旧需求缺省 legacy（旧 NFR 表规则与输出不变 + warning）。不适用行须影响面、可核查依据引用（REQ/ANG/§/范围外/技术栈/运行环境等）、反证/再评估触发条件（≥8 有效字符，标准模式；简易 ≥6），占位/过短 ERR-NFR-004/005；适用行须合法优先级（release-blocker/required/observational，由提出人/评审确认）与指标、依据引用含确认来源（ERR-NFR-007）；16 类缺/重/未知 ERR-NFR-002；旧格式 ERR-NFR-001；适用与指标表矛盾/零适用列指标 ERR-NFR-006；需求特征预检（FEAT-UI/NET/PERSIST/PRIVACY/SEC/CONCURRENCY/...）命中不适用类别须机制级反驳理由（ERR-NFR-008）。`evidenceIndicators` 仅含 automated 且优先级 release-blocker/required 的指标；零适用为空、不要求 nfr 证据（其他证据/DFX/评审照旧）。
+- 独立挑战：`NFR_CHALLENGE_QUESTIONS` 16 类问句库；评审（`req_review_submit` 仅 clarification_review/simple_review 必需评审人）提交 `nfrApplicabilityChallenges[]`（category/questionId/question/answer/verdict upheld|overturned/reason）与 `nfrApplicabilityConfirmed`（零适用）/ `nfrPriorityConfirmed`（适用项）；服务锁内用 `validateNfrChallenges` + `evaluateNfrApplicability` 复核并写 `state.nfrApplicability`（绑定交付件哈希/版本、挑战记录、确认人/时间）；零适用要求 16 类逐类 upheld + 显式确认；存在 overturned/缺类/占位/非必需评审人自确认 → ERR-NFR-009/010/ERR-REV-030/031。交付件变化/CR/失效/预检新命中使记录失效（ERR-NFR-011/014）；设计件须引用确认记录哈希前缀（ERR-NFR-012）；计划/报告与结论一致（ERR-NFR-013）；GA 文档展示 NFR 适用性结论。
+- 成本评估（PR-0）：`src/nfr-cost.ts` 定义 `nfr.applicability.*` 结构化事件（字段白名单、敏感/路径 payload 拒绝）、聚合 `collectNfrCostMetrics`、operator 试点配置校验（默认 `full`；`sampled-pilot` 须引用经独立评审+真人确认的《成本评估报告》，确认项 `nfr-cost:<reportId>:<decision>`，不由主控/AI 自批）、`summarizeCostReport`。`req_doctor` 输出工具层隔离能力探测；`req_test_basis`/`req_test_design` 工具加入工具面（共 28 个 req_* 工具）。

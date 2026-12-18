@@ -42,6 +42,23 @@ import {
   packetSummaryLine,
 } from "../clarification-packet.js";
 import { isWorkflowV2 } from "../workflow-version.js";
+import {
+  nfrApplicabilityEnforced,
+  nfrApplicabilityMaterialSection,
+  nfrApplicabilityPrecheck,
+  NFR_CHALLENGE_QUESTIONS,
+  parseNfrApplicabilityModel,
+} from "../nfr-applicability.js";
+import { testDesignIsolationEnforced } from "../constants.js";
+import {
+  buildTestPointCatalog,
+  extractTdpIds,
+  renderTestPointCatalog,
+} from "../test-points.js";
+import { buildCatalog, designBasisInput } from "../test-basis.js";
+import { frozenPlanBlockers } from "../test-design-state.js";
+import { scanTestTcMapping } from "../test-tc-map.js";
+import { findSection, parseFirstTable, tableCell as utilTableCell } from "../util.js";
 
 const UNTRUSTED_OPEN = "<<<UNTRUSTED-CONTENT";
 const UNTRUSTED_CLOSE = "<<<END-UNTRUSTED-CONTENT>>>";
@@ -492,6 +509,171 @@ function existingImprovementsSection(): string {
   ].join("\n");
 }
 
+/** NFR applicability section for confirmation stages (full) and later stages (inherited summary). */
+function nfrReviewSection(state: RequirementState, stage: Stage): string | undefined {
+  if (!nfrApplicabilityEnforced(state)) return undefined;
+  if (stage === "clarification_review" || stage === "simple_review") {
+    const kind = stage === "simple_review" ? "simple-design" : "clarification";
+    const content = readArtifact(state.controlDir, state.id, kind) ?? "";
+    const parsed = parseNfrApplicabilityModel(content, kind);
+    const requirementMd = readText(requirementFile(state.controlDir, state.id, "requirement.md")) ?? "";
+    const precheck = nfrApplicabilityPrecheck({
+      requirementMarkdown: requirementMd,
+      ...(kind === "simple-design"
+        ? { simpleDesignMarkdown: content }
+        : { clarificationMarkdown: content }),
+    });
+    const lines = [
+      "## NFR 适用性审查与挑战（H3）",
+      "",
+      "> 规则：16 类逐类审查；不适用行须有影响面/可核查依据/反证触发条件；适用行须有优先级（release-blocker/required/observational）与指标；零适用需 16 类逐类挑战全部 upheld 并显式确认 nfrApplicabilityConfirmed=true；有适用项须 nfrPriorityConfirmed=true；作者/主控不能自确认。",
+      "",
+      "### 交付件 16 行适用性表（插件解析）",
+      "",
+    ];
+    if (!parsed.tableFound) {
+      lines.push("解析失败：未找到 16 类 NFR 适用性审查表（enforced 下必须提供，见 ERR-NFR-001）。");
+    } else {
+      lines.push("| 类别 | 适用性 | 优先级 | 影响面与依据 | 依据引用 | 反证/再评估触发条件 |", "|---|---|---|---|---|---|");
+      for (const row of parsed.rows) {
+        lines.push(
+          `| ${tableCell(row.category)} | ${row.status} | ${row.priority ?? "—"} | ${(row.impactSurface ?? "").replace(/\|/g, "\\|")} | ${(row.basisRefs ?? []).join("、")} | ${(row.falsificationTrigger ?? "—").replace(/\|/g, "\\|")} |`,
+        );
+      }
+    }
+    lines.push(
+      "",
+      "### 需求特征预检（nfrApplicabilityPrecheck）",
+      ...(precheck.triggers.length
+        ? precheck.triggers.map(
+            (trigger) =>
+              `- ${trigger.feature}（${trigger.label}，来源 ${trigger.source}，强度 ${trigger.strength}）→ 推定适用：${trigger.presumedCategories.join("、")}；证据片段：${trigger.evidence}`,
+          )
+        : ["- （无预检命中）"]),
+      ...(precheck.ignoredSignals.length
+        ? [`- 已忽略（范围外/否定语境）：${precheck.ignoredSignals.map((item) => `${item.feature}(${item.reason})`).join("；")}`]
+        : []),
+      "",
+      "### 逐类挑战问句库（不适用类别必须逐类挑战；零适用须 16 类全部挑战）",
+      ...parsed.rows
+        .filter((row) => row.status === "inapplicable")
+        .map(
+          (row) =>
+            `- ${row.category}：${(NFR_CHALLENGE_QUESTIONS[row.category] ?? []).map((q) => `${q.id} ${q.question}`).join(" / ")}`,
+        ),
+      "",
+      "- 提交：req_review_submit 的 nfrApplicabilityChallenges[]（category/questionId/question/answer/verdict(upheld|overturned)/reason），零适用 nfrApplicabilityConfirmed=true，有适用项 nfrPriorityConfirmed=true。",
+      "- 存在 overturned 不能批准，须修改交付件补指标后重新提交/确认。",
+      "",
+    );
+    return wrapUntrustedContent("nfr.applicability", redactSecrets(lines.join("\n")));
+  }
+  return wrapUntrustedContent("nfr.applicability", redactSecrets(nfrApplicabilityMaterialSection(state)));
+}
+
+/** Design test point catalog preview (design reviews + simple review). */
+function tdpPreviewSection(state: RequirementState, stage: Stage): string | undefined {
+  if (!testDesignIsolationEnforced(state)) return undefined;
+  if (!["design_p1_review", "design_p2_review", "simple_review"].includes(stage)) return undefined;
+  const simple = executionMode(state) === "simple";
+  const catalog = buildTestPointCatalog(
+    stage === "simple_review"
+      ? {
+          mode: "simple",
+          simpleDesignMarkdown: readArtifact(state.controlDir, state.id, "simple-design") ?? "",
+        }
+      : stage === "design_p1_review"
+        ? {
+            mode: "standard",
+            clarificationMarkdown: readArtifact(state.controlDir, state.id, "clarification") ?? "",
+            p1Markdown: readArtifact(state.controlDir, state.id, "design-p1") ?? "",
+            scope: "p1",
+          }
+        : {
+            mode: "standard",
+            clarificationMarkdown: readArtifact(state.controlDir, state.id, "clarification") ?? "",
+            p1Markdown: readArtifact(state.controlDir, state.id, "design-p1") ?? "",
+            p2Markdown: readArtifact(state.controlDir, state.id, "design-p2") ?? "",
+          },
+  );
+  void simple;
+  return wrapUntrustedContent(
+    "tdp-catalog",
+    redactSecrets(
+      [
+        "## 设计测试点目录（TDP）预览（设计评审可测性依据）",
+        "",
+        `catalogDigest=${catalog.digest}`,
+        ...(catalog.errors.length
+          ? ["", "生成错误（enforced 下应在设计评审阻断/升级）：", ...catalog.errors.map((error) => `- ${error}`)]
+          : []),
+        "",
+        renderTestPointCatalog(catalog),
+      ].join("\n"),
+    ),
+  );
+}
+
+/** Frozen plan / TDP coverage / TC-ID mapping material for test_code_review. */
+function testCodeReviewPlanSection(state: RequirementState): string {
+  const content = readArtifact(state.controlDir, state.id, "test-plan") ?? "";
+  const blockers = frozenPlanBlockers(state);
+  const catalog = buildCatalog(designBasisInput(state));
+  const planSection = findSection(content, ["测试用例"]);
+  const planTable = planSection ? parseFirstTable(planSection.body) : undefined;
+  const tcRows: Array<{ id: string; tdps: string[]; mode: string }> = [];
+  for (const row of planTable?.rows ?? []) {
+    const id = utilTableCell(row, "ID").trim();
+    if (!/^TC-\d{3}$/.test(id)) continue;
+    tcRows.push({
+      id,
+      tdps: extractTdpIds(utilTableCell(row, "设计测试点")),
+      mode: utilTableCell(row, "证据模式").trim() || "automated",
+    });
+  }
+  const frozenTcIds = state.testPlanFrozenTcIds ?? tcRows.map((row) => row.id);
+  const mapping = scanTestTcMapping(state.codeDir, frozenTcIds);
+  const mapByTc = new Map(mapping.entries.map((entry) => [entry.tcId, entry]));
+  const lines = [
+    "## 冻结测试计划与 TC 身份映射（TR-08/TR-09 依据）",
+    "",
+    `- 冻结哈希：${state.testPlanFrozenHash ?? "（未冻结）"}`,
+    `- 冻结版本：v${state.testPlanFrozenVersion ?? "?"}；冻结时间：${state.testPlanFrozenAt ?? "?"}；冻结者：${state.testPlanFrozenBy ?? "?"}；冻结 assignment：${state.testPlanFrozenAssignmentId ?? "（无）"}`,
+    `- 材料摘要（basisHash）：${state.testPlanFrozenBasisHash ?? "（无）"}；TDP 目录摘要：${state.testPlanFrozenCatalogDigest ?? "（无）"}（当前 catalog：${catalog.digest}）`,
+    ...(blockers.length
+      ? ["", "冻结/一致性 blocker（评审应拒绝批准）：", ...blockers.map((blocker) => `- ${blocker}`)]
+      : ["- 冻结一致性：通过"]),
+    "",
+    "### 设计测试点目录（TDP，仅来自设计件）",
+    `catalogDigest=${catalog.digest}（共 ${catalog.points.length} 条）`,
+    ...(catalog.errors.length ? catalog.errors.map((error) => `- 生成错误：${error}`) : []),
+    renderTestPointCatalog(catalog),
+    "",
+    "### TDP→TC 覆盖与 TC-ID 映射",
+    "| TC | TDP | 证据模式 | 测试位置（file::entry） | 备注 |",
+    "|---|---|---|---|---|",
+  ];
+  const coveredTdp = new Set<string>();
+  for (const row of tcRows) {
+    for (const tdp of row.tdps) coveredTdp.add(tdp);
+    const entry = mapByTc.get(row.id);
+    const locations = entry
+      ? entry.locations.map((location) => `${location.file}::${location.entry}`).join("；")
+      : "（缺失映射）";
+    lines.push(
+      `| ${row.id} | ${row.tdps.join("、") || "（未映射）"} | ${row.mode} | ${tableCell(locations)} | ${entry ? "" : "缺少测试代码 TC-ID 映射（ERR-EVID-023）"} |`,
+    );
+  }
+  const missingTdp = catalog.points.filter((point) => !coveredTdp.has(point.id)).map((point) => point.id);
+  if (missingTdp.length) lines.push("", `- TDP 覆盖缺口：${missingTdp.join("、")}`);
+  const missingTc = frozenTcIds.filter((id) => !mapByTc.has(id));
+  const orphanTc = mapping.entries.map((entry) => entry.tcId).filter((id) => !frozenTcIds.includes(id));
+  if (missingTc.length) lines.push(`- 冻结 TC 缺少测试代码映射：${missingTc.join("、")}`);
+  if (orphanTc.length) lines.push(`- 测试代码中的孤儿 TC 引用：${orphanTc.join("、")}`);
+  lines.push("", "- 评审只按冻结计划与设计 oracle 审，不按实现审；本材料不含 dev-report/实现解释/证据日志。");
+  return wrapUntrustedContent("frozen-test-plan", redactSecrets(lines.join("\n")));
+}
+
 /** Assemble the complete designated material for one review stage. */
 export function buildReviewMaterial(
   state: RequirementState,
@@ -567,6 +749,12 @@ export function buildReviewMaterial(
         ? [`- 澄清包：${packetSummaryLine(state)}`]
         : []),
       `- 材料清单：原始需求、${hasQa ? "澄清问答" : "（无澄清问答）"}、${packet ? "冻结澄清包关键结论" : ""}${packet ? "、" : ""}${designated.map((item) => item.title).join("、")}${
+        nfrApplicabilityEnforced(state) ? "、NFR 适用性审查/结论" : ""
+      }${testDesignIsolationEnforced(state) && ["design_p1_review", "design_p2_review", "simple_review"].includes(stage) ? "、设计测试点目录（TDP）预览" : ""}${
+        stage === "test_code_review"
+          ? "、冻结测试计划信息（哈希/版本/时间/冻结者=req-tester/assignment/材料摘要/TDP 摘要）、设计测试点目录（TDP，含 digest）、TDP→TC 覆盖与 TC-ID 映射"
+          : ""
+      }${
         stage === "code_review"
           ? "、本阶段产品源码交付件 diff（已排除第三方/非源码交付件与测试源码，排除清单单列）、AGENTS.md、验证证据"
           : ""
@@ -596,6 +784,21 @@ export function buildReviewMaterial(
 
   const acceptedSection = acceptedEscalationsSection(state);
   if (acceptedSection) blocks.push(acceptedSection);
+
+  const nfrSection = nfrReviewSection(state, stage);
+  if (nfrSection) {
+    blocks.push(nfrSection);
+    sources.push("nfr.applicability");
+  }
+  const tdpSection = tdpPreviewSection(state, stage);
+  if (tdpSection) {
+    blocks.push(tdpSection);
+    sources.push("tdp-catalog");
+  }
+  if (stage === "test_code_review") {
+    blocks.push(testCodeReviewPlanSection(state));
+    sources.push("frozen-test-plan", "tdp-catalog", "tc-id-mapping");
+  }
 
   const observations = state.reviews.flatMap((review) => review.observations ?? []);
   if (observations.length > 0) {

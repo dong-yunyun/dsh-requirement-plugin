@@ -7,7 +7,7 @@
  * reused and an active ID may only disappear after a CR.
  */
 import type { NfrIdLedger, RequirementState } from "./types.js";
-import { findSection, normalizeTitle, parseFirstTable, tableCell } from "./util.js";
+import { findSection, normalizeTitle, parseAllTables, parseFirstTable, tableCell, type MarkdownTable } from "./util.js";
 import { issue, type ValidationIssue } from "./issues.js";
 import { readArtifact } from "./store.js";
 
@@ -62,13 +62,37 @@ function nfrIdCell(row: Record<string, string>): string {
   return key ? row[key]?.trim() ?? "" : "";
 }
 
+/**
+ * The NFR metric table of a deliverable: new-format (H3) sections carry an applicability review
+ * table plus a metric table (headers include 指标 + 测量方法 and not 适用性); legacy sections have a
+ * single combined table and fall back to the first table.
+ */
+export function nfrMetricTable(
+  markdown: string,
+  kind: NfrArtifactKind,
+): { sectionFound: boolean; table?: MarkdownTable } {
+  const section = findSection(markdown, NFR_SECTION_NAMES[kind]);
+  if (!section) return { sectionFound: false };
+  const tables = parseAllTables(section.body);
+  const metricTable =
+    tables.find((candidate) => {
+      const headers = candidate.headers.map((header) => normalizeTitle(header));
+      return (
+        headers.some((header) => header.includes("指标")) &&
+        headers.some((header) => header.includes("测量方法")) &&
+        !headers.some((header) => header.includes("适用性"))
+      );
+    }) ?? parseFirstTable(section.body);
+  return { sectionFound: true, ...(metricTable ? { table: metricTable } : {}) };
+}
+
 /** Parse the NFR metric table of a clarification / simple-design deliverable. */
 export function parseNfrRows(markdown: string, kind: NfrArtifactKind): NfrTableParse {
-  const section = findSection(markdown, NFR_SECTION_NAMES[kind]);
-  if (!section) {
+  const located = nfrMetricTable(markdown, kind);
+  if (!located.sectionFound) {
     return { sectionFound: false, tableFound: false, hasIdColumn: false, rows: [] };
   }
-  const table = parseFirstTable(section.body);
+  const table = located.table;
   if (!table) {
     return { sectionFound: true, tableFound: false, hasIdColumn: false, rows: [] };
   }

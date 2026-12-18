@@ -23,7 +23,7 @@ import * as service from "../lib/service/index.js";
 import { saveState } from "../lib/store.js";
 import { TEMPLATES, checklistForStage } from "../lib/constants.js";
 import { checkChangeImpact, validateArtifact } from "../lib/validation.js";
-import { seedTechStackConfirmation } from "./fixtures.mjs";
+import { seedTechStackConfirmation, nfrApprovalExtras, NFR_FIXTURE_INAPPLICABLE } from "./fixtures.mjs";
 
 const lead = { agent: "req-lead", sessionID: "ses_change_lead" };
 const clarifier = { agent: "req-clarifier", sessionID: "ses_change_clarifier" };
@@ -328,6 +328,7 @@ test("reviewSubmit rejects a simple-review checklist without SM-11 and accepts i
     summary: "范围、验收、范围框定与变更影响均已核对。",
     feasibilityConfirmed: true,
     checklist: complete,
+    ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
   });
   assert.match(approved, /approved/);
 });

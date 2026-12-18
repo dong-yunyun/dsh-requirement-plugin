@@ -421,6 +421,14 @@ export interface ReviewSubmission {
   materialVersion?: string;
   packetVersion?: number;
   packetSemanticHash?: string;
+  /** NFR applicability challenges submitted by the required reviewer (TODO 50). */
+  nfrApplicabilityChallenges?: NfrChallengeRecord[];
+  /** Zero-applicability explicit confirmation (clarification/simple review). */
+  nfrApplicabilityConfirmed?: boolean;
+  /** Applicable NFR thresholds/priorities confirmed by proposer/reviewer. */
+  nfrPriorityConfirmed?: boolean;
+  /** Challenge profile used when the NFR applicability record was produced. */
+  nfrChallengeProfile?: NfrChallengeProfile;
 }
 
 /**
@@ -882,6 +890,210 @@ export interface BaselineTriage {
   deferred?: DeferredBaselineRecord[];
 }
 
+// ------------------------------------------------------- test design isolation (TODO 44/46)
+export type TestDesignIsolation = "enforced" | "legacy";
+export type TestDesignPhase = "design-isolation" | "test-implementation";
+
+export interface AssignmentToolPolicySnapshot {
+  version: number;
+  inheritedAllow: string[];
+  inheritedBlocked: string[];
+  pluginAllow: string[];
+  pluginArtifactKinds?: Record<string, string[]>;
+  visibleTools: string[];
+  policyDigest: string;
+  attestation: "plugin-applied-host-tool-policy";
+  applyAt: "agent-created" | "preset-restore" | "open-assignment" | "create-agent-setup";
+  appliedAt: string;
+  baselineVisibleTools?: string[];
+}
+
+export interface TestDesignAssignment {
+  assignmentId: string;
+  requirementId: string;
+  kind: "design-isolation" | "test-implementation";
+  stage: Stage;
+  role: "req-tester";
+  preset: "requirement-tester";
+  toolPolicy: AssignmentToolPolicySnapshot;
+  basisHash: string;
+  inputsDigest?: string;
+  status: "active" | "closed" | "aborted";
+  openedBy: string;
+  openedAt: string;
+  sessionID?: string;
+  boundAt?: string;
+  strategyAppliedAt?: string;
+  lastActivityAt?: string;
+  closedAt?: string;
+  closedReason?: "frozen" | "reopened" | "cancelled" | "error";
+  exitVerified?: boolean;
+  exitAt?: string;
+  exitNote?: string;
+}
+
+export interface TestPlanReopen {
+  at: string;
+  by: string;
+  reason: string;
+  previousFrozenHash: string;
+  previousVersion: number;
+  previousAssignmentId?: string;
+  newAssignmentId?: string;
+}
+
+export interface TestBasisDelivery {
+  assignmentId: string;
+  sessionID: string;
+  stage: Stage;
+  role: Role;
+  basisHash: string;
+  digest: string;
+  sources: string[];
+  pageChars: number;
+  totalParts: number;
+  partsRead: number[];
+  firstDeliveredAt: string;
+  lastDeliveredAt: string;
+}
+
+export interface TestDesignIsolationFallback {
+  escalationId: string;
+  acceptedItem: "test-design:isolation-unavailable";
+  at: string;
+  by: string;
+}
+
+// ------------------------------------------------------- NFR applicability challenge (TODO 50)
+export type NfrApplicabilityMode = "enforced" | "legacy";
+export type NfrApplicabilityStatus = "applicable" | "inapplicable";
+export type NfrPriority = "release-blocker" | "required" | "observational";
+export type NfrEvidenceMode = "automated" | "review";
+export type NfrChallengeProfile = "full" | "sampled";
+
+export interface NfrApplicabilityPilot {
+  mode: "full" | "sampled-pilot";
+  reportId?: string;
+  reportDigest?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  cohort?: { from?: string; requirementIds?: string[] };
+  samplePolicy?: { minPerRequirement?: number; mustIncludePrecheckHits?: boolean; riskStratified?: boolean };
+  startedAt?: string;
+  endedAt?: string;
+}
+
+export interface NfrApplicabilityRow {
+  category: string;
+  status: NfrApplicabilityStatus;
+  impactSurface?: string;
+  basisRefs?: string[];
+  rationale: string;
+  falsificationTrigger?: string;
+  priority?: NfrPriority;
+  challenge?: {
+    verdict: "upheld" | "overturned";
+    questionId?: string;
+    question: string;
+    answer: string;
+    reason: string;
+    challengedBy: Role;
+    challengedAt: string;
+  };
+  nfrId?: string;
+}
+
+export interface NfrApplicabilityMetricRow {
+  category: string;
+  indicator: string;
+  targetValue: string;
+  measureMethod: string;
+  designMeasure?: string;
+  evidenceMode: NfrEvidenceMode;
+  basisRefs?: string[];
+  nfrId?: string;
+}
+
+export interface NfrChallengeRecord {
+  category: string;
+  questionId?: string;
+  question: string;
+  answer: string;
+  verdict: "upheld" | "overturned";
+  reason: string;
+  challengedBy: Role;
+  challengedAt: string;
+  artifactHash: string;
+}
+
+export interface NfrApplicabilityConfirmation {
+  confirmedBy: Role;
+  confirmedAt: string;
+  artifactKind: "clarification" | "simple-design";
+  artifactHash: string;
+  artifactVersion: number;
+  schemaVersion: 1;
+  mode: "zero" | "some";
+  applicabilityConfirmed: boolean;
+  priorityConfirmed: boolean;
+}
+
+export interface NfrPrecheckTrigger {
+  feature: string;
+  label: string;
+  source: string;
+  strength: "structured" | "keyword";
+  presumedCategories: string[];
+  evidence: string;
+}
+
+export interface NfrPrecheckResult {
+  triggers: NfrPrecheckTrigger[];
+  presumedCategories: string[];
+  ignoredSignals: Array<{ feature: string; reason: string }>;
+}
+
+export interface NfrApplicabilityDecision {
+  mode: "zero" | "some" | "legacy";
+  sourceMode: "standard" | "simple";
+  rows: NfrApplicabilityRow[];
+  metrics: NfrApplicabilityMetricRow[];
+  challenges: NfrChallengeRecord[];
+  zeroApplicability: boolean;
+  indicators: string[];
+  evidenceIndicators: string[];
+  precheck: NfrPrecheckResult;
+  blockers: string[];
+  warnings: string[];
+}
+
+export interface NfrApplicabilityRecord {
+  schemaVersion: 1;
+  sourceMode: "standard" | "simple";
+  artifactKind: "clarification" | "simple-design";
+  artifactHash: string;
+  artifactVersion: number;
+  mode: "zero" | "some";
+  challengeProfile: NfrChallengeProfile;
+  sampleAudit?: {
+    sampledCategories: string[];
+    policy: string;
+    excludedCategories: string[];
+    reason: string;
+    precheckHitCovered: boolean;
+  };
+  pilot?: { mode: "sampled-pilot"; reportId: string; reportDigest: string };
+  rows: NfrApplicabilityRow[];
+  metrics: NfrApplicabilityMetricRow[];
+  precheck: NfrPrecheckResult;
+  challenges: NfrChallengeRecord[];
+  confirmation: NfrApplicabilityConfirmation;
+  status: "confirmed" | "invalidated";
+  confirmedAt: string;
+  invalidatedAt?: string;
+  invalidatedReason?: string;
+}
+
 export interface RequirementState {
   schemaVersion: number;
   id: string;
@@ -987,6 +1199,29 @@ export interface RequirementState {
   commandProbes?: Record<string, CommandProbeResult>;
   /** NFR-ID ledger (TODO 52); absent on legacy states = legacy indicator matching. */
   nfrIdLedger?: NfrIdLedger;
+  /** Test design isolation (TODO 44/46); absent = legacy. Written as `enforced` for new requirements. */
+  testDesignIsolation?: TestDesignIsolation;
+  testDesignPhase?: TestDesignPhase;
+  testDesignAssignmentId?: string;
+  testDesignAssignments?: TestDesignAssignment[];
+  testPlanFrozenHash?: string;
+  testPlanFrozenAt?: string;
+  testPlanFrozenBy?: Role;
+  testPlanFrozenAssignmentId?: string;
+  testPlanFrozenVersion?: number;
+  testPlanFrozenBasisHash?: string;
+  testPlanFrozenCatalogDigest?: string;
+  testPlanFrozenTdpIds?: string[];
+  testPlanFrozenTcIds?: string[];
+  testPlanReopens?: TestPlanReopen[];
+  testBasisDeliveries?: TestBasisDelivery[];
+  testDesignIsolationFallback?: TestDesignIsolationFallback;
+  testDesignLeftShift?: boolean;
+  /** NFR applicability challenge mode (TODO 50); absent = legacy. Written `enforced` for new requirements. */
+  nfrApplicabilityMode?: NfrApplicabilityMode;
+  nfrApplicability?: NfrApplicabilityRecord;
+  nfrApplicabilityPilot?: NfrApplicabilityPilot;
+  nfrCostMetrics?: { events: number; lastEventAt?: string };
   gaAnalysis: GaAnalysis;
   autoDrive: AutoDriveState;
   history: Array<{

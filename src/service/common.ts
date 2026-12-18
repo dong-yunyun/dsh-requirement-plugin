@@ -57,6 +57,17 @@ import type { HostQuestionsBridge } from "../host-confirmation.js";
 import { packetSummaryLine } from "../clarification-packet.js";
 import { clarificationQualityLines } from "../clarification-quality.js";
 import {
+  TEST_DESIGN_IMPLEMENTATION_BRIEF,
+  TEST_DESIGN_ISOLATION_BRIEF,
+  testDesignIsolationEnforced,
+  testDesignPhaseFor,
+} from "../constants.js";
+import { activeDesignIsolationAssignment } from "../test-design-state.js";
+import {
+  nfrApplicabilityEnforced,
+  nfrApplicabilityStatusText,
+} from "../nfr-applicability.js";
+import {
   confirmationTrustLabel,
   highRiskAcceptanceWithoutHost,
 } from "../confirmations.js";
@@ -193,6 +204,12 @@ export function statusText(state: RequirementState): string {
     `- 类型：${state.type}`,
     `- 执行模式：${state.mode === "simple" ? "简易（澄清+设计合并，统一评审）" : "标准（完整澄清+两阶段设计+双评审）"}（${state.mode ?? "standard"}）`,
     `- 流程版本：${isLegacyRequirement(state) ? "legacy（v1，旧规则兼容）" : "v2（当前规则）"}`,
+    `- NFR 适用性：${nfrApplicabilityStatusText(state)}`,
+    ...(testDesignIsolationEnforced(state)
+      ? [
+          `- 测试设计隔离：enforced；子阶段=${testDesignPhaseFor(state)}；active assignment=${activeDesignIsolationAssignment(state)?.assignmentId ?? "（无）"}；冻结哈希=${state.testPlanFrozenHash ? state.testPlanFrozenHash.slice(0, 12) : "（未冻结）"}${state.testPlanFrozenAt ? `（${state.testPlanFrozenAt}）` : ""}`,
+        ]
+      : []),
     `- 冻结澄清包：${packetSummaryLine(state)}`,
     `- GA 分析：${state.gaAnalysis.status}（attempts=${state.gaAnalysis.attempts}${state.gaAnalysis.fallbackPending ? "，fallback 待入正式索引" : ""}）`,
     `- 阶段：${state.stage}（${STAGE_META[state.stage].label}）`,
@@ -392,6 +409,16 @@ function relevantArtifacts(state: RequirementState, role: Role): string[] {
   if (role === "req-improvement-analyst") {
     return ["- 无文件输入：材料由 req_review_input 交付（生命周期摘要 + 已有通用改进项清单，不含路径与代码）"];
   }
+  if (
+    role === "req-tester" &&
+    testDesignIsolationEnforced(state) &&
+    testDesignPhaseFor(state) === "design-isolation" &&
+    state.stage === "test_design"
+  ) {
+    return [
+      "- 无文件输入：材料由 req_test_basis 交付（仅设计侧：原始需求、澄清问答、可行性、澄清/设计件、设计条目注册表、设计测试点目录 TDP、验收口径语义、NFR、契约/UI、约束继承、范围外、技术栈、设计冻结状态；不含源码/测试代码/diff/dev-report/agents-guide/证据/test-report/缺陷记录）；本 assignment 无文件/搜索/命令工具。",
+    ];
+  }
   const all: Array<[string, string]> = [
     ["requirement.md", "原始需求"],
     ["qa.md", "澄清问答（审计输入，非冻结事实）"],
@@ -466,12 +493,25 @@ export function briefText(state: RequirementState, role: Role): string {
   const stage = state.stage;
   const meta = STAGE_META[stage];
   const isReviewer = (meta.reviewers ?? []).includes(role);
-  const template = isReviewer ? undefined : artifactTemplate(state, stage);
+  const isIsolationBrief =
+    role === "req-tester" &&
+    testDesignIsolationEnforced(state) &&
+    stage === "test_design" &&
+    testDesignPhaseFor(state) === "design-isolation";
+  const isImplementationBrief =
+    role === "req-tester" &&
+    testDesignIsolationEnforced(state) &&
+    stage === "test_design" &&
+    testDesignPhaseFor(state) === "test-implementation";
+  const template = isReviewer || isIsolationBrief ? undefined : artifactTemplate(state, stage);
   const checklist = stageChecklist(state, stage);
-  const stageBrief =
-    executionMode(state) === "simple"
-      ? STAGE_BRIEFS_SIMPLE[stage] ?? STAGE_BRIEFS[stage]
-      : STAGE_BRIEFS[stage];
+  const stageBrief = isIsolationBrief
+    ? TEST_DESIGN_ISOLATION_BRIEF
+    : isImplementationBrief
+      ? TEST_DESIGN_IMPLEMENTATION_BRIEF
+      : executionMode(state) === "simple"
+        ? STAGE_BRIEFS_SIMPLE[stage] ?? STAGE_BRIEFS[stage]
+        : STAGE_BRIEFS[stage];
   let checkText = "";
   try {
     const check = canAdvance(state);
@@ -507,6 +547,15 @@ export function briefText(state: RequirementState, role: Role): string {
     } else if (state.changes.some((change) => change.status === "open")) {
       instructions.push(
         "本次评审处于 CR 范围内：核对被评审设计件的「## 变更影响」矩阵，以及受影响的既有模块是否已在正文中就地扩展；缺失或只追加新章节时提 major 意见。",
+      );
+    }
+    if (
+      role === "req-quality-reviewer" &&
+      (stage === "clarification_review" || stage === "simple_review") &&
+      nfrApplicabilityEnforced(state)
+    ) {
+      instructions.push(
+        "NFR 适用性挑战（H3）：按材料中的 16 类适用性表与问句库，对不适用类别逐类提交 nfrApplicabilityChallenges（category/questionId/question/answer/verdict(upheld|overturned)/reason）；零适用须 16 类全部 upheld 并提交 nfrApplicabilityConfirmed=true；有适用项须提交 nfrPriorityConfirmed=true；作者/主控不能自确认，存在 overturned 不能批准（须改交付件补指标）。",
       );
     }
     if (role === "req-code-reviewer") {
@@ -554,14 +603,24 @@ export function briefText(state: RequirementState, role: Role): string {
       );
     }
   } else if (role === "req-tester") {
-    if (executionMode(state) === "simple") {
+    if (isIsolationBrief) {
+      const assignment = activeDesignIsolationAssignment(state);
       instructions.push(
-        "从测试视角独立设计用例；可以先看全部材料，但必须先独立设计，再与开发视角用例（简易设计 simple-design 的 FP→TP）对照。",
-        "用 req_artifact 提交 test-plan，写清独立设计、NFR 验证方案、与开发视角用例差异。",
+        `当前是 enforce 的 test_design(design-isolation) 子阶段${assignment ? `，active assignment=${assignment.assignmentId}` : "，尚无 active assignment：请主控先 req_test_design(open_design_assignment)"}；你的工具面由插件在 Host 工具层施加 restrict/guard 并由 getAll 校验（无文件/搜索/命令/写入/提问/子代理）。`,
+        "先调用 req_test_basis 取完全部页面（缺页会拒绝提交；材料变化需从 part 0 重取）；材料是你唯一信息源，不得读取或假设实现。",
+        "按设计测试点目录（TDP）设计 TC：每个 TDP 至少 1 个 TC、每个 TC 列出具体 TDP；正向与反向/边界 oracle 必须可判定且非占位；证据模式为 automated/manual/review；计划 §1 写设计依据与 TDP/材料摘要。",
+        "用 req_artifact(kind=test-plan) 提交；提交成功即冻结计划、释放隔离策略并关闭本 assignment，进入 test-implementation 子阶段。",
+        "不可判定的设计点回报主控（不得自行调用 ask_user_question/req_question/req_escalate/req_scope_confirm，已被策略拒绝）；不要调用 req_status/req_brief/req_review_input 等非白名单工具。",
+      );
+    } else if (isImplementationBrief) {
+      instructions.push(
+        "测试计划已冻结：按冻结计划与 TDP/设计 oracle 编写测试代码，测试名/describe/函数名或紧邻注释写 TC-ID 稳定映射（每个冻结 TC 至少一个测试，一个测试条目只能有一个主 TC；或维护 test/tc-map.json）。",
+        "不得修改/重新提交 test-plan（会被拒绝；计划修改走主控 req_test_design(reopen_plan)）；不得以 dev-report/实现现状改写设计期望；不得删除/跳过冻结 TC。",
+        "执行与报告在 testing 阶段：test-report 必须含「计划 vs 实际执行」（含证据映射/说明）、严格最终结论、每个冻结 TC 的有效 EV，新场景只写「## 12. 实现补充用例」（SUP-NNN，append-only）。",
       );
     } else {
       instructions.push(
-        "从测试视角独立设计用例；可以先看全部材料，但必须先独立设计，再与 P2 用例对照。",
+        "从测试视角独立设计用例；先独立设计，再与 P2 用例对照。",
         "用 req_artifact 提交 test-plan，写清独立设计、NFR 验证方案、与 P2 差异。",
       );
     }
@@ -648,26 +707,34 @@ export function briefText(state: RequirementState, role: Role): string {
     `# 角色简报：${ROLE_LABEL[role]}（${role}）`,
     "",
     `- 需求：${state.id} ${state.title}`,
-    `- 当前阶段：${stage}（${meta.label}）`,
+    `- 当前阶段：${stage}（${meta.label}）${isIsolationBrief ? " · 子阶段：design-isolation" : isImplementationBrief ? " · 子阶段：test-implementation" : ""}`,
     `- 执行模式：${state.mode === "simple" ? "简易（simple）" : "标准（standard）"}`,
     `- 流程版本：${isLegacyRequirement(state) ? "legacy（v1，旧规则兼容）" : "v2（当前规则）"}`,
-    `- 冻结澄清包：${packetSummaryLine(state)}`,
-    ...clarificationQualityLines(state),
-    ...(blockedReasons.length ? [`- 等待真人：${blockedReasons.join("、")}`] : []),
-    ...(legacyWarning ? [`- 警告：${legacyWarning}`] : []),
-    ...protocolNotices.map((item) => `- 协议提示：${item}`),
+    ...(isIsolationBrief
+      ? []
+      : [
+          `- 冻结澄清包：${packetSummaryLine(state)}`,
+          ...clarificationQualityLines(state),
+          ...(blockedReasons.length ? [`- 等待真人：${blockedReasons.join("、")}`] : []),
+          ...(legacyWarning ? [`- 警告：${legacyWarning}`] : []),
+          ...protocolNotices.map((item) => `- 协议提示：${item}`),
+        ]),
     ...(String(role).includes("reviewer")
       ? [
           "- 评审清单（J1）：核心项禁止 NA；可 NA 项由插件按结构化适用性事实（ApplicabilityFacts）判定，必须填写 naReason 与引用结构化事实的 applicabilityBasis（如 facts:uiRequirement=no 或 factsDigest 前缀）；批准要求全部 required 项 pass；v2 高风险项零发现时建议提供 counterEvidence 反证说明。",
         ]
       : []),
     `- 阶段任务：${stageBrief}`,
-    `- 代码目录：${state.codeDir}`,
-    `- 设计归档：${state.controlDir}/docs/${state.id}`,
-    `- 控制目录：${state.controlDir}`,
-    `- 分支：${state.branch || "(未创建)"}`,
+    ...(isIsolationBrief
+      ? ["- 设计材料：通过 req_test_basis 获取（唯一来源）"]
+      : [
+          `- 代码目录：${state.codeDir}`,
+          `- 设计归档：${state.controlDir}/docs/${state.id}`,
+          `- 控制目录：${state.controlDir}`,
+          `- 分支：${state.branch || "(未创建)"}`,
+        ]),
     "",
-    "## 输入文件",
+    isIsolationBrief ? "## 输入（设计材料）" : "## 输入文件",
     ...roleFiles,
     "",
     "## 本角色动作",
@@ -680,9 +747,7 @@ export function briefText(state: RequirementState, role: Role): string {
     "## 检查清单",
     ...checklist.map((item, index) => `${index + 1}. [${item.id}] ${item.item}`),
     "",
-    "## 当前门禁",
-    checkText,
-    "",
+    ...(isIsolationBrief ? [] : ["## 当前门禁", checkText, ""]),
     template ? "## 交付件模板" : "",
     template ?? "",
     "",

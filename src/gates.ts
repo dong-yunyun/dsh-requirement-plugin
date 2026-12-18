@@ -44,6 +44,19 @@ import {
 } from "./clarification-packet.js";
 import { packetDomainHashes } from "./packet-change.js";
 import { validateGaAnalysisRecord } from "./ga-analysis.js";
+import {
+  designIsolationAssignmentBlockers,
+  frozenPlanBlockers,
+  testDesignLegacyWarning,
+} from "./test-design-state.js";
+import { testTcMappingBlockers } from "./test-tc-map.js";
+import { testDesignIsolationEnforced } from "./constants.js";
+import {
+  nfrApplicabilityEnforced,
+  nfrApplicabilityGateBlockers,
+  nfrApplicabilityLegacyWarning,
+  nfrApplicabilityRecordFor,
+} from "./nfr-applicability.js";
 
 // `executionMode` lives in `util` so the validator can share it without importing `gates`.
 export { executionMode };
@@ -232,6 +245,18 @@ function reviewGate(
   if (stage === "clarification_review" && !state.feasibility.confirmedByReviewer) {
     out.blockers.push("可行性尚未由澄清评审人确认。");
   }
+  if (
+    (stage === "clarification_review" || stage === "simple_review") &&
+    nfrApplicabilityEnforced(state)
+  ) {
+    const current = nfrApplicabilityRecordFor(state);
+    if (!current.record) {
+      out.blockers.push(
+        current.staleReason ??
+          "[ERR-NFR-011] NFR 适用性结论尚未由必需评审人逐类挑战并确认。",
+      );
+    }
+  }
   // J1 (TODO 65): for new requirements the stored approvals must still satisfy the checklist
   // invariants against the CURRENT structured facts (defends against stale/injected data).
   if (isWorkflowV2(state)) {
@@ -351,6 +376,10 @@ function evidenceFingerprint(
  * clarification artifact in standard mode. Testing uses these to require NFR evidence.
  */
 export function nfrIndicatorsFor(state: RequirementState): string[] {
+  if (nfrApplicabilityEnforced(state)) {
+    const record = nfrApplicabilityRecordFor(state).record;
+    return record ? record.metrics.map((row) => row.indicator).filter(Boolean) : [];
+  }
   if (executionMode(state) === "simple") {
     const simpleDesign = readArtifact(state.controlDir, state.id, "simple-design") ?? "";
     const validation = validateSimpleDesign(simpleDesign);
@@ -359,6 +388,24 @@ export function nfrIndicatorsFor(state: RequirementState): string[] {
   const clarification = readArtifact(state.controlDir, state.id, "clarification") ?? "";
   const validation = validateClarification(clarification, undefined, state);
   return (validation.data?.nfrIndicators as string[] | undefined) ?? [];
+}
+
+/**
+ * NFR indicators that require an `nfr` evidence run: enforced mode → automated metrics with
+ * priority release-blocker/required (zero applicability → []); legacy → all applicable indicators.
+ */
+export function nfrEvidenceIndicatorsFor(state: RequirementState): string[] {
+  if (!nfrApplicabilityEnforced(state)) return nfrIndicatorsFor(state);
+  const record = nfrApplicabilityRecordFor(state).record;
+  if (!record) return [];
+  const priorityByCategory = new Map(record.rows.map((row) => [row.category, row.priority]));
+  return record.metrics
+    .filter((row) => {
+      const priority = priorityByCategory.get(row.category);
+      return row.evidenceMode === "automated" && (priority === "release-blocker" || priority === "required");
+    })
+    .map((row) => row.nfrId || row.indicator)
+    .filter(Boolean);
 }
 
 /** Stages whose gate refuses process/result artifacts in git history or the index. */
@@ -448,6 +495,37 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
   }
   // K2/K11: new requirements require a current frozen ClarificationPacket from the design review
   // stages onward (legacy requirements skip; simple mode compiles it at simple_review approval).
+  if (testDesignIsolationEnforced(state) && state.stage === "test_design") {
+    out.blockers.push(...designIsolationAssignmentBlockers(state));
+    out.blockers.push(...frozenPlanBlockers(state));
+    out.blockers.push(...testTcMappingBlockers(state));
+  }
+  if (testDesignIsolationEnforced(state) && state.stage === "test_code_review") {
+    out.blockers.push(...frozenPlanBlockers(state));
+    out.blockers.push(...testTcMappingBlockers(state));
+  }
+  if (testDesignIsolationEnforced(state) && state.stage === "testing") {
+    out.blockers.push(...frozenPlanBlockers(state));
+  }
+  if (testDesignIsolationEnforced(state) && state.stage === "ga_analysis") {
+    out.blockers.push(...frozenPlanBlockers(state));
+  }
+  if (
+    ["test_design", "test_code_review", "testing"].includes(state.stage)
+  ) {
+    const legacy = testDesignLegacyWarning(state);
+    if (legacy) out.warnings.push(legacy);
+  }
+  if (nfrApplicabilityEnforced(state)) {
+    out.blockers.push(...nfrApplicabilityGateBlockers(state, state.stage));
+  } else if (
+    ["clarification_review", "simple_review", "design_p1", "design_p2", "test_design", "testing"].includes(
+      state.stage,
+    )
+  ) {
+    const warning = nfrApplicabilityLegacyWarning(state);
+    if (warning) out.warnings.push(warning);
+  }
   if (
     isWorkflowV2(state) &&
     [
@@ -673,7 +751,7 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
         try {
           const current = codeFingerprint(state.codeDir, state.baseCommit);
           evidenceFingerprint(state, ["functional", "test"], current, out);
-          const nfr = nfrIndicatorsFor(state);
+          const nfr = nfrEvidenceIndicatorsFor(state);
           if (nfr.length > 0) {
             const report = content ?? "";
             const nfrSection =

@@ -17,7 +17,7 @@ import {
   CHANGE_IMPACT_VERSION,
   evaluateChangeImpact,
 } from "../lib/change-impact.js";
-import { clarificationMd, feasibilityMd, seedTechStackConfirmation } from "./fixtures.mjs";
+import { clarificationMd, feasibilityMd, seedTechStackConfirmation, nfrApprovalExtras, NFR_FIXTURE_INAPPLICABLE } from "./fixtures.mjs";
 import { TEMPLATES, checklistForStage } from "../lib/constants.js";
 
 const lead = { agent: "req-lead", sessionID: "ses_packet_lead" };
@@ -292,8 +292,8 @@ test("nfr-applicability change invalidates nfr/test artifacts and nfr evidence o
     impact: "scope",
   });
   const nfrChanged = clarificationMd.replace(
-    "| NFR-001 | 性能/容量 | 响应时间 | 单次计算小于 10ms | 单元测试计时 | 适用：调用方要求低延迟 | P1 |",
-    "| NFR-001 | 性能/容量 | 响应时间 | 单次计算小于 5ms | 单元测试计时 | 适用：调用方要求低延迟 | P1 |",
+    "| NFR-001 | 性能/容量 | 响应时间 | 单次计算小于 10ms | 单元测试计时 | automated | REQ-001；提出人确认 |",
+    "| NFR-001 | 性能/容量 | 响应时间 | 单次计算小于 5ms | 单元测试计时 | automated | REQ-001；提出人确认 |",
   );
   await service.artifactAction(dir, clarifier, {
     requirementId: id,
@@ -348,6 +348,7 @@ test("simple-mode unified review approval freezes a ClarificationPacket for down
     stage: "simple_review",
     decision: "approved",
     checklist,
+    ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
     summary: "统一评审通过，冻结澄清包。",
     feasibilityConfirmed: true,
   });

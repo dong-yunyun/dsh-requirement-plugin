@@ -44,20 +44,12 @@ const FIXTURE_COMMANDS = {
   build: "node --check index.js",
   unit: "node --test test/base.test.js test/subtract.test.js",
   functional: "node --test test/subtract.test.js",
-};
-
-const CHECKLIST_IDS = {
-  clarification_review: ["CL-01", "CL-02", "CL-03", "CL-04", "CL-05", "CL-06", "CL-07", "CL-08", "CL-09", "CL-10", "CL-11", "CL-12", "CL-13", "CL-14", "CL-15", "CL-16"],
-  simple_review: ["SM-01", "SM-02", "SM-03", "SM-04", "SM-05", "SM-06", "SM-07", "SM-08", "SM-09", "SM-10", "SM-11", "SM-12", "SM-13", "SM-14", "SM-15", "SM-16"],
-  design_p1_review: ["P1-01", "P1-02", "P1-03", "P1-04", "P1-05", "P1-06", "P1-07", "P1-08", "P1-09", "P1-10", "P1-11", "P1-12", "P1-13", "P1-14", "P1-15"],
-  design_p2_review: ["P2-01", "P2-02", "P2-03", "P2-04", "P2-05", "P2-06", "P2-07", "P2-08", "P2-09", "P2-10", "P2-11", "P2-12", "P2-13", "P2-14", "P2-15", "P2-16", "P2-17"],
-  code_review: ["CR-01", "CR-02", "CR-03", "CR-04", "CR-05", "CR-06", "CR-07", "CR-08", "CR-09", "CR-10", "CR-11", "CR-12", "CR-13", "CR-14", "CR-15", "CR-16", "CR-17", "CR-18"],
-  test_code_review: ["TR-01", "TR-02", "TR-03", "TR-04", "TR-05", "TR-06", "TR-07"],
+  nfr: "node --test test/subtract.test.js",
 };
 
 function reviewChecklist(stage) {
-  return CHECKLIST_IDS[stage].map((id) => ({
-    id,
+  return checklistForStage(stage, stage === "simple_review" ? "simple" : "standard").map((item) => ({
+    id: item.id,
     result: "pass",
     evidence: "clarification.md#功能需求",
   }));
@@ -126,8 +118,12 @@ import {
   seedTechStackConfirmation,
   testPlanCoverage,
   testPlanTraversal,
+  nfrApprovalExtras,
+  NFR_FIXTURE_INAPPLICABLE,
 } from "./fixtures.mjs";
-import { TEMPLATES } from "../lib/constants.js";
+import { TEMPLATES, checklistForStage } from "../lib/constants.js";
+import { buildEnforcedPlan } from "./test-plan-builder.mjs";
+import { makeFakeIsolationRuntime } from "./isolation-policy-fake.mjs";
 
 const p1Md = `# 第一阶段需求设计
 
@@ -253,6 +249,8 @@ const p1Md = `# 第一阶段需求设计
 | NFR-006 | 阶段结果 | index.js 错误信息含函数名与类型；失败可观测 | 人工检查 |
 | NFR-007 | 运行时版本 | index.js 使用标准数字运算，无第三方依赖；权衡兼容性 | 环境检查 |
 | NFR-008 | 错误提示 | index.js 错误信息说明期望类型，失败信息明确 | 人工检查 |
+
+NFR 适用性结论：适用 8 类（哈希 {{NFR_HASH}}）；未新增未确认 NFR。
 
 ## 8. 功能测试点
 
@@ -421,6 +419,8 @@ const p2Md = `# 第二阶段需求设计
 |---|---|---|---|
 | subtract 非数字输入抛 TypeError | 继承自基线 | clarification.md#功能需求 REQ-001 | — |
 | index.js 导出 subtract 签名 | 新增 | 一阶段设计 FP-001 | — |
+
+NFR 适用性结论：适用 8 类（哈希 {{NFR_HASH}}）；未新增未确认 NFR。
 
 ${buildToolchainFixture("## 15. 构建与工具链")}`;
 
@@ -615,13 +615,16 @@ test("full lifecycle reaches GA and records a generic improvement", async () => 
     checklist: reviewChecklist("clarification_review"),
     summary: "澄清完整，范围明确，验收可测，可行性已确认。",
     feasibilityConfirmed: true,
+    ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
   });
   await service.advance(project, lead, { requirementId: id });
 
+  const nfrHash12 = loadState(project, id).nfrApplicability.confirmation.artifactHash.slice(0, 12);
+  const p1Content = p1Md.replaceAll("{{NFR_HASH}}", nfrHash12);
   await service.artifactAction(project, p1designer, {
     requirementId: id,
     kind: "design-p1",
-    content: p1Md,
+    content: p1Content,
   });
   await service.advance(project, lead, { requirementId: id });
   await readAllInput(project, clarifier, id);
@@ -642,10 +645,11 @@ test("full lifecycle reaches GA and records a generic improvement", async () => 
   });
   await service.advance(project, lead, { requirementId: id });
 
+  const p2Content = p2Md.replaceAll("{{NFR_HASH}}", nfrHash12);
   await service.artifactAction(project, p2designer, {
     requirementId: id,
     kind: "design-p2",
-    content: p2Md,
+    content: p2Content,
   });
   await service.advance(project, lead, { requirementId: id });
   await readAllInput(project, p1designer, id);
@@ -812,11 +816,88 @@ ${buildToolchainFixture("## 8. 构建与工具链")}
   });
   await service.advance(project, lead, { requirementId: id });
 
-  await service.artifactAction(project, tester, {
+  // ---- enforced test design isolation (TODO 44/46/47)
+  state = loadState(project, id);
+  assert.equal(state.stage, "test_design");
+  assert.equal(state.testDesignPhase, "design-isolation");
+  const testerRuntime = makeFakeIsolationRuntime();
+  testerRuntime.addAgent(tester.sessionID);
+  const opened = await service.testDesignAction(project, lead, {
+    requirementId: id,
+    action: "open_design_assignment",
+    reason: "进入测试设计隔离阶段",
+    runtime: testerRuntime,
+  });
+  assert.match(opened, /ASG-001/);
+  let basisDigest = "";
+  for (let part = 0; part < 64; part += 1) {
+    const page = await service.testBasisInput(project, tester, testerRuntime, {
+      requirementId: id,
+      part,
+    });
+    if (part === 0) {
+      const match = /材料摘要 sha256=([0-9a-f]{64})/.exec(page);
+      assert.ok(match, "basis page header carries the material digest");
+      basisDigest = match[1];
+    }
+    const pageMatch = /第 (\d+)\/(\d+) 页/.exec(page);
+    if (pageMatch && Number(pageMatch[1]) >= Number(pageMatch[2])) break;
+  }
+  state = loadState(project, id);
+  const nfrRecord = state.nfrApplicability;
+  assert.ok(nfrRecord, "NFR applicability record confirmed in clarification review");
+  const nfrForPlan = nfrRecord.metrics.map((metric) => ({
+    id: metric.nfrId,
+    indicator: metric.indicator,
+    targetValue: metric.targetValue,
+    measureMethod: metric.measureMethod,
+    evidenceMode: metric.evidenceMode,
+    priority: nfrRecord.rows.find((row) => row.category === metric.category)?.priority,
+  }));
+  const enforcedPlan = buildEnforcedPlan({
+    clarificationMd,
+    p1Md: p1Content,
+    p2Md: p2Content,
+    materialDigest: basisDigest,
+    nfr: nfrForPlan,
+  });
+  const planText = await service.artifactAction(project, tester, {
     requirementId: id,
     kind: "test-plan",
-    content: testPlanMd,
+    content: enforcedPlan.markdown,
+    runtime: testerRuntime,
   });
+  assert.match(planText, /已提交 test-plan/);
+  state = loadState(project, id);
+  assert.equal(state.testDesignPhase, "test-implementation");
+  assert.ok(state.testPlanFrozenHash);
+  assert.deepEqual(state.testPlanFrozenTcIds, enforcedPlan.tcIds);
+  assert.ok(testerRuntime.calls.apply > 0, "tool-layer policy applied to tester agent");
+  assert.ok(testerRuntime.calls.release > 0, "policy released on freeze");
+  assert.equal(state.testDesignAssignmentId, undefined);
+
+  // test-implementation assignment: write TC-ID mapped tests and commit.
+  const tcTestLines = [
+    'import test from "node:test";',
+    'import assert from "node:assert/strict";',
+    'import { subtract } from "../index.js";',
+    "",
+  ];
+  for (const [index, tcId] of enforcedPlan.tcIds.entries()) {
+    const point = enforcedPlan.points[index];
+    tcTestLines.push(`test("${tcId} ${point.kind} 断言", () => {`);
+    if (point.kind === "error-boundary") {
+      tcTestLines.push('  assert.throws(() => subtract("a", 1), TypeError);');
+      tcTestLines.push("  assert.equal(subtract(5, 3), 2);");
+    } else {
+      tcTestLines.push("  assert.equal(subtract(5, 3), 2);");
+    }
+    tcTestLines.push("});", "");
+  }
+  writeFileSync(path.join(project, "test", "subtract.test.js"), tcTestLines.join("\n"));
+  git(project, "add", "test/subtract.test.js");
+  git(project, "commit", "-m", "test: implement frozen plan TC ids");
+
   await service.advance(project, lead, { requirementId: id });
 
   await readAllInput(project, codeReviewer, id);
@@ -826,13 +907,13 @@ ${buildToolchainFixture("## 8. 构建与工具链")}
     stage: "test_code_review",
     decision: "approved",
     checklist: reviewChecklist("test_code_review"),
-    summary: "测试代码可读、断言明确，未修改产品代码。",
+    summary: "测试代码可读、断言明确，未修改产品代码，TC-ID 映射完整。",
   });
   await service.advance(project, lead, { requirementId: id });
 
   const testVerifyText = await service.verify(project, tester, {
     requirementId: id,
-    names: ["functional"],
+    names: ["functional", "nfr"],
   });
   assert.match(testVerifyText, /全部命令通过/);
   state = loadState(project, id);
@@ -840,7 +921,55 @@ ${buildToolchainFixture("## 8. 构建与工具链")}
     .reverse()
     .find((item) => item.kind === "functional" && !item.baseline);
   assert.ok(testFunctionalEv);
+  const testNfrEv = [...state.evidence]
+    .reverse()
+    .find((item) => item.kind === "nfr" && !item.baseline);
+  assert.ok(testNfrEv, "nfr evidence recorded for nfr TDP TCs");
+  const reviewTcIds = enforcedPlan.tcIds.filter((_, index) => enforcedPlan.points[index].evidenceMode !== "automated");
+  let reviewEscId;
+  if (reviewTcIds.length > 0) {
+    await service.escalateAction(project, lead, {
+      requirementId: id,
+      action: "open",
+      topic: "review 证据模式 NFR 用例由真人接受",
+      context: "NFR 可维护性/可测试性等 review 证据模式用例需真人接受",
+      options: ["接受", "拒绝"],
+    });
+    await service.escalateAction(project, lead, {
+      requirementId: id,
+      action: "resolve",
+      escalationId: "ESC-001",
+      decision: "接受 review 证据模式用例",
+      requirementAction: "continue",
+      acceptedItems: reviewTcIds,
+    });
+    reviewEscId = "ESC-001";
+  }
 
+  const isNfrTc = (tcId) => enforcedPlan.points[enforcedPlan.tcIds.indexOf(tcId)].kind === "nfr";
+  const evFor = (tcId) => (isNfrTc(tcId) ? testNfrEv.id : testFunctionalEv.id);
+  const reportTcRows = enforcedPlan.tcIds
+    .map((tcId) => `| ${tcId} | 通过 | ${evFor(tcId)} | |`)
+    .join("\n");
+  const reportPlanRows = enforcedPlan.tcIds
+    .map((tcId) => {
+      const extra = reviewTcIds.includes(tcId) ? `${reviewEscId} | ${tcId}` : "— | —";
+      return `| ${tcId} | 通过 | 通过 | ${evFor(tcId)} | tests/subtract.test.js 的 ${tcId} 用例断言 subtract(5, 3) 返回 2 | ${extra} |`;
+    })
+    .join("\n");
+  const reportUncovered = reviewTcIds.length
+    ? `| 条目 | 类别/原因 | 升级ID | 接受项键 | 接受结论 |\n|---|---|---|---|---|\n${reviewTcIds.map((tcId) => `| ${tcId} | review 证据模式（评审/结构测试/人工确认） | ${reviewEscId} | ${tcId} | 真人接受继续 |`).join("\n")}`
+    : "无。";
+  const reportNfrRows = nfrRecord.metrics
+    .map((metric) => {
+      const row = nfrRecord.rows.find((item) => item.category === metric.category);
+      const note =
+        metric.evidenceMode === "review"
+          ? "代码评审/结构测试通过"
+          : "单次计算远小于 10ms";
+      return `| ${metric.nfrId} | ${metric.indicator} | 通过 | ${testNfrEv.id} | ${note}（优先级 ${row?.priority ?? "observational"}） |`;
+    })
+    .join("\n");
   const testReportMd = `# 测试报告
 
 ## 1. 执行摘要
@@ -851,9 +980,7 @@ ${buildToolchainFixture("## 8. 构建与工具链")}
 
 | TC | 结果 | 证据 | 备注 |
 |---|---|---|---|
-| TC-001 | 通过 | ${testFunctionalEv.id} | |
-| TC-002 | 通过 | ${testFunctionalEv.id} | |
-| TC-003 | 通过 | ${testFunctionalEv.id} | |
+${reportTcRows}
 
 ## 3. 缺陷
 
@@ -863,14 +990,7 @@ ${buildToolchainFixture("## 8. 构建与工具链")}
 
 | NFR-ID | 指标 | 结果 | 证据 | 备注 |
 |---|---|---|---|---|
-| NFR-001 | 响应时间 | 通过 | ${testFunctionalEv.id} | 单次计算远小于 10ms |
-| NFR-002 | 失败恢复 | 通过 | ${testFunctionalEv.id} | 非法输入抛错 |
-| NFR-003 | 输入校验 | 通过 | ${testFunctionalEv.id} | 非数字抛 TypeError |
-| NFR-004 | 插件边界 | 通过 | ${testFunctionalEv.id} | 单函数职责清晰 |
-| NFR-005 | 可注入依赖 | 通过 | ${testFunctionalEv.id} | 纯函数测试 |
-| NFR-006 | 阶段结果 | 通过 | ${testFunctionalEv.id} | 错误信息可读 |
-| NFR-007 | 运行时版本 | 通过 | ${testFunctionalEv.id} | 环境检查 |
-| NFR-008 | 错误提示 | 通过 | ${testFunctionalEv.id} | TypeError 信息明确 |
+${reportNfrRows}
 
 ## 5. 最终结论
 
@@ -882,15 +1002,13 @@ ${state.codeFingerprint}
 
 ## 7. 计划 vs 实际执行
 
-| TC | 计划 | 实际结果 | 证据ID | 升级ID |
-|---|---|---|---|---|
-| TC-001 | 通过 | 通过 | ${testFunctionalEv.id} | — |
-| TC-002 | 通过 | 通过 | ${testFunctionalEv.id} | — |
-| TC-003 | 通过 | 通过 | ${testFunctionalEv.id} | — |
+| TC | 计划 | 实际结果 | 证据ID | 证据映射/说明 | 升级ID | 接受项键 |
+|---|---|---|---|---|---|---|
+${reportPlanRows}
 
 ## 8. 未覆盖/未自动化条目
 
-无。
+${reportUncovered}
 
 ## 10. 进程清收与泄漏检查
 
@@ -903,6 +1021,10 @@ ${state.codeFingerprint}
 ## 11. 异步生命周期与终态守卫
 
 不适用：无连接/会话/异步生命周期。
+
+## 12. 实现补充用例
+
+无。
 `;
   await service.artifactAction(project, tester, {
     requirementId: id,
@@ -1029,6 +1151,7 @@ test("simple mode: merged design + one unified review reaches development with v
     stage: "simple_review",
     decision: "approved",
     checklist: reviewChecklist("simple_review"),
+    ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
     summary:
       "统一评审通过：范围与验收可判定、功能原型完整、REQ→FP→TP 覆盖、流程与状态、MOD/IF 与错误码、NFR 与设计响应、追踪矩阵、可行性与风险均已逐项核对。",
     feasibilityConfirmed: true,

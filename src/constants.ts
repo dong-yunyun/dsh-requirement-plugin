@@ -1,4 +1,10 @@
-import type { ArtifactKind, Role, Stage } from "./types.js";
+import type {
+  ArtifactKind,
+  RequirementState,
+  Role,
+  Stage,
+  TestDesignPhase,
+} from "./types.js";
 import { TEMPLATES as GENERATED_TEMPLATES } from "./generated/templates.js";
 import {
   CHECKLISTS,
@@ -930,14 +936,41 @@ ${BUILD_TOOLCHAIN_DESIGN_TEMPLATE}
 
 ## 6. NFR 与设计响应
 
-| NFR-ID | 类别 | 指标 | 目标值 | 测量方法 | 设计措施 |
-|---|---|---|---|---|---|
-| NFR-001 | 性能/容量 | 响应时间 | 单次 < 100ms | 计时 | 纯计算，无 IO |
-| NFR-002 | 安全 | 输入校验 | 拒绝非法输入 | 负面用例 | 类型与范围校验 |
-| NFR-003 | 可维护性 | 模块边界 | 单函数职责清晰 | 代码评审 | 模块拆分 |
-| NFR-004 | 可测试性 | 可注入依赖 | 纯函数可直接测试 | 单元测试 | 无外部依赖 |
+### 6.1 NFR 适用性审查表（16 类逐类必填）
 
-> ≥4 类即可；不适用项写“不适用 + 理由”。
+| 类别 | 适用性 | 影响面与依据 | 依据引用 | 反证/再评估触发条件 | 优先级(适用时) |
+|---|---|---|---|---|---|
+| 性能/容量 | 适用 | 单次调用的响应时间与计算耗时可观察 | REQ-001；§6.3 输入输出示例；提出人确认阈值 | — | observational |
+| 可用性/可靠性 | 适用 | 非法输入导致失败，需稳定抛错且不破坏已有功能 | REQ-001 验收标准；提出人确认阈值 | — | observational |
+| 可扩展性 | 不适用 | 单线程/无并发，固定 1 个函数、1 个入口，无扩展点/固定类型 | §4 范围外（不做插件化/规则引擎） | 一旦要求新增类型或插件机制则转为适用 | — |
+| 安全 | 适用 | 输入类型校验，拒绝非数字避免隐式转换 | REQ-001；提出人确认阈值 | — | observational |
+| 隐私/数据保护 | 不适用 | 仅处理入参数值，无个人/无敏感数据，不采集不落盘，不处理不可信；无批量/不导入/不导出，无鉴权/无权限 | REQ-001；§4 范围外（不做历史持久化） | 一旦处理个人信息或持久化数据则转为适用 | — |
+| 合规 | 不适用 | 纯本地函数，无合规/无监管/无审计要求，无敏感数据/不采集 | §10.1 不做项；§4 范围外 | 一旦受法规、合同或审计留痕约束则转为适用 | — |
+| 兼容性 | 适用 | 新增函数需兼容当前 Node 22 运行时与既有模块导出方式 | REQ-001；§10 运行环境；提出人确认阈值 | — | observational |
+| 可维护性 | 适用 | 单函数模块职责清晰，需保持单函数职责与扩展性 | REQ-001；§5 假设；评审确认 | — | required |
+| 可测试性 | 适用 | 纯函数可直接单元测试，无外部依赖 | REQ-001；§6 功能原型；评审确认 | — | required |
+| 可观测性 | 适用 | 抛错信息包含函数名与期望类型便于排障 | REQ-001；§6.4 错误与边界示例；评审确认 | — | observational |
+| 易用性/可访问性 | 适用 | 错误提示信息说明期望类型（非界面/纯调用方库，无 GUI 界面） | REQ-001；§4 范围外；评审确认 | — | observational |
+| 可移植性/部署 | 不适用 | 单机/本地运行，无部署/不打包/无多环境，单一平台固定/无旧版本/无迁移 | §10 运行环境；§4 范围外 | 一旦需要安装器、容器或多环境部署则转为适用 | — |
+| 本地化/国际化 | 不适用 | 单语言/仅中文，不涉及多语言与地区格式 | §2 功能需求；§4 范围外 | 一旦面向多语言或多地区用户则转为适用 | — |
+| 数据保留/备份 | 不适用 | 无持久化/不落盘/纯内存，无状态数据；无批量/不导入/不导出；无审计留痕 | §4 范围外（不做结果持久化） | 一旦写入文件、数据库或需要备份恢复则转为适用 | — |
+| 成本/资源 | 不适用 | 本地计算，无额外成本/无云/无配额 | §10 运行环境；§1 背景 | 一旦引入云资源或第三方计费调用则转为适用 | — |
+| 运维/可操作性 | 不适用 | 本地工具，本地运行，无服务/无运维/无告警 | §4 范围外；§6 功能原型 | 一旦需要上线值守、告警或配置管理则转为适用 | — |
+
+> 规则：16 类逐类填写（标准与简易模式同口径）；不适用行必须写影响面、可核查依据引用、反证/再评估触发条件（不得写「无/暂无/不需要/不涉及/待定」等占位）；适用行必须有优先级（release-blocker/required/observational，阈值与级别由需求提出人/评审确认）与指标；零适用写「零适用（经逐类挑战确认…）」并保留 7.1 的 16 行表。预检命中的类别判不适用须给机制级理由。指标表按 NFR-ID 追踪（NFR-NNN 不复用），删除指标须走 CR。
+
+### 6.2 NFR 指标与设计响应（仅适用类别）
+
+| NFR-ID | 类别 | 指标 | 目标值 | 测量方法 | 设计措施 | 证据模式 | 依据引用 |
+|---|---|---|---|---|---|---|---|
+| NFR-001 | 性能/容量 | 响应时间 | 单次计算小于 10ms | 单元测试计时 | 纯计算无 IO | automated | REQ-001；提出人确认 |
+| NFR-002 | 可用性/可靠性 | 失败恢复 | 非法输入不破坏已有功能 | 异常用例 | 错误路径独立测试 | automated | REQ-001；提出人确认 |
+| NFR-003 | 安全 | 输入校验 | 非数字被拒绝 | 负面用例 | 入口类型校验抛 TypeError | automated | REQ-001；提出人确认 |
+| NFR-004 | 可维护性 | 插件边界 | 单函数职责清晰 | 代码评审 | 单函数单一职责，不拆平行模块 | review | REQ-001；评审确认 |
+| NFR-005 | 可测试性 | 可注入依赖 | 纯函数可直接测试 | 测试设计评审 | 纯函数无外部依赖 | review | REQ-001；评审确认 |
+| NFR-006 | 可观测性 | 阶段结果 | 错误包含函数名与参数类型 | 人工检查 | 错误信息含函数名与期望类型 | review | REQ-001；评审确认 |
+| NFR-007 | 兼容性 | 运行时版本 | 支持当前 Node 22 | 环境检查 | 仅使用标准语言特性 | automated | REQ-001；§10 运行环境；提出人确认 |
+| NFR-008 | 易用性/可访问性 | 错误提示 | 错误信息说明期望类型 | 人工检查 | 错误信息给出期望类型 | review | REQ-001；评审确认 |
 
 ## 7. 假设、风险与应对
 
@@ -1273,6 +1306,20 @@ const STAGE_BRIEFS_SIMPLE_RAW: Partial<Record<Stage, string>> = {
     TEST_THINKING_FRAMEWORK_BRIEF,
 };
 
+// ------------------------------------------------ test design isolation / implementation briefs
+/**
+ * Brief for the isolated `req-tester` (design-isolation assignment): the same role/preset, but the
+ * plugin applies a Host tool-layer policy (restrict/guard + getAll verification). No local paths.
+ */
+export const TEST_DESIGN_ISOLATION_BRIEF = expandChecklistPlaceholders(
+  "从测试视角独立设计功能测试与 NFR 验证方案（design-isolation assignment）：你没有任何文件、搜索、命令、写入、提问或子代理工具（插件在 Host 工具层施加 restrict/guard 并用 getAll 校验）；**唯一信息源是通过 req_test_basis 交付的设计侧材料**（原始需求、澄清问答、可行性、澄清/设计件、设计条目注册表、设计测试点目录 TDP、验收口径语义、NFR、契约/UI、约束继承、范围外、技术栈、设计冻结状态）；不含源码/测试代码/git diff/dev-report/agents-guide/证据/test-report/缺陷记录。\n\n步骤：①先调用 req_test_basis 取完全部页面（缺页/材料变化会被拒绝）；②按 TDP 目录设计 TC：设计测试点列列出具体 TDP-NNN（禁止通配符），每个 TDP 至少 1 个 TC，每个 TC 映射 ≥2 个 TDP 时必须在步骤/oracle 文本中锚定各自来源或具体 token；③正向 oracle 与反向/边界 oracle 必须可判定（禁止「通过/正常/OK/符合预期/已实现」等占位；automated 需可观察锚点+谓词；contract/delivery-file/error-boundary/state-transition 的反向 oracle 必须写失败信号）；④证据模式 automated/manual/review 合法；⑤计划 §1「独立设计」写设计依据、设计测试点目录摘要 sha256=<catalog digest 前缀>、设计侧材料摘要 sha256=<req_test_basis 头部材料摘要>；⑥§6 设计条目覆盖矩阵、§7 存在性/负向测试、§11 契约接线矩阵、§12/§13 照旧；不覆盖已实现部分之外的设计条目一律阻断；⑦用 req_artifact(kind=test-plan) 提交（提交即冻结并释放隔离策略、关闭本 assignment 进入测试实现子阶段）。\n\n隔离纪律：不得读取/推测实现；不可判定的设计点回报主控（不得自行调用 ask_user_question/req_question/req_escalate/req_scope_confirm，这些工具已被策略拒绝），由主控作为 live root Agent 发起确认后再投递材料；不要调用 req_status/req_brief/req_review_input 等非白名单工具。检查清单：{{checklistRange:TS}}（TS-23 自查隔离设计与强 oracle）。",
+);
+
+/** Brief for the same `req-tester` in the test-implementation assignment (normal tools, frozen plan). */
+export const TEST_DESIGN_IMPLEMENTATION_BRIEF = expandChecklistPlaceholders(
+  "测试计划已由 design-isolation assignment 冻结：你只能按冻结计划编写测试代码并执行。**不得修改 test-plan**（提交会被拒绝；如需修改由主控 req_test_design(reopen_plan)）；测试代码必须以稳定约定映射 TC-ID（测试名/describe/函数名/紧邻注释含 TC-xxx，或维护 test/tc-map.json），每个冻结 TC 至少映射一个测试，一个测试条目只能有一个主 TC；按 TDP/设计 oracle 断言（正向与反向/边界 oracle 强度不得弱于计划），不得改成实现现状的断言、不得引用 dev-report/实现解释，不得删除/跳过冻结 TC；执行中发现新场景只写进 testing 阶段 test-report「实现补充用例」（SUP-NNN，append-only，含来源/关联/结果/有效 EV），不得替代冻结 TC；测试报告须含「计划 vs 实际执行」（TC｜计划｜实际结果｜证据ID｜证据映射/说明｜升级ID｜接受项键）、严格最终结论（PASS/通过 或 FAIL/不通过）、每个冻结 TC 的有效 EV（存在/非 baseline/exit=0/当前指纹/kind 合法/能映射该 TC）与「## 12. 实现补充用例」。检查清单：{{checklistRange:TS}}（TS-24/TS-25 自查冻结计划未被改与证据映射）。",
+);
+
 /** Expand `{{checklistRange:XX}}` tokens using the generated checklist ranges. */
 function expandRangeMap<T extends Record<string, string>>(map: T): T {
   return Object.fromEntries(
@@ -1282,3 +1329,44 @@ function expandRangeMap<T extends Record<string, string>>(map: T): T {
 
 export const STAGE_BRIEFS: Record<Stage, string> = expandRangeMap(STAGE_BRIEFS_RAW);
 export const STAGE_BRIEFS_SIMPLE: Partial<Record<Stage, string>> = expandRangeMap(STAGE_BRIEFS_SIMPLE_RAW);
+
+// ------------------------------------------------------------ test design isolation (TODO 44/46)
+/** The single source of the tool-layer policy for the design-isolation assignment (no new role/preset). */
+export const TEST_DESIGN_ISOLATION_TOOL_POLICY = {
+  version: 1,
+  inheritedAllow: ["todo"],
+  pluginAllow: ["req_test_basis", "req_artifact", "todo"],
+  pluginArtifactKinds: { req_artifact: ["test-plan"] },
+  knownInheritedBlocked: [
+    "read",
+    "read_image",
+    "write",
+    "edit",
+    "glob",
+    "grep",
+    "pwsh",
+    "bash",
+    "shell",
+    "jobs",
+    "ask_user_question",
+    "subagent",
+  ],
+} as const;
+
+/** True when the requirement uses the enforced test-design isolation (new requirements only). */
+export function testDesignIsolationEnforced(
+  state: Pick<RequirementState, "testDesignIsolation"> | undefined,
+): boolean {
+  return state?.testDesignIsolation === "enforced";
+}
+
+/** The test-design sub phase: enforced requirements infer it when the field is missing. */
+export function testDesignPhaseFor(
+  state: Pick<RequirementState, "testDesignIsolation" | "testDesignPhase" | "artifacts">,
+): TestDesignPhase | "legacy" {
+  if (!testDesignIsolationEnforced(state)) return "legacy";
+  if (state.testDesignPhase === "design-isolation" || state.testDesignPhase === "test-implementation") {
+    return state.testDesignPhase;
+  }
+  return state.artifacts?.["test-plan"] ? "test-implementation" : "design-isolation";
+}

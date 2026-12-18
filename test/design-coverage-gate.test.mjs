@@ -476,11 +476,11 @@ test("test/code-review checklists and briefs carry the coverage and contract-wir
   assert.match(STAGE_BRIEFS_SIMPLE.test_design, /设计条目/);
   assert.match(STAGE_BRIEFS.testing, /未覆盖\/未自动化条目/);
   assert.match(STAGE_BRIEFS.code_review, /CR-14/);
-  assert.match(STAGE_BRIEFS.test_code_review, /TR-01\.\.TR-07/);
+  assert.match(STAGE_BRIEFS.test_code_review, /TR-01\.\.TR-09/);
   assert.match(personaFor("req-tester"), /设计条目/);
   assert.match(personaFor("req-tester"), /acceptedItems/);
   assert.match(personaFor("req-code-reviewer"), /CR-14/);
-  assert.match(personaFor("req-code-reviewer"), /TR-01\.\.TR-07/);
+  assert.match(personaFor("req-code-reviewer"), /TR-01\.\.TR-09/);
 
   for (const key of ["test-plan", "test-plan-simple"]) {
     const template = TEMPLATES[key];

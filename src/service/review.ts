@@ -6,12 +6,21 @@ import type {
   RequirementState,
   ReviewChecklistItem,
   ReviewDecision,
+  ReviewSubmission,
   Role,
   Severity,
   Stage,
 } from "../types.js";
 import type { ChecklistItem } from "../constants.js";
-import { checklistForStage, REVIEW_STAGES, ROLE, ROLE_LABEL, STAGE_META } from "../constants.js";
+import {
+  checklistForStage,
+  REVIEW_STAGES,
+  ROLE,
+  ROLE_LABEL,
+  STAGE_META,
+  testDesignIsolationEnforced,
+  testDesignPhaseFor,
+} from "../constants.js";
 import {
   appendEvent,
   latestReview,
@@ -25,7 +34,7 @@ import {
   withState,
   writeGenerated,
 } from "../store.js";
-import { executionMode, nowIso, sha256 } from "../util.js";
+import { executionMode, nowIso, readText, sha256 } from "../util.js";
 import {
   artifactHash,
   canAdvance,
@@ -67,7 +76,17 @@ import {
   validateNaReason,
 } from "../review-evidence.js";
 import { isWorkflowV2 } from "../workflow-version.js";
-import type { ApplicabilityFacts } from "../types.js";
+import type { ApplicabilityFacts, NfrChallengeRecord } from "../types.js";
+import {
+  evaluateNfrApplicability,
+  nfrApplicabilityDesignReviewBlockers,
+  nfrApplicabilityEnforced,
+  nfrApplicabilityPrecheck,
+  validateNfrChallenges,
+} from "../nfr-applicability.js";
+import { frozenPlanBlockers } from "../test-design-state.js";
+import { testTcMappingBlockers } from "../test-tc-map.js";
+import { requirementFile } from "../store.js";
 
 const VALID_CATEGORIES = new Set<FindingCategory>([
   "completeness",
@@ -293,6 +312,10 @@ export async function reviewSubmit(
       ownerRole?: Role | string;
       ownerStage?: Stage | string;
     }>;
+    /** NFR applicability challenges (clarification_review / simple_review required reviewer only). */
+    nfrApplicabilityChallenges?: Array<Partial<NfrChallengeRecord>>;
+    nfrApplicabilityConfirmed?: boolean;
+    nfrPriorityConfirmed?: boolean;
   },
 ): Promise<string> {
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
@@ -302,6 +325,17 @@ export async function reviewSubmit(
   const requiredReviewers = STAGE_META[input.stage].reviewers ?? [];
   assertRole(context, requiredReviewers);
   const reviewer = context.agent as Role;
+  if (
+    (input.nfrApplicabilityChallenges !== undefined ||
+      input.nfrApplicabilityConfirmed !== undefined ||
+      input.nfrPriorityConfirmed !== undefined) &&
+    input.stage !== "clarification_review" &&
+    input.stage !== "simple_review"
+  ) {
+    throw new Error(
+      `[ERR-REV-030] 仅 clarification_review/simple_review 的必需评审人可提交 NFR 挑战/确认字段（当前阶段 ${input.stage}）。`,
+    );
+  }
   const artifactKind = STAGE_META[input.stage].artifact;
   if (!artifactKind) throw new Error(`评审阶段 ${input.stage} 未配置交付件。`);
   if (!input.summary?.trim()) throw new Error("评审摘要不能为空。");
@@ -349,6 +383,32 @@ export async function reviewSubmit(
               `测试计划未通过设计条目覆盖/存在性/契约接线/风险升级校验，不能进入评审：\n${check.errors.map((error) => `- ${error}`).join("\n")}`,
             );
           }
+        }
+        if (testDesignIsolationEnforced(current)) {
+          const blockers = [...frozenPlanBlockers(current), ...testTcMappingBlockers(current)];
+          if (blockers.length > 0) {
+            throw new Error(
+              `[ERR-TEST-067] 冻结测试计划/TC 映射未满足，不能进入 test_code_review：\n- ${blockers.join("\n- ")}`,
+            );
+          }
+        }
+      }
+      if (
+        input.decision === "approved" &&
+        (input.stage === "design_p1_review" || input.stage === "design_p2_review") &&
+        nfrApplicabilityEnforced(current)
+      ) {
+        const kind = input.stage === "design_p1_review" ? "design-p1" : "design-p2";
+        const content = readArtifact(current.controlDir, current.id, kind) ?? "";
+        const blockers = nfrApplicabilityDesignReviewBlockers(
+          current,
+          content,
+          input.stage === "design_p1_review" ? "design-p1" : "design-p2",
+        );
+        if (blockers.length > 0) {
+          throw new Error(
+            `[ERR-NFR-012] NFR 适用性结论继承/设计一致性校验未通过，不能批准：\n- ${blockers.join("\n- ")}`,
+          );
         }
       }
       // The same mode-worded list the brief hands the reviewer, so the text it approved is the text
@@ -532,6 +592,99 @@ export async function reviewSubmit(
         review.observations.push(entry);
         createdObservationIds.push(entry.id);
       }
+      let nfrSubmissionFields: Partial<ReviewSubmission> = {};
+      if (
+        (input.stage === "clarification_review" || input.stage === "simple_review") &&
+        nfrApplicabilityEnforced(current)
+      ) {
+        const nfrKind = input.stage === "simple_review" ? "simple-design" : "clarification";
+        const content = readArtifact(current.controlDir, current.id, nfrKind) ?? "";
+        const artifactSha = sha256(content);
+        const artifactVersion = current.artifacts[nfrKind]?.version ?? 0;
+        const priorChallenges = review.submissions
+          .filter(
+            (submission) =>
+              submission.reviewer === reviewer &&
+              submission.artifactHash === currentHash &&
+              Array.isArray(submission.nfrApplicabilityChallenges),
+          )
+          .flatMap((submission) => submission.nfrApplicabilityChallenges ?? []);
+        const validated = validateNfrChallenges({
+          stage: input.stage,
+          reviewer,
+          requiredReviewers,
+          artifactHash: artifactSha,
+          challenges: input.nfrApplicabilityChallenges ?? [],
+          decision: input.decision,
+          rows: [],
+          mode: "some",
+        });
+        if (validated.errors.length > 0) {
+          throw new Error(`[ERR-NFR-010] NFR 挑战记录不合规：\n- ${validated.errors.join("\n- ")}`);
+        }
+        const mergedChallenges = [...priorChallenges, ...validated.normalized];
+        if (input.decision === "approved") {
+          const requirementMd = readText(
+            requirementFile(current.controlDir, current.id, "requirement.md"),
+          );
+          const precheck = nfrApplicabilityPrecheck({
+            requirementMarkdown: requirementMd,
+            ...(nfrKind === "simple-design"
+              ? { simpleDesignMarkdown: content }
+              : { clarificationMarkdown: content }),
+            designP1Markdown: readArtifact(current.controlDir, current.id, "design-p1") ?? "",
+            designP2Markdown: readArtifact(current.controlDir, current.id, "design-p2") ?? "",
+          });
+          const artifactCheck = validateArtifact(nfrKind, content, current);
+          const requirements = (artifactCheck.data?.requirements as string[] | undefined) ?? [];
+          const evaluated = evaluateNfrApplicability({
+            artifactKind: nfrKind,
+            artifactMarkdown: content,
+            artifactHash: artifactSha,
+            artifactVersion,
+            sourceMode: executionMode(current),
+            requirements,
+            precheck,
+            challenges: mergedChallenges,
+            reviewerRole: reviewer,
+            confirmation: {
+              nfrApplicabilityConfirmed: input.nfrApplicabilityConfirmed,
+              nfrPriorityConfirmed: input.nfrPriorityConfirmed,
+            },
+            challengeProfile: "full",
+          });
+          if (evaluated.errors.length > 0 || !evaluated.record) {
+            throw new Error(
+              `[ERR-REV-031] NFR 适用性结论未成立，不能批准：\n- ${evaluated.errors.join("\n- ")}\n请按上述缺口修改交付件（或补充逐类挑战/确认）后重新取材料并提交。`,
+            );
+          }
+          current.nfrApplicability = evaluated.record;
+          appendEvent(current.controlDir, current.id, {
+            at: nowIso(),
+            actor: reviewer,
+            action: "nfr.applicability.confirmed",
+            stage: current.stage,
+            revision: current.revision,
+            detail: {
+              mode: evaluated.record.mode,
+              artifactHash: artifactSha,
+              artifactVersion,
+              confirmedBy: evaluated.record.confirmation.confirmedBy,
+              challengeCount: evaluated.record.challenges.length,
+              challengeProfile: evaluated.record.challengeProfile,
+            },
+          });
+        }
+        nfrSubmissionFields = {
+          ...(validated.normalized.length > 0
+            ? { nfrApplicabilityChallenges: validated.normalized }
+            : {}),
+          ...(input.nfrApplicabilityConfirmed === true
+            ? { nfrApplicabilityConfirmed: true }
+            : {}),
+          ...(input.nfrPriorityConfirmed === true ? { nfrPriorityConfirmed: true } : {}),
+        };
+      }
       const code =
         input.stage === "code_review" && current.baseCommit
           ? codeFingerprint(current.codeDir, current.baseCommit)
@@ -566,6 +719,7 @@ export async function reviewSubmit(
         ...(input.counterEvidence?.trim()
           ? { counterEvidence: input.counterEvidence.trim() }
           : {}),
+        ...nfrSubmissionFields,
       });
       review.updatedAt = nowIso();
       let simplePacketLine = "";
@@ -871,6 +1025,27 @@ export async function advance(
       }
       if (target === "ga_analysis") {
         state.gaAnalysis.status = "pending";
+      }
+      if (from === "code_review" && target === "test_design" && testDesignIsolationEnforced(state)) {
+        state.testDesignPhase = "design-isolation";
+        state.testDesignAssignmentId = undefined;
+        state.testPlanFrozenHash = undefined;
+        state.testPlanFrozenAt = undefined;
+        state.testPlanFrozenBy = undefined;
+        state.testPlanFrozenAssignmentId = undefined;
+        state.testPlanFrozenVersion = undefined;
+        state.testPlanFrozenBasisHash = undefined;
+        state.testPlanFrozenCatalogDigest = undefined;
+        state.testPlanFrozenTdpIds = undefined;
+        state.testPlanFrozenTcIds = undefined;
+        appendEvent(controlDir, id, {
+          at: nowIso(),
+          actor: context.agent,
+          action: "test.design.phase.started",
+          stage: target,
+          revision: state.revision,
+          detail: { phase: "design-isolation" },
+        });
       }
       state.stage = target;
       // `blockedOn` is derived (blocked-on.ts) and synced centrally on save; advancing never

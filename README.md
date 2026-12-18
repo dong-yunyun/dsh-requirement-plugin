@@ -866,3 +866,11 @@ CI（`.github/workflows/ci.yml`）在 Node 22/24 × Windows/Ubuntu 运行 `npm c
 - **双评审与按风险调整设计深度（L11，TODO 82）**：保留 P1（澄清人保真 + 独立结构评审）与 P2（P1 作者保真 + 独立实现评审）双评审及角色边界；`design_p1_review`/`design_p2_review` 清单分工（P1 关注行为完整性/未知项/风险与状态，P2 关注真实模块/接口/错误模型/契约/迁移/代码引用/开放问题），检查项新增 P1-14/15、P2-14..17、SM-15/16；低风险纯转发/声明式 MOD 可声明「无独立 WB：<理由>」（理由 ≥8 字，经评审复核），但拥有错误分支/契约端点/状态迁移/路由命令的高风险模块不可豁免（ERR-DES-060），FP/TP/契约覆盖仍必填。
 - **验证**：`test/design-field-contracts.test.mjs`、`test/design-open-questions.test.mjs`、`test/design-code-refs.test.mjs`、`test/design-state-graph.test.mjs`、`test/design-graph.test.mjs`、`test/design-review-depth.test.mjs` 覆盖正反例与 legacy 兼容；错误码登记 `src/issue-codes.ts`/`issue-messages.ts` 并生成 `docs/ISSUE-CODES.md`。
 - **已知边界**：DesignGraph 的删除影响当前通过 `diffDesignGraphs` API 提供，尚未在 `req_artifact`/CR 提交流程返回值中展示；OPT-01 结构化 payload 仍经既有渲染/深比较路径，不另建第三套事实源；符号解析 AST 仅当代码仓可解析到 `typescript` 时启用（插件不新增依赖），否则记录 heuristic 降级；P2 阶段开放问题在门禁推进时通过 `validateArtifact` 复核，不另建独立 gate。
+
+
+### 测试设计隔离（TODO 44/46）与设计驱动测试点（TODO 45/47/48）
+
+- **隔离 assignment（不新增角色/preset）**：`test_design` 分为 `design-isolation`（仅设计侧材料，工具层 restrict/guard + getAll 校验）与 `test-implementation`（普通工具面，按冻结计划写测试）两个子阶段；主控用 `req_test_design(open_design_assignment)` 为 `req-tester` 打开隔离 assignment，`req-tester` 用 `req_test_basis` 分页取完设计侧材料后提交 `test-plan`（提交即冻结并释放策略）。Host 缺少工具层隔离原语时 fail-closed（ERR-TEST-073），仅真人接受 `test-design:isolation-unavailable` 后可显式回退 legacy。计划修改走 `req_test_design(reopen_plan, reason)`。
+- **设计测试点目录（TDP）与强 oracle**：测试计划必须列 9 列 TC 表（含 `设计测试点`、`正向 oracle`、`反向/边界 oracle`、`证据模式`），覆盖全部 TDP、禁止通配符/占位 oracle；§1 写设计依据、TDP 与材料摘要；设计阶段同步检查可测性（CL-17/P1-16/P2-18/SM-17）。
+- **TC 身份与证据**：测试代码以测试名/describe/函数名/紧邻注释（或 `test/tc-map.json`）稳定映射 TC-ID；报告每个冻结 TC 需有效 EV（非 baseline、exit=0、当前指纹、kind 合法、可映射）；最终结论严格枚举 PASS/通过 或 FAIL/不通过；新增场景写「## 12. 实现补充用例」（SUP-NNN append-only）。
+- **NFR 零适用可挑战（H3）**：新需求必须给 16 类 NFR 适用性审查表（不适用行含影响面/依据/反证触发条件，适用行含指标/优先级）；澄清/简易评审逐类提交 `nfrApplicabilityChallenges` 与 `nfrApplicabilityConfirmed`/`nfrPriorityConfirmed`；零适用须 16 类全部 upheld + 显式确认，且不再要求 nfr 证据。详见 docs/SPEC.md「第 2B-3B 组补充规范」。

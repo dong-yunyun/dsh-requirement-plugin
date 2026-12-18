@@ -160,6 +160,11 @@ const SIMPLE_PLAN = `# 测试计划
 | 输入校验 | 负面用例 | 测试脚本 | 非法输入被拒绝 |
 | 模块边界 | 代码评审 | 设计文档 | 职责清晰 |
 | 可注入依赖 | 单元测试 | 测试脚本 | 纯函数可测 |
+| 失败恢复 | 异常用例 | 测试脚本 | 非法输入抛错且不破坏已有功能 |
+| 插件边界 | 代码评审 | 设计文档 | 单函数职责清晰 |
+| 阶段结果 | 运行输出检查 | 命令行 | 错误含函数名与类型 |
+| 运行时版本 | 环境检查 | package.json | 支持当前 Node 22 |
+| 错误提示 | 人工检查 | 测试脚本 | 错误说明期望类型 |
 
 ## 4. 测试用例
 
@@ -607,7 +612,7 @@ test("the traceability matrix is filled from the merged design in simple mode", 
 
   const matrix = service.traceabilityMarkdown(state);
   assert.match(matrix, /\| REQ-001 \| FP-001 \| TP-001 \| TC-001 \|/);
-  assert.match(matrix, /- REQ：1 \/ FP：1 \/ TP：2 \/ NFR：4/);
+  assert.match(matrix, /- REQ：1 \/ FP：1 \/ TP：2 \/ NFR：8/);
   // Standard-mode-only tables are marked not applicable instead of reporting every design point as a gap.
   assert.match(matrix, /简易模式不产出 MOD\/WB/);
   assert.match(matrix, /简易模式不产出开发视角 DTC/);

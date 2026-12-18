@@ -15,37 +15,17 @@ import path from 'node:path'
 import * as service from '../lib/service/index.js'
 import { loadState } from '../lib/store.js'
 import { PRESET_BY_ROLE, REVIEW_ROLES } from '../roles.js'
-import { clarificationMd, feasibilityMd, seedTechStackConfirmation } from './fixtures.mjs'
+import { clarificationMd, feasibilityMd, seedTechStackConfirmation, nfrApprovalExtras, NFR_FIXTURE_INAPPLICABLE } from './fixtures.mjs'
+import { checklistForStage } from '../lib/constants.js'
 
 const lead = { agent: 'req-lead', sessionID: 'ses_iso_lead' }
 const clarifier = { agent: 'req-clarifier', sessionID: 'ses_iso_clarifier' }
 const quality = { agent: 'req-quality-reviewer', sessionID: 'ses_iso_quality' }
 const developer = { agent: 'req-developer', sessionID: 'ses_iso_dev' }
 
-const CLARIFICATION_CHECKLIST = {
-  clarification_review: [
-    'CL-01',
-    'CL-02',
-    'CL-03',
-    'CL-04',
-    'CL-05',
-    'CL-06',
-    'CL-07',
-    'CL-08',
-    'CL-09',
-    'CL-10',
-    'CL-11',
-    'CL-12',
-    'CL-13',
-    'CL-14',
-    'CL-15',
-    'CL-16',
-  ],
-}
-
 function reviewChecklist(stage) {
-  return CLARIFICATION_CHECKLIST[stage].map((id) => ({
-    id,
+  return checklistForStage(stage, 'standard').map((item) => ({
+    id: item.id,
     result: 'pass',
     evidence: 'clarification.md#§1 已核对',
   }))
@@ -190,6 +170,7 @@ test('the review material is only the designated local sources', () => {
       'requirement.md',
       'qa.md',
       'clarification-packet.json',
+      'nfr.applicability',
       'clarification.md',
       'feasibility.md',
       'docs/<需求ID>/',
@@ -209,6 +190,7 @@ test('a review without any delivered material is rejected', async () => {
         summary: '看起来没问题',
         feasibilityConfirmed: true,
         checklist: reviewChecklist('clarification_review'),
+        ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
       }),
     /必须先调用 req_review_input/,
   )
@@ -248,6 +230,7 @@ test('submitting before reading every page is rejected', async () => {
         summary: '只看了第一页',
         feasibilityConfirmed: true,
         checklist: reviewChecklist('clarification_review'),
+        ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
       }),
     /评审材料没有取完/,
   )
@@ -299,6 +282,7 @@ test('a reviewer who read the complete material can decide', async () => {
     summary: '范围、验收、NFR、可行性与归档均已核对。',
     feasibilityConfirmed: true,
     checklist: reviewChecklist('clarification_review'),
+        ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
   })
   assert.match(result, /approved/)
   const state = loadState(project, id)

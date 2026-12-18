@@ -189,17 +189,48 @@ function parseNfr(markdown: string): ClarificationPacket["nfr"] {
     "NFR 指标与设计响应",
     "NFR 分析",
   ]);
-  const table = section ? parseFirstTable(section.body) : undefined;
+  const tables = section ? parseAllTables(section.body) : [];
+  const metricTable = tables.find((candidate) => {
+    const headers = candidate.headers.map((header) => normalizeTitle(header));
+    return (
+      headers.some((header) => header.includes("指标")) &&
+      headers.some((header) => header.includes("测量方法")) &&
+      !headers.some((header) => header.includes("适用性"))
+    );
+  });
+  const table = metricTable ?? (section ? parseFirstTable(section.body) : undefined);
+  // H3 applicability review table (new format): priority/applicability live in the review table.
+  const reviewTable = tables.find((candidate) => {
+    const headers = candidate.headers.map((header) => normalizeTitle(header));
+    return (
+      headers.some((header) => header.includes("适用性")) &&
+      headers.some((header) => header.includes("反证") || header.includes("触发"))
+    );
+  });
+  const reviewByCategory = new Map<string, { priority: string; applicability: string }>();
+  for (const row of reviewTable?.rows ?? []) {
+    const category = cellOf(row, ["类别"]);
+    if (!category) continue;
+    reviewByCategory.set(category, {
+      priority: cellOf(row, ["优先级(适用时)", "优先级", "优先级（适用时）"]),
+      applicability: cellOf(row, ["适用性"]),
+    });
+  }
   const indicators = (table?.rows ?? [])
-    .map((row) => ({
-      nfrId: cellOf(row, ["NFR-ID", "NFR", "NFR编号"]).match(/NFR-\d{3}/)?.[0] ?? "",
-      category: cellOf(row, ["类别"]),
-      indicator: cellOf(row, ["指标"]),
-      target: cellOf(row, ["目标值"]),
-      measurement: cellOf(row, ["测量方法"]),
-      priority: cellOf(row, ["优先级"]),
-      applicability: cellOf(row, ["适用性/理由", "适用性", "理由"]),
-    }))
+    .map((row) => {
+      const category = cellOf(row, ["类别"]);
+      const review = reviewByCategory.get(category);
+      const rawApplicability = cellOf(row, ["适用性/理由", "适用性", "理由"]) || review?.applicability || "";
+      return {
+        nfrId: cellOf(row, ["NFR-ID", "NFR", "NFR编号"]).match(/NFR-\d{3}/)?.[0] ?? "",
+        category,
+        indicator: cellOf(row, ["指标"]),
+        target: cellOf(row, ["目标值"]),
+        measurement: cellOf(row, ["测量方法"]),
+        priority: cellOf(row, ["优先级"]) || review?.priority || "",
+        applicability: rawApplicability,
+      };
+    })
     .filter((row) => row.category || row.indicator);
   return { indicators };
 }
@@ -756,3 +787,4 @@ export function packetSummaryLine(state: RequirementState): string {
 }
 
 export type { ArtifactKind };
+

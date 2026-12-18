@@ -323,4 +323,46 @@
 | `ERR-IGN-002` | error | IGN | 忽略规则迁移未确认或权限不足 | `忽略规则迁移需要 lead 显式 apply=true 且 confirm=true；未确认时拒绝任何写入。` |
 | `ERR-IGN-003` | error | IGN | 全仓索引仍有禁止入库产物 | `全仓索引仍有禁止入库产物：{message}` |
 | `ERR-STORE-012` | warning | STORE | 持久计数器低于历史最大值（已修正，不回退） | `持久计数器低于历史最大编号（{kind}：counter={counter}，max={max}）；已按最大值修正，不回退、不复用。` |
+| `ERR-TEST-060` | error | TEST | 设计测试点目录（TDP）生成失败 | `[ERR-TEST-060] 设计测试点目录（TDP）生成失败：{detail}` |
+| `ERR-TEST-061` | error | TEST | enforced 测试计划缺少必需列/设计依据 | `[ERR-TEST-061] enforced 测试计划缺少必需列/设计依据：{detail}` |
+| `ERR-TEST-062` | error | TEST | TC 未映射 TDP / TDP 覆盖缺口 / 孤儿引用 / 通配符 | `[ERR-TEST-062] TDP 映射错误：{detail}` |
+| `ERR-TEST-063` | error | TEST | 一条 TC 无区分地覆盖多个 TDP 或复制空泛 TC | `[ERR-TEST-063] 空泛覆盖/复制 TC：{detail}` |
+| `ERR-TEST-064` | error | TEST | oracle 占位/空泛/缺可观察锚点/负向缺失败信号/证据模式非法 | `[ERR-TEST-064] oracle 校验失败：{detail}` |
+| `ERR-TEST-065` | error | TEST | 测试计划设计依据摘要缺失或与投递/catalog 不一致 | `[ERR-TEST-065] 测试计划设计依据不一致：{detail}` |
+| `ERR-TEST-066` | error | TEST | 测试计划冻结字段缺失/不一致或尚未冻结 | `[ERR-TEST-066] 测试计划冻结状态不满足：{detail}` |
+| `ERR-TEST-067` | error | TEST | 测试计划冻结后被修改 | `[ERR-TEST-067] 测试计划冻结后被修改：{detail}` |
+| `ERR-TEST-068` | error | TEST | 设计材料/TDP 与冻结时不一致（设计已变化需重新计划） | `[ERR-TEST-068] 设计材料/TDP 与冻结时不一致：{detail}` |
+| `ERR-TEST-069` | error | TEST | 实现补充用例 SUP-NNN 违规 | `[ERR-TEST-069] 实现补充用例 SUP 违规：{detail}` |
+| `ERR-TEST-070` | error | TEST | 测试报告最终结论非严格枚举或与结构化判定不一致 | `[ERR-TEST-070] 测试报告最终结论不符合严格枚举或与结构化判定不一致：{detail}` |
+| `ERR-TEST-071` | error | TEST | req_test_design 越权/阶段不允许/原因缺失/fallback 无精确接受 | `[ERR-TEST-071] req_test_design 操作被拒绝：{detail}` |
+| `ERR-TEST-072` | error | TEST | 隔离 assignment 身份/阶段/会话不匹配或 live Agent 不存在 | `[ERR-TEST-072] 隔离 assignment 身份/阶段/会话不匹配：{detail}` |
+| `ERR-TEST-073` | error | TEST | 隔离能力不可用或无法校验（fail-closed） | `[ERR-TEST-073] 隔离能力不可用或无法校验（fail-closed）：{detail}` |
+| `ERR-TEST-074` | error | TEST | assignment 生命周期违规（重复 open/未知 assignment/释放失败） | `[ERR-TEST-074] assignment 生命周期违规：{detail}` |
+| `ERR-TEST-075` | error | TEST | 非 design-isolation assignment 提交/修改 test-plan 或材料未取完 | `[ERR-TEST-075] 非 design-isolation assignment 提交 test-plan 或材料未取完：{detail}` |
+| `ERR-EVID-020` | error | EVID | 冻结 TC 的 EV 不存在/baseline/exit≠0/指纹非当前/kind 不合法 | `[ERR-EVID-020] 冻结 TC 的证据无效：{detail}` |
+| `ERR-EVID-021` | error | EVID | EV 无法映射到 TC（无结构化匹配且无人工映射说明） | `[ERR-EVID-021] 证据无法映射到 TC：{detail}` |
+| `ERR-EVID-022` | error | EVID | EV 映射矛盾（结构化结果失败/跳过但报告称通过） | `[ERR-EVID-022] 证据映射矛盾：{detail}` |
+| `ERR-EVID-023` | error | EVID | 测试代码 TC-ID 映射缺失/孤儿/一测试多 TC/扫描截断 | `[ERR-EVID-023] 测试代码 TC-ID 映射错误：{detail}` |
+| `ERR-REV-020` | error | REV | req_test_basis 分页参数非法或材料已过期 | `[ERR-REV-020] req_test_basis 分页参数非法或材料已过期：{detail}` |
+| `ERR-REV-021` | error | REV | req_test_basis 角色/阶段/assignment 越权 | `[ERR-REV-021] req_test_basis 越权：{detail}` |
+| `ERR-REV-030` | error | REV | 非评审阶段/非必需评审人提交 NFR 挑战或确认字段 | `[ERR-REV-030] 仅 clarification_review/simple_review 的必需评审人可提交 NFR 挑战/确认：{detail}` |
+| `ERR-REV-031` | error | REV | 评审批准时 NFR 适用性结论未成立 | `[ERR-REV-031] NFR 适用性结论未成立，不能批准：{detail}` |
+| `ERR-NFR-001` | error | NFR | enforced 下缺 NFR 适用性审查表/表列缺失/旧格式 | `[ERR-NFR-001] enforced 下缺少 NFR 适用性审查表（16 类）或表列缺失/旧格式：{detail}` |
+| `ERR-NFR-002` | error | NFR | 16 类不齐全/重复/未知类别 | `[ERR-NFR-002] NFR 适用性审查表 16 类不齐全/重复/未知类别：{detail}` |
+| `ERR-NFR-003` | error | NFR | 适用性取值非法 | `[ERR-NFR-003] NFR 适用性取值非法（必须为 适用/不适用）：{detail}` |
+| `ERR-NFR-004` | error | NFR | 不适用行缺影响面/依据/反证或占位/过短 | `[ERR-NFR-004] NFR 不适用行缺影响面/依据/反证或为占位/空泛/过短：{detail}` |
+| `ERR-NFR-005` | error | NFR | 依据引用缺失或不可核查 | `[ERR-NFR-005] NFR 依据引用缺失或不可核查：{detail}` |
+| `ERR-NFR-006` | error | NFR | 适用行与指标表矛盾/零适用却列指标 | `[ERR-NFR-006] NFR 适用行与指标表矛盾（适用行缺指标/不适用行有指标/零适用却列指标）：{detail}` |
+| `ERR-NFR-007` | error | NFR | 适用行缺优先级/非法优先级/不适用行填优先级/未确认阈值与级别 | `[ERR-NFR-007] NFR 优先级/阈值确认不合规：{detail}` |
+| `ERR-NFR-008` | error | NFR | 预检命中却判不适用且未给机制级理由 | `[ERR-NFR-008] 需求特征预检命中但判不适用且未给机制级理由：{detail}` |
+| `ERR-NFR-009` | error | NFR | 零适用结论不成立（挑战未覆盖 16 类/有 overturned/未显式确认） | `[ERR-NFR-009] 零适用 NFR 结论不成立：{detail}` |
+| `ERR-NFR-010` | error | NFR | NFR 挑战记录非法/不完整 | `[ERR-NFR-010] NFR 挑战记录非法/不完整：{detail}` |
+| `ERR-NFR-011` | error | NFR | NFR 适用性记录绑定失效 | `[ERR-NFR-011] NFR 适用性记录已失效（绑定哈希/版本/模式不一致）：{detail}` |
+| `ERR-NFR-012` | error | NFR | 设计与 NFR 适用性结论不一致 | `[ERR-NFR-012] 设计与 NFR 适用性结论不一致：{detail}` |
+| `ERR-NFR-013` | error | NFR | 测试计划/报告与 NFR 适用性结论不符 | `[ERR-NFR-013] 测试计划/报告与 NFR 适用性结论不符：{detail}` |
+| `ERR-NFR-014` | error | NFR | 预检新命中导致已确认 NFR 结论失效 | `[ERR-NFR-014] 预检新命中导致已确认 NFR 结论失效，请走 CR 重新确认：{detail}` |
+| `ERR-NFR-015` | error | NFR | 试点/抽样配置非法或未批准 | `[ERR-NFR-015] 试点/抽样配置非法或报告未获批准：{detail}` |
+| `ERR-NFR-016` | error | NFR | sampled 档案抽样/确认覆盖不足 | `[ERR-NFR-016] sampled 档案抽样/确认覆盖不足：{detail}` |
+| `ERR-NFR-017` | error | NFR | 成本评估报告缺失/未获独立评审与真人确认 | `[ERR-NFR-017] 成本评估报告缺失/未获独立评审与真人确认：{detail}` |
+| `ERR-CFG-020` | error | CFG | 配置值非法（testDesignIsolation/nfrApplicability 等） | `[ERR-CFG-020] 配置值非法：{detail}` |
 | `ERR-GEN-001` | error | GEN | 通用校验错误（迁移期未标注码的遗留错误） | `校验错误：{message}` |

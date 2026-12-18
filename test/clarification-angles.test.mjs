@@ -22,7 +22,7 @@ import {
 } from "../lib/constants.js";
 import { validateClarification, validateSimpleDesign } from "../lib/validation.js";
 import { personaFor } from "../roles.js";
-import { clarificationMd, feasibilityMd, seedTechStackConfirmation } from "./fixtures.mjs";
+import { clarificationMd, feasibilityMd, seedTechStackConfirmation, nfrApprovalExtras, NFR_FIXTURE_INAPPLICABLE } from "./fixtures.mjs";
 
 const lead = { agent: "req-lead", sessionID: "ses_angles_lead" };
 const clarifier = { agent: "req-clarifier", sessionID: "ses_angles_clarifier" };
@@ -244,6 +244,7 @@ test("review checklists cover CL-12/SM-08 and reject a submission that omits CL-
     summary: "范围、验收、NFR、技术栈与澄清角度覆盖均已核对。",
     feasibilityConfirmed: true,
     checklist: complete,
+    ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
   });
   assert.match(result, /approved/);
 

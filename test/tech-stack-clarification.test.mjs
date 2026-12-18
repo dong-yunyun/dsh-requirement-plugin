@@ -25,7 +25,7 @@ import {
 } from "../lib/constants.js";
 import { validateClarification, validateSimpleDesign } from "../lib/validation.js";
 import { personaFor } from "../roles.js";
-import { clarificationMd, feasibilityMd, seedTechStackConfirmation } from "./fixtures.mjs";
+import { clarificationMd, feasibilityMd, seedTechStackConfirmation, nfrApprovalExtras, NFR_FIXTURE_INAPPLICABLE } from "./fixtures.mjs";
 
 const lead = { agent: "req-lead", sessionID: "ses_techstack_lead" };
 const clarifier = { agent: "req-clarifier", sessionID: "ses_techstack_clarifier" };
@@ -206,7 +206,7 @@ test("the simple-design template records the confirmed stack in §1.1 and constr
   assert.match(template, /以 §1\.1「技术栈（需求提出人确认）」为准/);
   // Still a lightweight template.
   assert.ok(
-    template.split("\n").length <= 200,
+    template.split("\n").length <= 240,
     `simple-design template must stay lightweight (${template.split("\n").length} lines)`,
   );
 });
@@ -296,7 +296,7 @@ test("the clarification and simple-review checklists gain the tech-stack items",
   // The reviewer brief carries the new item, so the reviewer can actually cover it.
   const simpleState = save({ ...stateFor(makeDir()), mode: "simple", stage: "simple_review" });
   assert.match(service.briefText(simpleState, "req-quality-reviewer"), /\[SM-07\]/);
-  assert.match(STAGE_BRIEFS.simple_review, /SM-01\.\.SM-16/);
+  assert.match(STAGE_BRIEFS.simple_review, /SM-01\.\.SM-18/);
 });
 
 test("a review submission covers CL-11 and rejects a checklist that omits it", async () => {
@@ -333,6 +333,7 @@ test("a review submission covers CL-11 and rejects a checklist that omits it", a
     summary: "范围、验收、NFR、可行性与技术栈确认均已核对。",
     feasibilityConfirmed: true,
     checklist: complete,
+    ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
   });
   assert.match(result, /approved/);
 

@@ -7,7 +7,7 @@ import path from "node:path";
 
 import * as service from "../lib/service/index.js";
 import { loadState, saveState } from "../lib/store.js";
-import { clarificationMd, feasibilityMd, seedTechStackConfirmation } from "./fixtures.mjs";
+import { clarificationMd, feasibilityMd, seedTechStackConfirmation, nfrApprovalExtras, NFR_FIXTURE_INAPPLICABLE } from "./fixtures.mjs";
 import { developmentState } from "./gate-fixtures.mjs";
 import { v2State } from "./structured-fixtures.mjs";
 import { checklistForStage } from "../lib/constants.js";
@@ -86,6 +86,7 @@ test("qa.md change after fetching invalidates the delivered material (digest re-
         summary: "取页后材料变化后仍提交。",
         feasibilityConfirmed: true,
         checklist: checklist(),
+        ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
       }),
     /ERR-REV-060/,
   );
@@ -98,6 +99,7 @@ test("qa.md change after fetching invalidates the delivered material (digest re-
     summary: "重新取材料后提交。",
     feasibilityConfirmed: true,
     checklist: checklist(),
+        ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
   });
   assert.match(ok, /approved/);
 });
@@ -131,6 +133,7 @@ test("accepted-items/escalation change after fetching invalidates material even 
         summary: "材料已变化。",
         feasibilityConfirmed: true,
         checklist: checklist(),
+        ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
       }),
     /ERR-REV-060/,
   );
@@ -142,6 +145,7 @@ test("accepted-items/escalation change after fetching invalidates material even 
     summary: "重新取材料后通过。",
     feasibilityConfirmed: true,
     checklist: checklist(),
+        ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
   });
   assert.match(ok, /approved/);
 });
@@ -196,6 +200,7 @@ test("delivery records carry materialVersion/packetVersion/questionsRevision; st
         summary: "缺第 1 页。",
         feasibilityConfirmed: true,
         checklist: checklist(),
+        ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
       }),
     /没有取完|缺第 1 页/,
   );

@@ -42,7 +42,8 @@ import {
 } from "../config-check.js";
 import { probeConfiguredCommands } from "../command-probe.js";
 import type { CommandProbeResult } from "../types.js";
-import { nfrIndicatorsFor } from "../gates.js";
+import { nfrEvidenceIndicatorsFor } from "../gates.js";
+import { tcIdMatches } from "../test-tc-map.js";
 import { redactSecrets } from "../redact.js";
 import type { VerificationCommandName } from "../types.js";
 import {
@@ -1132,7 +1133,7 @@ export function targetCovers(targets: string[], required: string): boolean {
     const rawTarget = target.trim().replace(/\\/g, "/");
     const value = normalizeTarget(target);
     if (!value) return false;
-    if (wantTc) return /^TC-\d{3}$/i.test(rawTarget.trim()) && rawTarget.trim().toUpperCase() === wantTc;
+    if (wantTc) return tcIdMatches(rawTarget.toUpperCase(), wantTc);
     if (value === want) return true;
     const isDirectory = rawTarget.endsWith("/");
     if (isDirectory && want.startsWith(`${value}/`)) return true;
@@ -1328,7 +1329,7 @@ export function defectRequiresNfrEvidence(
   defect: Pick<Defect, "touchesExecutionPath">,
 ): boolean {
   if (defect.touchesExecutionPath === true) return true;
-  return nfrIndicatorsFor(state).length > 0;
+  return nfrEvidenceIndicatorsFor(state).length > 0;
 }
 
 /**

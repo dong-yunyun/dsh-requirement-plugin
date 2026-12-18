@@ -605,7 +605,7 @@
 
 ### 44. 现有 `req-tester` 的隔离 assignment 与设计侧材料通道（P0，2026-12-18 新增；2026-12-18 评审修订）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（第 2B-3B 组：req_test_basis / req_test_design / 隔离 assignment 工具层策略与 fail-closed / 冻结切换；真实 Host 运行时端到端以 fake runtime + 生命周期测试验证，真实 Host 集成留待运行环境验证）
 - 问题/目标：`test_design` 当前作者是 `req-tester`（`engineer` 能力面，有文件/搜索/shell 工具），测试设计阶段可读源码、dev-report、git diff、证据；`src/service/common.ts` 指令还允许“可以先看全部材料”；阶段顺序在 `code_review` 之后，测试计划无法证明是在实现之前、仅依据设计形成的（I5）。**2026-12-18 最新评审修订：不新增角色/预设**（`roles.js`/`cordis.patch.yml` 的 preset 数与角色清单不变），改为复用现有 `req-tester` 的**隔离 assignment（design-isolation）**：`test_design` 的 design-isolation assignment 只接触设计侧材料（`req_test_basis`）、输出 `test-plan`；随后同一 `req-tester` 以普通测试实现 assignment 读取冻结计划与代码、编写测试并执行测试；`test_design` 按 assignment（阶段+子阶段：design-isolation / test-implementation）解析作者与工具范围，`stageAuthorFor` 仍解析到 `req-tester`（结合 assignment 判定）。**assignment 级隔离必须由可执行机制强制**：Host assignment-scoped 工具 allowlist/能力收口（隔离 assignment 会话不暴露文件/搜索/shell/提问/子代理等工具），或无法访问真实仓库的隔离沙箱 workspace；**仅提示词/简报隔离不接受**；若 Host/环境无法提供可验证隔离，必须 fail-closed 阻断并提示升级，不得假装隔离。新增设计侧材料工具 `req_test_basis`（分页、整数 `part`、`pageChars` 固定并记录、完整投递 `digest`/`basisHash`/`partsRead` 写入 state，证明隔离 assignment 中的 `req-tester` 看到的确切设计输入）；`req_brief`/`relevantArtifacts`/`statusText`/banner/persona 同步；删除“可以先看全部材料”指令；`req_artifact(test-plan)` 在 design-isolation assignment 阶段仅该隔离 assignment 的 `req-tester` 可提交，普通测试实现 assignment / 越权提交被拒。
 - 修复要求（与设计 §3.1 一致）：
   - 材料只含设计侧：`requirement.md`、`qa.md`、`feasibility.md`、`clarification.md`/`design-p1.md`/`design-p2.md`（或 `design-simple.md`）、设计条目注册表、设计测试点目录（TDP）、验收口径语义、NFR、契约/UI 元素、约束继承、范围外、技术栈、设计冻结状态、最近重开说明；**明确排除**源码、测试代码、git diff、`dev-report.md`、`agents-guide.md`/`AGENTS.md`、evidence 日志/`EV-`、`test-report.md`、缺陷记录、代码目录实际内容/文件清单、`state.json`/`events.jsonl` 原文；构建后断言排除集不泄露真实内容。
@@ -621,7 +621,7 @@
 
 ### 45. 设计驱动测试点目录与强 oracle 校验（P0，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（第 2B-3B 组：TDP 目录、强 oracle 校验、计划 9 列/设计依据/覆盖/空泛覆盖、设计可测性检查项与模板）
 - 问题/目标：设计注册表只有条目 ID/引用，没有 NFR/验收口径语义/状态迁移/异常边界/交付文件等可测试语义；`validateTestPlan` 的覆盖/存在性/契约检查只校验 ID 引用与单元格长度，`预期=通过` 也能过；无法机械拒绝空泛 TC 与占位 oracle（I8）。新增 `src/test-points.ts` 的 `TestDesignPoint`（`TDP-NNN`，字段 `id, kind, sourceEntryIds, designStatement, observableOracle, boundaryOrNegative, evidenceMode, priority, sourceSection`；kind 含 `acceptance`/`acceptance-semantics`/`contract`(IF/FIELD/FRAME/UI)/`state-transition`/`error-boundary`/`nfr`/`delivery-file`）与确定性目录；`src/oracle-validate.ts` 强 oracle 校验；test-plan/test-plan-simple 的 TC 表新增 `设计测试点`、`正向 oracle`、`反向/边界 oracle`、`证据模式` 列与 §1 设计依据/摘要；每个 TDP 至少 1 个 TC、空泛覆盖/复制 TC 机械拒绝；设计阶段新增可测性检查项 CL-17/P1-14/P2-14/SM-15 与可测性校验（enforced），不可判定项在设计评审阻断或升级。
 - 修复要求（与设计 §3.2 一致）：
   - 抽取规则确定性：REQ 验收标准 → acceptance；验收口径语义逐条 → acceptance-semantics（四项占位/缺失 error）；IF/FIELD/FRAME/UI → contract（含生产端→传输帧→消费端/映射）；状态矩阵/状态转移表行 → state-transition（“无状态”须给理由）；IF 错误码与异常/错误/边界表 → error-boundary；适用 NFR 行 → nfr（H2 后 `nfrId=NFR-NNN`+`sourceEntryIds=[NFR-NNN]`，未引入前按行文本+类别+归属；零适用 NFR 合法，H3）；注册表 `files` → delivery-file；TDP 按固定 kind 顺序/来源顺序分配，`digest` 确定；生成错误（缺列/畸形/占位/不可测）catalog error `ERR-TEST-022`，enforced 下 fail-closed，legacy 不生成/不校验。
@@ -637,7 +637,7 @@
 
 ### 46. 测试计划冻结与测试实现分离（P0，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（第 2B-3B 组：计划冻结、实现 assignment 禁止改计划、reopen_plan、CR 清空、冻结一致性门禁、SUP 补充用例）
 - 问题/目标：`test_design` 没有冻结时点，同一 `req-tester` 在看实现后写/改计划，`test_code_review` 只校验当前哈希；测试实现与测试设计耦合，无法证明计划先于实现（I5/I6）。在 `test_design` 内拆 `plan`/`implementation` 子阶段（不新增 Stage/评审阶段/角色/preset）：plan 即 design-isolation assignment，仅隔离 assignment 的 `req-tester` 可提交 `test-plan`，提交即冻结并切 implementation；implementation 即同一 `req-tester` 的测试实现 assignment，按冻结计划写测试代码；冻结字段 `testDesignPhase`、`testPlanFrozenHash/At/By/Version/BasisHash/CatalogDigest/TdpIds/TcIds`、`testPlanReopens`、`testBasisDeliveries`；隔离 assignment 记录（`assignmentId`/`toolPolicy`/输入 digest/时间）入 state/事件；`test_design`/`test_code_review`/`testing`/`ga_analysis` 门禁校验冻结一致性；测试计划需变更时 lead 用新工具 `req_test_design(reopen_plan, reason)` 重新进入 plan（重开隔离 assignment，旧冻结/旧评审因哈希变化失效，须重新评审）；实现 assignment 不得改冻结 TC，新场景只在 test-report 的 append-only `实现补充用例`（`SUP-NNN`，含来源/关联 TDP 或设计条目/结果/证据）登记，不得替代/删除/弱化冻结 TC；旧 state 无隔离/冻结记录按 legacy 兼容。
 - 修复要求（与设计 §3.3 一致）：
   - 状态与作者解析：`RequirementState` 新增可选字段（缺失=`legacy`）；`createRequirementState` 对新建需求写 `testDesignIsolation: "enforced"`（配置 `testDesignIsolation` 默认 enforced，非法值 `ERR-CFG-020`，不提供 AI 降级开关）；`stageAuthorFor`/`stageAssignmentFor`/`testDesignPhaseFor`/`testDesignIsolationEnforced` 放 `src/constants.ts`；全部 `STAGE_META[stage].author` 使用点（`clarify.ts`、`common.ts`、`review.ts`、`dev.ts`、`create.ts`、`index.js`）改用 assignment 解析（`stageAuthorFor` 仍返回 `req-tester`，结合 design-isolation / test-implementation assignment 判定，不引入新角色）；`allowedArtifacts("test_design")` enforced plan=`["test-plan"]`、implementation=`[]`；`testing` 移除 `test-plan`（改计划走 reopen）；`assertStageAuthor`/`artifactAction` 按 assignment/子阶段拒绝并给 `ERR-TEST-020`；隔离 assignment 记录（`assignmentId`/`toolPolicy`/输入 digest/时间）入 state/事件，旧 state 无记录按 legacy 兼容。
@@ -654,7 +654,7 @@
 
 ### 47. TC 身份贯穿测试代码与执行证据（P0，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（第 2B-3B 组：test-tc-map 扫描/TC-ID 精确匹配、test-evidence 严格结论/EV 映射/SUP 校验；red-green 接口沿用后续项）
 - 问题/目标：冻结计划的 TC 与测试代码/执行结果没有稳定身份映射；test-report「计划 vs 实际执行」的 EV 只校验 `EV-\d{3}` 编号格式，不校验 EV 是否存在、非 baseline、exit=0、当前代码指纹、能否映射该 TC（I1）；`targetCovers` 双向子串使 `TC-0010` 误覆盖 `TC-001`（E4）；最终结论用 `/PASS|通过/` 子串判定，“未通过”也会通过（A4）。新增 `src/test-tc-map.ts`（扫描测试代码中的 `TC-ID` 稳定映射，输出 TC→文件/测试名，支持常见框架的测试名/describe/函数名/注释/`tc-map.json`，精确 token 匹配，缺映射/孤儿/一测试多 TC/扫描截断 fail-closed）与 `src/test-evidence.ts`（`testCaseEvidenceBlockers`：每个冻结 TC 最终状态只能是有效执行通过/失败阻断/未执行且有已接受升级；EV 有效性与结构化或人工映射；`evidenceMapsTc` 复用 OPT-07 `ParsedEvidence`；最终结论严格枚举并由结构化结果推导）；存在性/负向 TC 的计划与证据须能证明实现缺失时失败（与 I7 联动）。
 - 修复要求（与设计 §3.4 一致）：
   - 映射约定写入计划/报告模板、简报、AGENTS 模板与 TR-09：测试名/describe/函数名/紧邻注释含 `TC-xxx`（pytest `test_tc_001_`、Go `TestTC001` 等），或 `test/tc-map.json`；扫描器跳过缓存/产物目录、限制文件数/大小；`tcIdMatches` 精确 token（`(?<![A-Za-z0-9])TC-001(?!\d)`），复用替换 `dev.ts` 的 `targetCovers` 双向子串（与第 34 项修复同一匹配器，不并存两套）。
@@ -670,7 +670,7 @@
 
 ### 48. 测试代码评审/模板/指令/检查项补强（P1，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（第 2B-3B 组：TS-23/24/25、TR-08/09、brief/persona 同步、test_code_review 材料含冻结计划/TDP/TC 映射）
 - 问题/目标：CHECKLISTS 缺“测试来自设计/非实现镜像/未弱化冻结 TC/TC 映射完整”专条；test-code-review 检查项 TR-01～TR-07 没有“忠实实现冻结计划与设计 oracle、无实现镜像/弱断言/删除冻结 TC”（TR-08）与“TC-ID 映射完整”（TR-09）；模板缺设计依据/正反向 oracle/证据模式/证据映射说明/实现补充用例；test-code-review 材料未展示冻结计划信息、TDP 目录、TDP→TC 覆盖与 TC 映射；简报/persona/文档范围文字需同步（`TS-01..TS-24`、`TR-01..TR-09`、`CL-01..CL-17`、`P1-01..P1-14`、`P2-01..P2-14`、`SM-01..SM-15`）。评审材料保持“按冻结计划审、不按实现审”，不得给 dev-report/实现解释。
 - 修复要求（与设计 §3.5 一致）：
   - CHECKLISTS 新增：CL-17（澄清验收/验收口径可观察可判定、可生成 TDP）、P1-14（REQ/FP/TP 与状态/异常/边界可观察可判定、可解析为 TDP）、P2-14（IF/FIELD/FRAME/UI/MOD 交付文件可验证、TDP 生成无错误）、SM-15（简易合并同口径）、TS-23（隔离 assignment 的 `req-tester` 仅依据 `req_test_basis` 设计、TDP 全覆盖、强 oracle 非占位非实现镜像、设计依据摘要）、TS-24（冻结计划未被实现者修改、按冻结计划实现、补充用例 `SUP-NNN` 规范不替代冻结 TC、冻结 TC 有有效 EV）、TR-08（测试忠实实现冻结计划与设计 oracle、无实现镜像/弱断言/删除冻结 TC、补充用例标注）、TR-09（TC-ID 映射完整、无孤儿/一测试多 TC、与报告/结构化结果一致）；全部 brief/persona/范围文字同步上述新编号（`TS-01..TS-24`、`TR-01..TR-09` 等）。
@@ -702,7 +702,7 @@
 
 ### 50. NFR 零适用必须可挑战（P1，2026-12-18 新增；第三轮 H3）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（第 2B-3B 组：16 类适用性表、预检、独立挑战与确认、绑定/失效、门禁/证据边界、成本评估事件与试点/报告校验；实验起按新规则执行，go/no-go 由评审/真人确认）
 - 问题/目标：当前标准模式 NFR 表强制 ≥8 行/≥6 类、简易模式 ≥4 行/≥4 类，且两者都强制至少一个适用指标（`src/validation.ts:1382-1390`、`:2077-2085`），会诱导纯本地/低风险需求编造无意义 NFR 并进一步制造 nfr 证据；「不适用」行理由只需 ≥2 字（`:1360-1366`），没有影响面、可核查依据与反证条件，也没有独立评审挑战。「不适用」不能靠省略或静默放宽。用户确认：允许零适用，但必须是 16 类逐类判定、每行有影响面/依据/反证触发条件、经独立评审人逐类挑战且全部 upheld 并结构化确认的结论，绑定交付件哈希/版本，变化即失效重评。**2026-12-18 最新评审确认：上述核心口径保留不变；实施前须单独完成独立成本评估（见修复要求 8），评估结果决定实现深度/交互形态，未经再次确认不得取消核心原则或弱化为免挑战。**
 - 修复要求：按设计文档实施——
   1. 16 个标准 NFR 类别逐行适用性审查表（标准与简易模式都 16 行齐全）；不适用行必须有影响面（为何该风险面客观不存在）、可核查依据引用（REQ/范围外/技术栈/设计文件/运行方式/ANG 等）、反证/再评估触发条件；占位（无/暂无/不需要/不涉及/待定等）或过短空泛理由 error；适用行需指标/目标/测量/证据模式/优先级（`release-blocker`/`required`/`observational`，阈值与级别由需求提出人/评审确认，设计者不得自填）。

@@ -24,7 +24,7 @@ import {
   validateP1,
   validateSimpleDesign,
 } from "../lib/validation.js";
-import { clarificationMd, feasibilityMd, seedTechStackConfirmation } from "./fixtures.mjs";
+import { clarificationMd, feasibilityMd, seedTechStackConfirmation, nfrApprovalExtras, NFR_FIXTURE_INAPPLICABLE } from "./fixtures.mjs";
 
 const lead = { agent: "req-lead", sessionID: "ses_scope_lead" };
 const clarifier = { agent: "req-clarifier", sessionID: "ses_scope_clarifier" };
@@ -330,6 +330,7 @@ test("reviewSubmit requires CL-13 and accepts a complete checklist", async () =>
     summary: "范围、验收、NFR、技术栈、澄清角度与范围框定均已核对。",
     feasibilityConfirmed: true,
     checklist: complete,
+    ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
   });
   assert.match(result, /approved/);
   const stored = loadState(project, id).reviews
@@ -434,6 +435,7 @@ test("review requires CL-14 and SM-10 (simple review accepts SM-10)", async () =
     summary: "范围、验收、范围框定与逐角度不做项均已核对。",
     feasibilityConfirmed: true,
     checklist: complete,
+    ...nfrApprovalExtras(NFR_FIXTURE_INAPPLICABLE),
   });
   assert.match(result, /approved/);
 });
