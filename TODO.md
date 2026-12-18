@@ -802,7 +802,7 @@
 
 ### 57. 独立验证与高风险上线后闭环（P1，H8，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 3A 组）。实现位置：`src/types.ts`（`Evidence.runBy`/`execution`/`environment`/`environmentHash`）、`src/service/dev.ts`（`req_verify` 记录 runBy/执行上下文/环境）、`src/nfr-evidence.ts`（`independentVerificationBlockers`：release-blocker 自动化 NFR 仅开发/未知角色证据缺测试独立复测阻断 `ERR-NFR-055`，报告「仅证据汇总」须声明裁剪范围/残余风险/`evidence-summary` 精确接受/`state.verificationSummary` 一致，且不得同时声称「独立验证通过」`ERR-NFR-056`；`postReleaseRequired`/`postReleaseBlockers`：高风险可靠性/性能/兼容性 release-blocker NFR 的 GA 文档须有「上线后监控与回滚」含监控指标/告警阈值/观察期/回滚条件 `ERR-NFR-057`，低风险不强制，可按 `post-release:<nfr>` 接受）、`src/gates.ts`（`independentVerificationBlockers` 接入 testing/ga 门禁）、`src/service/ga.ts`（GA 独立验证与上线后监控/回滚校验）、`src/validation.ts`（test-report 独立验证校验）；测试：`test/nfr-plan-evidence.test.mjs`（仅开发证据未标记/缺授权阻断、有授权+残余风险通过、仅证据汇总声称独立验证通过阻断、GA 高风险缺章节/字段阻断、低风险不强制、接受后放行）。
 - 问题/目标：`Evidence` 无 `runBy/environment` 字段（`src/types.ts:200-218`），无法区分开发自测与测试角色独立复测；GA 对高关键指标缺少上线后监控/告警/观察期/回滚条件。
 - 修复要求：
   - `Evidence` 增加 `runBy`（角色/会话）、执行环境（environmentHash/环境摘要）与执行上下文（阶段/批次/是否复跑）字段；`req_verify` 记录执行者。
@@ -852,7 +852,7 @@
 
 ### 61. 可执行 TC 清单与代码/结果双向映射（P1，I6，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（已落地部分：TC-ID 精确匹配与测试代码扫描 `src/test-tc-map.ts`（`tcIdMatches`/`scanTestTcMapping`/`testTcMappingBlockers`，缺映射/孤儿/一测试多 TC/截断 fail-closed，经 `src/gates.ts`、`src/service/review.ts` 接入，见第 47 项）；测试计划 TC 表 9 列（设计测试点/正向 oracle/反向·边界 oracle/证据模式/前置/步骤/优先级，`spec/templates/test-plan*.md`，见第 46 项）；TC↔EV 一一对应与严格结果枚举（`src/test-evidence.ts` `testCaseEvidenceBlockers`，见第 58 项）；JUnit/JSON/TAP 结构化结果适配器（`src/evidence-adapters.ts`，见第 25 项）。剩余：TC 表未单列「测试文件 + 测试名」，计划↔代码双向无孤儿校验以测试代码扫描为准而非计划声明执行位置；未新增独立「可执行 TC 清单」交付件/模板。
 - 问题/目标：TC 与测试代码/执行结果没有稳定身份映射，计划、测试代码、结构化结果使用不同身份；OPT-07 结构化结果找不到 TC 只 warning，无法证明“这个 TC 在这份代码上确实运行并产生了符合预期的结果”。
 - 修复要求：
   - 可执行 TC 清单：每个 TC 至少含 `TC-ID | 设计/NFR 条目 | 测试文件 + 测试名 | 级别 | 风险/优先级 | 前置与数据 | 操作 | 正向 oracle | 反向 oracle | 证据模式`（与第 45 项 TDP/强 oracle 列对齐，不重复两套）。
