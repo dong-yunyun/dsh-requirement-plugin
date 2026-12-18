@@ -76,13 +76,28 @@ test("observations can be submitted with an approved review and block advancemen
   assert.equal(observation.ownerRole, "req-developer");
   assert.equal(observation.ownerStage, "development");
 
-  // Non-blocking: review approval succeeded, but advancement is blocked.
+  // Non-blocking: review approval succeeded. The observation's ownerStage is still ahead
+  // (development), so advancing simple_review -> development is allowed (carried forward).
   assert.equal(state.reviews[0].status, "approved");
   let check = canAdvance(state);
   assert.ok(
-    check.blockers.some((item) => item.includes("OBS-001") && item.includes("未处置")),
-    check.blockers.join(" | "),
+    check.blockers.every((item) => !item.includes("OBS-001")),
+    `a future ownerStage must not block the advance to that stage: ${check.blockers.join(" | ")}`,
   );
+
+  // Once the requirement reaches the owner stage, leaving it is blocked until disposed.
+  const atOwner = loadState(project.state.controlDir, id);
+  atOwner.stage = "development";
+  saveState(atOwner);
+  const ownerCheck = canAdvance(loadState(project.state.controlDir, id));
+  assert.ok(
+    ownerCheck.blockers.some((item) => item.includes("OBS-001") && item.includes("未处置")),
+    `ownerStage=development must block leaving development: ${ownerCheck.blockers.join(" | ")}`,
+  );
+  const restored = loadState(project.state.controlDir, id);
+  restored.stage = "simple_review";
+  saveState(restored);
+  state = restored;
 
   // Review material lists the observation for later reviewers.
   const material = service.buildReviewMaterial(
@@ -142,4 +157,101 @@ test("a review without observations leaves the advancement gate untouched", () =
   state.stage = "simple_review";
   const check = canAdvance(state);
   assert.ok(check.blockers.every((item) => !item.includes("非阻塞评审观察")));
+});
+
+test("ownerStage missing/current blocks now; a disposed observation never blocks; legacy observations still load", () => {
+  const fixture = developmentState();
+  const state = fixture.state;
+  state.stage = "simple_review";
+  state.reviews = [
+    {
+      stage: "simple_review",
+      round: 1,
+      artifactKind: "simple-design",
+      artifactHash: "hash",
+      requiredReviewers: ["req-quality-reviewer"],
+      submissions: [],
+      findings: [],
+      observations: [
+        {
+          id: "OBS-001",
+          stage: "simple_review",
+          ownerRole: "req-developer",
+          location: "src/core.js:1",
+          description: "无 ownerStage 的旧观察",
+          suggestion: "当前阶段闭环",
+          status: "open",
+          raisedBy: "req-quality-reviewer",
+          raisedAt: new Date().toISOString(),
+        },
+      ],
+      status: "approved",
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+  ];
+  let check = canAdvance(state);
+  assert.ok(
+    check.blockers.some((item) => item.includes("OBS-001") && item.includes("未处置")),
+    "missing ownerStage closes in the current stage",
+  );
+
+  // ownerStage = current stage also blocks now.
+  state.reviews[0].observations[0].ownerStage = "simple_review";
+  check = canAdvance(state);
+  assert.ok(check.blockers.some((item) => item.includes("OBS-001") && item.includes("未处置")));
+
+  // Disposed observations never block.
+  state.reviews[0].observations[0].status = "disposed";
+  state.reviews[0].observations[0].disposition = "已完成";
+  check = canAdvance(state);
+  assert.ok(check.blockers.every((item) => !item.includes("OBS-001")));
+});
+
+test("a future ownerStage=testing allows advancing through intervening stages and blocks leaving testing", () => {
+  const fixture = developmentState();
+  const state = fixture.state;
+  state.stage = "development";
+  state.reviews = [
+    {
+      stage: "simple_review",
+      round: 1,
+      artifactKind: "simple-design",
+      artifactHash: "hash",
+      requiredReviewers: ["req-quality-reviewer"],
+      submissions: [],
+      findings: [],
+      observations: [
+        {
+          id: "OBS-009",
+          stage: "simple_review",
+          ownerRole: "req-tester",
+          ownerStage: "testing",
+          location: "tests/app.test.js:1",
+          description: "承接到测试阶段",
+          suggestion: "在 testing 处置",
+          status: "open",
+          raisedBy: "req-quality-reviewer",
+          raisedAt: new Date().toISOString(),
+        },
+      ],
+      status: "approved",
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+  ];
+  for (const stage of ["development", "code_review", "test_design", "test_code_review"]) {
+    state.stage = stage;
+    const check = canAdvance(state);
+    assert.ok(
+      check.blockers.every((item) => !item.includes("OBS-009")),
+      `ownerStage=testing must not block at ${stage}: ${check.blockers.join(" | ")}`,
+    );
+  }
+  state.stage = "testing";
+  const check = canAdvance(state);
+  assert.ok(
+    check.blockers.some((item) => item.includes("OBS-009") && item.includes("未处置")),
+    `leaving testing must be blocked while OBS-009 is open: ${check.blockers.join(" | ")}`,
+  );
 });

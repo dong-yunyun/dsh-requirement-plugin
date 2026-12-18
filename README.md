@@ -238,16 +238,21 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   生产端→传输帧→消费端断言且引用已有 TC（「不适用：无接口/帧/界面字段」只在无契约项时允许）；
   REQ/FP/TP/TC 全覆盖、无孤儿引用、重复/计数复算与编号格式（3 位数字）均为 error（IMP-0024）。
   仅测构造函数/纯函数不算契约覆盖。
-- **test-report 强制章节**：`## 7. 计划 vs 实际执行`（列出测试计划全部 TC 的计划/实际结果与证据 ID，
-  且与「用例结果」一致）、`## 8. 未覆盖/未自动化条目`。未执行/未覆盖/未自动化/人工走查/无法测量条目必须
-  逐行带 `升级ID`（ESC-xxx），且该升级已 `resolved` 并在结构化 `acceptedItems` 中明确接受该项
-  （`req_escalate(action="resolve", acceptedItems=[...])`），否则 `validateTestReport` error，
-  `testing`/`ga_analysis` 门禁阻断；报告其他位置的「未自动化/人工走查/无法测量/无浏览器/人工确认」风险行
-  同样必须指向已接受升级，不能只写进风险放行。旧 state 中无 `acceptedItems` 的已解决升级不视为接受任何条目。
-- **评审材料与 GA**：`req_review_input` 材料新增「已接受的升级与豁免（真人裁决）」表（展示 ESC、裁决与
-  `acceptedItems`）；`test_code_review` 材料带「测试设计评审依据（设计清单）」，且 `reviewSubmit` 会先行
-  校验 test-plan 的设计条目覆盖/存在性/契约接线/风险升级（不通过不允许进入评审）。`ga.md` 新增
-  「已接受的升级与豁免」节，已接受风险进入后续验收判断。
+- **test-report 强制章节**：`## 7. 计划 vs 实际执行`（表头含 `TC | 计划 | 实际结果 | 证据ID | 升级ID | 接受项键`，
+  列出测试计划全部 TC 的计划/实际结果与证据 ID，且与「用例结果」一致）、`## 8. 未覆盖/未自动化条目`（表头含
+  `条目 | 类别/原因 | 升级ID | 接受项键 | 接受结论`）。未执行/未覆盖/未自动化/人工走查/无法测量条目必须逐行带
+  `升级ID`（ESC-xxx）与 `接受项键`（精确键：ID/路径/命名空间/label，全等禁止子串；通配仅显式 `*`/`全部`），
+  且该升级已 `resolved` 并在 `acceptedItems` 中精确接受该键（`req_escalate(action="resolve", acceptedItems=[...])`；
+  未执行 TC 须在 `接受项键` 精确含该 TC-ID），否则 `validateTestReport` error（`ERR-ESC-001/002/004`，附可接受键
+  清单与示例），`testing`/`ga_analysis` 门禁阻断；报告其他位置的「未自动化/人工走查/无法测量/无浏览器/人工确认」
+  风险行必须同行写 `升级ID` 与 `接受项键：<keys>`（或紧凑 `ESC-001[TC-001]`），不能只写正文放行。新需求
+  （`escalationRefMode="structured"`）缺键报 `ERR-ESC-002`；旧需求/旧文档（legacy）允许从条目、约束或 ESC 前短语
+  推导精确键并发 warning，匹配规则一致（`decision` 自由文本与子串永不参与）。旧 state 中无 `acceptedItems` 的
+  已解决升级不视为接受任何条目。
+- **评审材料与 GA**：`req_review_input` 材料新增「已接受的升级与豁免（真人裁决）」表（展示 ESC、裁决、
+  `acceptedItems` 与 canonical「接受项键」）；`req_status` 展示升级与接受键；`test_code_review` 材料带「测试设计
+  评审依据（设计清单）」，且 `reviewSubmit` 会先行校验 test-plan 的设计条目覆盖/存在性/契约接线/风险升级（不通过
+  不允许进入评审）。`ga.md` 新增「已接受的升级与豁免」节（含 canonical 接受键），已接受风险进入后续验收判断。
 - **检查项**：测试清单追加 **TS-14**（覆盖矩阵齐备、缺项阻断）、**TS-15**（存在性/负向测试）、
   **TS-16**（计划 vs 实际执行 + 未覆盖项逐条真人接受升级）、**TS-17**（契约接线矩阵）、**TS-18**（界面类交付真实入口冒烟证据）；
   代码评审清单追加 **CR-14**（契约项生产—传输—消费端端到端实现/断言）、**CR-15**（界面冒烟证据）、
@@ -308,21 +313,30 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
 
 ### 评审检视范围（review scope）
 
-- **按阶段解析**（`src/review-scope.ts`）：`code_review` 只检视 base..HEAD 中属于第一方**产品源码交付件**的
-  文件；`test_code_review` 只检视**测试源码交付件**。第三方依赖/工具链缓存（`node_modules/`、`vendor/`、
-  `.rust/`、`third_party/` 等）、锁文件、构建脚本、构建产物、证据目录、文档、过程/结果产物以及不属于本阶段的
-  源码类型一律排除；排除项在评审材料「已排除的第三方/非源码交付件」段落逐项列出路径、类别、数量与原因，
-  不静默省略。`test_code_review` 另给出「产品源码改动（仅路径）」供 TR-03 核对是否修改产品代码。
+- **按阶段解析**（`src/review-scope.ts`）：新需求（workflowVersion=2）`code_review` 的检视目标是 base..HEAD 中
+  第一方**产品源码 + 构建/工具脚本 + 构建/工具配置 + 依赖清单与锁文件**（独立类别 `source/script/config/lockfile`，
+  全部进入 diff 与评审失效指纹，不混为 source）；`test_code_review` 只检视**测试源码交付件**。第三方依赖/
+  工具链缓存（`node_modules/`、`vendor/`、`.rust/`、`.toolchain/`、`.venv/`、`third_party/` 等）、构建产物、
+  证据目录、文档、过程/结果产物一律排除；排除项在评审材料「已排除的第三方/非源码交付件」段落逐项列出路径、
+  类别、数量与原因，不静默省略。旧需求（legacy）保持旧范围（仅产品源码）并给 warning。
+  `test_code_review` 另给出「产品源码改动（仅路径）」供 TR-03 核对是否修改产品代码。
 - **设计交付文件清单白名单**：设计声明的必需交付文件（MOD 路径、界面元素映射文件、交付文件清单）来自
   `design-registry.ts`；`code_review` 中未在清单声明的产品源码改动是**范围蔓延 blocker**（阻断
-  `code_review` 门禁），除非已 `resolved` 的升级在 `acceptedItems` 中明确接受 `scope:<path>`（接受后转为
-  warning）。无设计交付文件清单时（旧夹具/无设计件）不做白名单阻断。
+  `code_review` 门禁），除非已 `resolved` 的升级经统一匹配器接受 `scope:<path>`（接受后转为 warning）。
+  无设计交付文件清单时（旧夹具/无设计件）不做白名单阻断；设计件存在但解析/注册表出错时 **fail-closed**
+  （`reviewScopeBlockers` 报 blocker，材料单列解析错误）。
 - **评审失效与指纹**：`currentReviewHash` 对 `code_review`/`test_code_review` 使用**检视范围指纹**
-  （`reviewScopeFingerprint`，只由范围内文件内容/差异决定）。第三方、证据、锁文件、文档或非本阶段的源码变化
-  **不会**使评审失效；范围内源码变化**一定**使评审失效。证据/全量 `codeFingerprint` 口径保持不变：锁文件、
-  构建脚本变化仍会使测试证据指纹失效，迫使重新验证。
-- **检查项**：代码评审 **CR-17**（检视目标仅当前阶段产品源码，排除项已在材料说明，清单外源码改动已阻断或获
-  `scope:<path>` 接受）；测试代码评审 **TR-07**（检视范围仅测试源码交付件）。简报/persona 同步。
+  （`reviewScopeFingerprint`，只由范围内文件内容/差异决定）。第三方、证据、文档或非本阶段源码变化**不会**使
+  评审失效；范围内文件（含新需求纳入的构建脚本/配置/锁文件）变化**一定**使评审失效。评审材料 diff 用
+  `git diff <base>`，与评审哈希的工作区口径一致。证据/全量 `codeFingerprint` 口径保持不变：锁文件、构建脚本
+  变化仍会使测试证据指纹失效，迫使重新验证。
+- **分支/工作区/HEAD 交付完整性（TODO 33 / J8+N2）**：`req_verify` 入口与锁内复查当前分支必须是需求分支
+  （`ERR-GIT-010`，对 legacy 同样适用）；允许 dirty 运行测试，证据记录 `gitHead`/`gitBranch`/`dirty`。
+  `code_review`/`test_code_review`/`testing`/`ga_analysis`/`ga` 出口与 `req_ga` 统一检查需求分支、工作区干净
+  （`ERR-GIT-011`）以及最新通过证据的 `gitHead`（legacy 回退代码指纹并 warning）与当前代码 HEAD 一致；
+  新需求阻断、legacy 仅 warning；dirty 可跑测试但不可交付。
+- **检查项**：代码评审 **CR-17**（检视目标含新需求构建脚本/配置/锁文件，排除项已在材料说明，清单外源码改动
+  已阻断或获 `scope:<path>` 接受）；测试代码评审 **TR-07**（检视范围仅测试源码交付件）。简报/persona 同步。
 
 ### 缺陷回归分层（layered defect regression）
 
@@ -332,7 +346,12 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   `names` 含 `targeted`）运行 `targeted` 命令：命令中的 `{targets}` 占位替换为经安全处理的目标参数，无占位时
   追加到命令末尾；目标为空或含危险 shell 字符会被拒绝。`targets` 省略且传 `defectId` 时取该缺陷的
   `affectedTests`。证据记录 `kind="targeted"`（局部）或原命令名（`functional`/`test` 为全局语义），可选字段
-  `scope`、`targets`、`defectId`；旧证据/旧 state 缺失 `scope` 时按 `kind` 推断（`functional`/`test` 视为全局）。
+  `scope`、`targets`、`defectId`、`gitHead`、`gitBranch`、`dirty`。全局证据只接受 `functional`/`test`：
+  `scope="global"` 与不兼容的 `names`（如 `lint`/`smoke`/`nfr`/`build`）会被拒绝，且这些命令即使记录 `scope="global"`
+  也不算全局证据；`scope="targeted"` 时 `names` 只能省略或 `["targeted"]`（传入其他命令直接报错）；
+  缺失/未知 kind/scope 的证据不默认视为全局。旧证据缺失 `scope` 时仅 `functional`/`test` 按 `kind` 视为全局。
+  局部回归目标 `/ 受影响测试` 采用精确匹配：TC ID 全等（`TC-001` 不覆盖 `TC-0010`），路径规范化后精确相等或
+  目录边界覆盖（`tests/a/` 覆盖其下测试，相似目录名不互认），禁止双向裸子串。
 - **缺陷影响面**：`req_defect(action="fix")` 接收 `impactScope?: "local" | "global"`、
   `affectedTests?: string[]`、`impactAnalysis?: string`；`impactScope="local"` 时 `affectedTests` 必填且非空；
   旧缺陷缺字段按 `global` 处理。修复状态为 `open`/`fixed` 时再次 `fix` 会刷新 `fixedAt`，开启新一轮。
@@ -352,12 +371,13 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
 
 ### 设计约束继承与验收口径语义（IMP-0017 / IMP-0021）
 
-- **约束继承与新增（IMP-0017，含 IMP-0034）**：`design-p1`、`design-p2`、`simple-design` 模板强制
-  `## 约束继承与新增` 分区表（`约束 | 分类（继承自基线/新增/待定） | 来源/依据`）。分类只能是
+- **约束继承与新增（IMP-0017，含 IMP-0034/TODO 35）**：`design-p1`、`design-p2`、`simple-design` 模板强制
+  `## 约束继承与新增` 分区表（`约束 | 分类（继承自基线/新增/待定） | 来源/依据 | 接受项键`）。分类只能是
   `继承自基线` / `新增` / `待定`；`新增` 必须在来源列写明来源（REQ/ANG/Q-/ESC-/澄清件/提出人确认/基线文档等）
-  或发起澄清；`待定` 项非零须先通过 `req_escalate(action="resolve", acceptedItems=[...])` 获真人裁决
-  （`acceptedItems` 接受该条目，或 `decision` 明确该条目）并在来源列注明 `ESC-xxx`，不得带入下游。
-  校验器对缺章节/缺表/分类非法/新增无来源/待定未获裁决 → error；检查项 **P1-13 / P2-13 / SM-13**。
+  或发起澄清；`待定` 项非零须先通过 `req_escalate(action="resolve", acceptedItems=[...])` 获真人裁决，来源列
+  写出实际 `ESC-NNN` 并在 `接受项键` 列写出精确键（默认约束文本），由该升级 `acceptedItems` 精确接受（禁止
+  子串；`decision` 自由文本不参与匹配；`ESC-` 子串不算 ID），不得带入下游。校验器对缺章节/缺表/分类非法/
+  新增无来源/待定未获裁决 → error（`ERR-ESC-001/002/004`）；检查项 **P1-13 / P2-13 / SM-13**。
 - **验收口径语义（IMP-0021，含 IMP-0035）**：澄清件与简易设计模板强制 `## 验收口径语义` 章节与表
   （`REQ | 判定入口 | 边界条件 | 反证条件 | 阈值归属`）；每个 REQ 一行，四项均须为可判定描述，
   不得写「无/待定/TBD/视情况」等占位。缺章节/缺 REQ 行/缺列/占位 → error；检查项 **CL-16 / SM-14**。
@@ -365,12 +385,16 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
 ### 非阻塞评审观察（IMP-0036）
 
 - `req_review_submit` 新增 `observations[]`：每项 `location`、`description`、`suggestion`，可选
-  `ownerRole`（负责人，缺省为本阶段作者）与 `ownerStage`（承接阶段，缺省为下一阶段）；记录为
+  `ownerRole`（负责人，缺省为本阶段作者）与 `ownerStage`（承接阶段，缺省为**当前阶段**）；记录为
   `OBS-NNN`，带 `status: "open" | "disposed"` 与处置结论。
-- 非阻塞观察**不阻塞评审批准**（与 finding 不同），但 `canAdvance` 会因存在未处置观察阻断阶段推进。
+- 非阻塞观察**不阻塞评审批准**（与 finding 不同）。`ownerStage` 承接语义（TODO 37 / E7）：未指定或等于当前
+  阶段的观察在当前阶段阻断推进；`ownerStage` 位于当前阶段之后的观察允许推进并承接到该阶段（不阻断中间阶段），
+  到达承接阶段后（离开承接阶段前）必须处置完毕；已处置观察永不阻断。旧 state 缺 `ownerStage` 按当前阶段处理。
+  `canAdvance`/`blockingObservations`/`req_status`/评审材料口径一致。
 - 新增 `req_finding(action="dispose", observationId="OBS-xxx", note="处置结论")`，负责人或主控可执行，
   写入 `disposition`/`disposedBy`/`disposedAt` 并置为 `disposed`。
-- 评审材料、评审文档与 `req_status` 展示观察清单与状态；未处置时提示用 `dispose` 记录处置结论。
+- 评审材料、评审文档与 `req_status` 展示观察清单与状态（含承接阶段与当前是否阻断）；未处置时提示用
+  `dispose` 记录处置结论。
 
 ### 开发启动前验证配置自检与基线分诊（IMP-0027，含 IMP-0039）
 
@@ -542,7 +566,7 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   | 澄清评审 | 原始需求、澄清问答、澄清件、可行性评估、归档状态 |
   | 一阶段评审 | 原始需求、澄清问答、澄清件、一阶段设计、归档状态 |
   | 二阶段评审 | 原始需求、澄清问答、一阶段设计、二阶段设计、归档状态 |
-  | 代码评审 | 原始需求、澄清问答、二阶段设计、开发报告、**base..HEAD 中仅产品源码交付件的 diff**（排除测试源码/第三方/锁文件/构建产物/证据/文档，排除清单单列）、AGENTS.md、验证证据（命令/退出码/日志尾部）、归档状态 |
+  | 代码评审 | 原始需求、澄清问答、二阶段设计、开发报告、**base..HEAD 中产品源码 + 构建脚本/配置/依赖清单与锁文件的 diff**（新需求；旧需求仅产品源码并 warning；排除测试源码/第三方/构建产物/证据/文档，排除清单单列）、AGENTS.md、验证证据（命令/退出码/日志尾部）、归档状态 |
   | 测试代码评审 | 原始需求、澄清问答、测试计划（含 §6/§7/§11 设计清单）、二阶段设计、**仅测试源码交付件的 diff**（排除清单单列 + 产品源码改动路径单列供 TR-03 核对）、已接受升级记录与测试设计评审依据 |
   | GA 分析 | 生命周期摘要（阶段流转、评审轮次与意见分布、缺陷分布、验证证据、澄清规模）+ 已有通用改进项清单（同模式用 `mergeInto` 合并，不新建编号），**不含 ID、路径、代码、人员** |
 
@@ -634,8 +658,12 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
 - 人工裁决：`req_escalate` 的 resolve 用结构化字段 `requirementAction`（`continue` | `cancel`，缺省 `continue`）驱动
   是否取消需求；仅显式 `cancel` 才把 `status/stage` 置为 `cancelled`，裁决正文 `decision` 中的“取消/cancel”等字样
   不影响需求状态（旧 `state.json` 无该字段时按 `continue` 处理）。resolve 还支持结构化 `acceptedItems`
-  （字符串数组）：真人明确接受/豁免的未覆盖/未自动化/人工走查条目或风险，只有列在其中的条目才被门禁认可；
-  未列入（或旧 state 缺该字段）不视为接受。
+  （字符串数组）：真人明确接受/豁免的**精确键**（ID 如 `TC-001`/`UI-001`、命名空间/路径如 `smoke:browser`/
+  `file:<path>`/`scope:<path>`、规范化 label，或完整通配 `*`/`全部`；`scope:*`/`file:*` 仅显式通配）。提交时
+  逐项规范化校验（空/无效/单字符项报 `ERR-ESC-003` 不写 state），保存原文 + `acceptedItemKeys`（canonical）
+  并回显；匹配只按精确键（禁止子串，`TC-001` 不接受 `TC-0010`），`decision` 正文不参与；未列入（或旧 state
+  缺该字段）不视为接受。约束继承、测试报告 §7/§8、风险行、`file:<path>`、`scope:<path>`、`smoke:browser`
+  全部共用 `src/escalation-match.ts` 同一匹配器。
 - 设计/开发阶段**必须遵循**已确认的技术栈，偏离必须写明理由并经评审；简易模式在 `simple-design`
   §1.1「技术栈（需求提出人确认）」记录同一口径，未覆盖时由 designer 通过主控向提出人补问，不得默认沿用或自行选择。
 - 每个需求一个 git 分支；普通需求在开发入口建分支，热修在入口建分支。
@@ -657,17 +685,20 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   恒返回 `{ skipped: true, warning }`，没有 `allowCommit` 等 opt-in 提交路径）；`docs/` 被 `:(exclude)docs`
   排除在代码指纹、评审 diff 与测试代码指纹之外；导出失败/被 `.gitignore` 忽略只给 warning，不改项目 `.gitignore`。
 - 交付产物卫生（`src/deliverables.ts` 共享分类器）：允许入库 = 第一方源码、测试源码、构建/配置文件、锁文件与工具链版本固定文件、
-  构建脚本（含仓库根 `build/**`）、明确允许的文档（`README`/`AGENTS.md`/`docs/**` 等）。禁止入库的**过程产物** = `.requirements/`、`state.json`、
+  构建脚本（仓库根 `build/` 仅放行 `.sh/.ps1/.bat/.cmd` 与 `build.*`/`clean.*`/`rebuild.*` 的 `.js/.mjs` 构建/清理脚本）、
+  明确允许的文档（`README`/`AGENTS.md`/`docs/**` 等）。禁止入库的**过程产物** = `.requirements/`、`state.json`、
   `events.jsonl`、评审材料、`docs/REQ-*/` 文档副本、证据日志、缓存（任意层级 `node_modules/`、根级 `.rust/`/`.toolchain/`/`vendor/`、`.venv/`）、临时文件、覆盖率/测试结果输出
   （`coverage/`、`test-results/`、`junit*.xml` 等）、`*.log`、测试/浏览器证据目录（`**/evidence/**`，如
   `tests/evidence/REQ-xxx/browser-smoke/*.png`、`smoke_capture.json`、`real_page_results.json`、`edge_fixture_results.txt`）；
-  **结果产物** = `dist/`、嵌套 `*/build/`（如 `packages/web/build/main.js`；仓库根 `build/` 是构建脚本目录，属源码）、`out/`、`target/`、`obj/` 等编译输出、可执行/二进制、安装包/归档。规则按目录/位置匹配，
+  **结果产物** = `dist/`、嵌套 `*/build/`（如 `packages/web/build/main.js`）、仓库根 `build/` 下的生成物（如
+  `build/bundle.js`、`build/assets.json`、`build/index.html`）、`out/`、`target/`、`obj/` 等编译输出、可执行/二进制、安装包/归档。规则按目录/位置匹配，
   **不按 `.png`/`.json` 后缀全局禁用**（`data/golden/**` 等真实资产照常保留）；嵌套 `*/vendor/` 仍是普通代码。
 - 这些禁止路径从所有代码类 git 查询中排除（改动文件清单、`codeFingerprint`、`testCodeFingerprint`、评审 diff、`diffStat`、
   `commitSummary`）并且不使工作区变脏（新写入 `tests/evidence` 不影响干净判断）。`development`、`code_review`、
-  `test_code_review`、`testing`、`ga_analysis`、`ga` 门禁审计 `base..HEAD` **全量**改动与 `git ls-files`：命中禁止路径即
-  blocker，列出路径、类别（过程产物/结果产物）、规则与 `git rm --cached <path>` 指引（保留本地文件）；已进入历史的部分
-  不自动改写历史，需人工裁决。移除索引后（`git rm --cached` 提交）审计通过。
+  `test_code_review`、`testing`、`ga_analysis`、`ga` 门禁默认**只审计本需求** `base..HEAD` 全量改动与已暂存（index）内容：
+  命中禁止路径即 blocker，列出路径、类别（过程产物/结果产物）、规则与 `git rm --cached <path>` 指引（保留本地文件）；
+  历史遗留被追踪产物不再阻断无关需求门禁。全仓历史卫生用 `req_doctor(full=true)` / `auditAllTrackedDeliverables`
+  （`git ls-files` 全量）逐项列出并给出清理指引；已进入历史的部分不自动改写历史，需人工裁决。
 - 简易模式只合并「澄清 + 两阶段设计」为一份 `simple-design` 并做一次统一评审；开发之后的所有阶段与质量门禁
   （AGENTS.md 一致性、证据、缺陷、NFR 验证、GA）与标准模式完全一致。
 - 仓库根 `AGENTS.md` 必须与 `agents-guide` 交付件逐行一致（忽略生成标记行）：`development`、`code_review`、

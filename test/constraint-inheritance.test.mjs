@@ -13,7 +13,7 @@ function removeConstraintSection(markdown) {
 
 function replaceConstraintTable(markdown, rows) {
   return markdown.replace(
-    /(## \d+\. 约束继承与新增[\s\S]*?\n\n\| 约束 \| 分类（继承自基线\/新增\/待定） \| 来源\/依据 \|\n\|---\|---\|---\|\n)(?:\|.*\n?)*/,
+    /(## \d+\. 约束继承与新增[\s\S]*?\n\n\| 约束 \| 分类（继承自基线\/新增\/待定） \| 来源\/依据 \| 接受项键 \|\n\|---\|---\|---\|---\|\n)(?:\|.*\n?)*/,
     `$1${rows}\n`,
   );
 }
@@ -54,7 +54,7 @@ test("missing 约束继承与新增 section is an error for P1, P2 and simple-de
 test("a new constraint without provenance is an error", () => {
   const markdown = replaceConstraintTable(
     TEMPLATES["simple-design"],
-    "| 新增约束A | 新增 | 无 |",
+    "| 新增约束A | 新增 | 无 | — |",
   );
   const result = validateSimpleDesign(markdown);
   assert.ok(
@@ -66,7 +66,7 @@ test("a new constraint without provenance is an error", () => {
 test("a pending constraint without a resolved accepting escalation is an error", () => {
   const markdown = replaceConstraintTable(
     TEMPLATES["simple-design"],
-    "| 待定约束A | 待定 | ESC-001 |",
+    "| 待定约束A | 待定 | ESC-001 | 待定约束A |",
   );
   const noState = validateSimpleDesign(markdown);
   assert.ok(
@@ -106,10 +106,10 @@ test("a pending constraint without a resolved accepting escalation is an error",
   assert.ok(resolvedWithoutAcceptance.errors.some((error) => error.includes("待定约束A")));
 });
 
-test("resolved escalation with acceptedItems (or an explicit decision) disposes the pending item", () => {
+test("only acceptedItems exact keys dispose a pending item; free-text decision never does", () => {
   const markdown = replaceConstraintTable(
     TEMPLATES["simple-design"],
-    "| 待定约束A | 待定 | ESC-001 |",
+    "| 待定约束A | 待定 | ESC-001 | 待定约束A |",
   );
   const withAcceptedItems = validateSimpleDesign(markdown, {
     escalations: [
@@ -128,6 +128,7 @@ test("resolved escalation with acceptedItems (or an explicit decision) disposes 
   });
   assert.deepEqual(withAcceptedItems.errors, []);
 
+  // A decision that merely mentions the constraint is never acceptance (E8).
   const withDecision = validateSimpleDesign(markdown, {
     escalations: [
       {
@@ -142,7 +143,28 @@ test("resolved escalation with acceptedItems (or an explicit decision) disposes 
       },
     ],
   });
-  assert.deepEqual(withDecision.errors, []);
+  assert.ok(
+    withDecision.errors.some((error) => error.includes("待定约束A")),
+    `decision free text must not accept the constraint: ${withDecision.errors.join(" | ")}`,
+  );
+
+  // A substring/prefix acceptance does not match either.
+  const withPrefix = validateSimpleDesign(markdown, {
+    escalations: [
+      {
+        id: "ESC-001",
+        topic: "待定约束",
+        context: "",
+        options: [],
+        status: "resolved",
+        decision: "按方案 A 执行",
+        acceptedItems: ["待定约束"],
+        openedAt: new Date().toISOString(),
+        resolvedAt: new Date().toISOString(),
+      },
+    ],
+  });
+  assert.ok(withPrefix.errors.some((error) => error.includes("待定约束A")));
 });
 
 test("inherited and new constraints with valid provenance pass simple-design validation", () => {

@@ -608,7 +608,7 @@ test("a manual-walkthrough risk outside the uncovered table is blocked unless it
 
   const accepted = risky.replace(
     "人工走查：真实浏览器渲染无法测量。",
-    "人工走查：真实浏览器渲染无法测量（已由真人接受 ESC-001）。",
+    "人工走查：真实浏览器渲染无法测量（已由真人接受 ESC-001；接受项键：人工走查）。",
   );
   state.escalations = [ACCEPTED_ESCALATION];
   assert.deepEqual(validateTestReport(accepted, PLAN, state).errors, []);

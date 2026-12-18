@@ -213,36 +213,47 @@ test("3) artifacts in the branch diff block the gate and are listed by path and 
   assert.ok(check.blockers.some((item) => item.includes("dist/app.js")));
 });
 
-test("4) tracked evidence is blocked with git rm --cached guidance and passes after leaving the index", () => {
+test("4) historical tracked evidence no longer blocks requirement gates; full audit reports it with git rm --cached guidance", () => {
   const dir = makeRepo({
     "src/app.js": "export const answer = 41;\n",
     [EVIDENCE_PATHS[0]]: "capture\n",
   });
   const base = head(dir);
 
-  const before = auditGitDeliverables(dir, base);
-  assert.equal(before.violations.length, 1);
-  assert.equal(before.violations[0].path, EVIDENCE_PATHS[0]);
+  // Historical artifact committed before base: requirement-scoped gate audit does not block it (E5).
+  const scoped = auditGitDeliverables(dir, base);
+  assert.deepEqual(scoped.violations, [], "historical tracked artifacts do not block unrelated requirements");
   assert.ok(
-    before.blockers[0].includes(`git rm --cached ${EVIDENCE_PATHS[0]}`),
-    `tracked evidence tells the caller to unstage it: ${before.blockers[0]}`,
+    !canAdvance(gateState(dir, base)).blockers.some((item) => item.includes("交付产物不合规")),
+    "the gate no longer blocks on historical tracked artifacts",
   );
-  const blocked = canAdvance(gateState(dir, base));
-  assert.equal(blocked.ok, false);
-  assert.ok(blocked.blockers.some((item) => item.includes("git rm --cached")));
+
+  // Explicit whole-repository audit (req_doctor --full / migration) still reports it with guidance.
+  const full = auditGitDeliverables(dir, base, { full: true });
+  assert.equal(full.full, true);
+  assert.equal(full.violations.length, 1);
+  assert.equal(full.violations[0].path, EVIDENCE_PATHS[0]);
+  assert.ok(
+    full.blockers[0].includes(`git rm --cached ${EVIDENCE_PATHS[0]}`),
+    `tracked evidence tells the caller to unstage it: ${full.blockers[0]}`,
+  );
+
+  // A new requirement that commits a forbidden artifact is still blocked by the scoped audit.
+  const scratch = makeRepo({ "src/app.js": "export const answer = 41;\n" });
+  const scratchBase = head(scratch);
+  writeFile(scratch, EVIDENCE_PATHS[0], "capture\n");
+  runGit(scratch, ["add", EVIDENCE_PATHS[0]]);
+  runGit(scratch, ["commit", "-m", "feat: add evidence"]);
+  const scopeViolation = auditGitDeliverables(scratch, scratchBase);
+  assert.equal(scopeViolation.violations.length, 1);
+  assert.ok(scopeViolation.violations[0].sources.includes("diff"));
+  assert.equal(canAdvance(gateState(scratch, scratchBase)).blockers.some((item) => item.includes("交付产物不合规")), true);
 
   runGit(dir, ["rm", "--cached", "-q", EVIDENCE_PATHS[0]]);
   runGit(dir, ["commit", "-m", "chore: remove evidence from index"]);
   assert.ok(existsSync(path.join(dir, ...EVIDENCE_PATHS[0].split("/"))), "local evidence file is kept");
-
-  const after = auditGitDeliverables(dir, base);
-  assert.deepEqual(after.violations, [], `expected no violations after untracking: ${after.blockers.join(" | ")}`);
-  assert.deepEqual(after.blockers, []);
-  const passed = canAdvance(gateState(dir, base));
-  assert.ok(
-    !passed.blockers.some((item) => item.includes("交付产物不合规")),
-    "no deliverable blocker after the evidence leaves the index",
-  );
+  const afterFull = auditGitDeliverables(dir, base, { full: true });
+  assert.deepEqual(afterFull.violations, [], `expected no violations after untracking: ${afterFull.blockers.join(" | ")}`);
   assert.equal(isWorkingTreeClean(dir), true, "the kept local evidence file does not dirty the worktree");
 });
 

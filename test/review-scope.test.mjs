@@ -262,7 +262,12 @@ test("design-declared product source outside the file list blocks unless a human
     "src/app.js": "export const value = 2;\n",
     "src/extra.js": "export const extra = true;\n",
   });
-  const state = makeState(dir, baseCommit, { mode: "simple", stage: "code_review" });
+  const state = makeState(dir, baseCommit, {
+    mode: "simple",
+    stage: "code_review",
+    workflowVersion: 2,
+    escalationRefMode: "structured",
+  });
   writeFile(
     path.join(state.controlDir, ".requirements", state.id),
     "design-simple.md",
@@ -307,34 +312,45 @@ test("design-declared product source outside the file list blocks unless a human
   assert.equal(reviewScopeBlockers(unrelated).blockers.length, 1);
 });
 
-test("resolveReviewScope classifies third-party, artifact and non-source paths with reasons", () => {
-  const scope = resolveReviewScope({
-    stage: "code_review",
-    changed: [
-      "src/app.js",
-      "node_modules/a/index.js",
-      "vendor/b.js",
-      "third_party/c.js",
-      "package-lock.json",
-      "dist/app.js",
-      "tests/evidence/run.log",
-      "tests/app.test.js",
-      "docs/note.md",
-      "scripts/build.sh",
-    ],
-  });
-  assert.deepEqual(scope.included, ["src/app.js"]);
-  const byPath = new Map(scope.excluded.map((entry) => [entry.path, entry]));
-  for (const file of [
+test("resolveReviewScope (v2) includes build scripts, config and lockfiles as independent categories; excludes third-party/artifacts/evidence/docs", () => {
+  const changed = [
+    "src/app.js",
     "node_modules/a/index.js",
     "vendor/b.js",
     "third_party/c.js",
+    "package.json",
     "package-lock.json",
     "dist/app.js",
     "tests/evidence/run.log",
     "tests/app.test.js",
     "docs/note.md",
     "scripts/build.sh",
+    "build/build.ps1",
+  ];
+  const scope = resolveReviewScope({ stage: "code_review", changed });
+  assert.deepEqual(scope.included, [
+    "build/build.ps1",
+    "package-lock.json",
+    "package.json",
+    "scripts/build.sh",
+    "src/app.js",
+  ]);
+  assert.deepEqual(scope.includedKinds, {
+    "build/build.ps1": "script",
+    "package-lock.json": "lockfile",
+    "package.json": "config",
+    "scripts/build.sh": "script",
+    "src/app.js": "source",
+  });
+  const byPath = new Map(scope.excluded.map((entry) => [entry.path, entry]));
+  for (const file of [
+    "node_modules/a/index.js",
+    "vendor/b.js",
+    "third_party/c.js",
+    "dist/app.js",
+    "tests/evidence/run.log",
+    "tests/app.test.js",
+    "docs/note.md",
   ]) {
     const entry = byPath.get(file);
     assert.ok(entry, `excluded entry for ${file}`);
@@ -344,6 +360,18 @@ test("resolveReviewScope classifies third-party, artifact and non-source paths w
   assert.equal(byPath.get("node_modules/a/index.js").category, "third_party");
   assert.equal(byPath.get("vendor/b.js").category, "third_party");
   assert.equal(byPath.get("third_party/c.js").category, "third_party");
-  assert.equal(byPath.get("package-lock.json").category, "lockfile");
   assert.equal(byPath.get("tests/app.test.js").category, "test");
+
+  // Legacy requirements keep the old scope (product source only) but still get the excluded list.
+  const legacy = resolveReviewScope({ stage: "code_review", changed, legacy: true });
+  assert.deepEqual(legacy.included, ["src/app.js"]);
+  assert.equal(legacy.excluded.find((entry) => entry.path === "package-lock.json").category, "lockfile");
+  assert.equal(legacy.excluded.find((entry) => entry.path === "scripts/build.sh").category, "script");
+
+  // test_code_review stays test-source only (plus test-kind config already classified as test).
+  const testScope = resolveReviewScope({
+    stage: "test_code_review",
+    changed: ["tests/app.test.js", "tests/fixtures.json", "package.json", "src/app.js"],
+  });
+  assert.deepEqual(testScope.included, ["tests/app.test.js", "tests/fixtures.json"]);
 });

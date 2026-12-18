@@ -725,7 +725,7 @@ test("defect verify requires regression evidence taken after the fix", () => {
   assert.match(
     defectRegressionBlocker(
       defect,
-      { id: "EV-001", exitCode: 1, fingerprint: current, at: "2026-12-01T10:01:00.000Z" },
+      { id: "EV-001", kind: "functional", exitCode: 1, fingerprint: current, at: "2026-12-01T10:01:00.000Z" },
       current,
       base,
     ),
@@ -734,7 +734,7 @@ test("defect verify requires regression evidence taken after the fix", () => {
   assert.match(
     defectRegressionBlocker(
       defect,
-      { id: "EV-002", exitCode: 0, fingerprint: "stale-fp", at: "2026-12-01T10:01:00.000Z" },
+      { id: "EV-002", kind: "functional", exitCode: 0, fingerprint: "stale-fp", at: "2026-12-01T10:01:00.000Z" },
       current,
       base,
     ),
@@ -743,7 +743,7 @@ test("defect verify requires regression evidence taken after the fix", () => {
   assert.match(
     defectRegressionBlocker(
       defect,
-      { id: "EV-003", exitCode: 0, fingerprint: current, at: "2026-12-01T09:59:00.000Z" },
+      { id: "EV-003", kind: "functional", exitCode: 0, fingerprint: current, at: "2026-12-01T09:59:00.000Z" },
       current,
       base,
     ),
@@ -752,7 +752,7 @@ test("defect verify requires regression evidence taken after the fix", () => {
   assert.equal(
     defectRegressionBlocker(
       defect,
-      { id: "EV-004", exitCode: 0, fingerprint: current, at: "2026-12-01T10:01:00.000Z" },
+      { id: "EV-004", kind: "functional", exitCode: 0, fingerprint: current, at: "2026-12-01T10:01:00.000Z" },
       current,
       base,
     ),

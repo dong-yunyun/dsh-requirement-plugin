@@ -157,6 +157,12 @@
 | `ERR-GIT-002` | error | GIT | 代码评审范围蔓延 | `代码评审范围蔓延：产品源码改动 {file} 未在设计的交付文件清单中声明（已声明 {declared} 个文件）。请移除该改动、补齐设计（走变更流程/重新设计），或由真人 req_escalate(action="resolve", acceptedItems=["scope:{file}"]) 明确接受。` |
 | `ERR-GIT-003` | warning | GIT | 代码评审范围蔓延已获真人接受 | `代码评审范围蔓延已由真人接受：{file} 不在设计交付文件清单中（acceptedItems scope:{file}）。` |
 | `ERR-GIT-004` | error | GIT | 无法解析评审范围 | `无法解析评审范围：{error}` |
+| `ERR-GIT-010` | error | GIT | 当前分支不是需求分支 | `[ERR-GIT-010] 当前分支 {current} 不是需求分支 {expected}；请切回需求分支（或重新开始开发记录正确的分支）后再执行。` |
+| `ERR-GIT-011` | error | GIT | 交付出口工作区不干净或 HEAD 与证据不一致 | `[ERR-GIT-011] {detail}` |
+| `ERR-ESC-001` | error | ESC | 升级引用不存在或未 resolved | `[ERR-ESC-001] {label} 引用的升级 {id} 不存在或尚未由真人解决（当前 {status}）；请检查升级 ID 并通过 req_escalate(action="resolve", acceptedItems=[...]) 获取真人裁决。` |
+| `ERR-ESC-002` | error | ESC | 缺少结构化接受项键 | `[ERR-ESC-002] {label} 缺少结构化「接受项键」：新需求必须在表列或正文行内写出被接受的精确键（如 ESC-001；接受项键：{example}，或紧凑写法 ESC-001[{example}]）；正文说明不参与判定。` |
+| `ERR-ESC-003` | error | ESC | acceptedItems 含无效/空项 | `[ERR-ESC-003] acceptedItems 含无效/空项：{items}；每个接受项必须是精确键（ID 如 TC-001，命名空间/路径如 file:src/a.css、scope:src/a.js、smoke:browser，或规范化 label ≥2 字符；通配仅完整项 "*"/"全部"）。` |
+| `ERR-ESC-004` | error | ESC | 引用键未被该升级接受 | `[ERR-ESC-004] {label} 引用的升级 {id} 未接受该项。期望键：{expected}；该升级已接受（acceptedItems，canonical）：{accepted}；可接受键清单：{accepted}；如需接受，请由真人裁决后由主控调用 req_escalate(action="resolve", escalationId:"{id}", decision:"<真人决定>", requirementAction:"continue", acceptedItems:["{example}"])。说明：接受项按精确键匹配（ID/路径/命名空间/label 全等；不使用正文措辞；通配仅显式 "*"/"全部"/"scope:*"）。` |
 | `ERR-SMOKE-001` | error | SMOKE | smoke 日志协议不合格 | `smoke 日志协议不合格：{detail}` |
 | `ERR-SMOKE-002` | error | SMOKE | 无浏览器渲染风险未获真人接受 | `{base}：缺少无头浏览器渲染/关键交互证据（SMOKE_BROWSER_OK viewport=1280x800 interaction=<动作>）；环境无浏览器时须由真人通过 req_escalate(action="resolve", acceptedItems=["smoke:browser"]) 明确接受真实渲染风险。` |
 | `ERR-SMOKE-010` | error | SMOKE | 缺少页面 GET 断言 | `缺少页面 GET 断言标记 SMOKE_HTTP_OK（格式：SMOKE_HTTP_OK url=<url> status=200 mime=<mime>）。` |

@@ -21,6 +21,7 @@ import {
   agentsGuideBlocker,
   formatAdvanceCheck,
 } from "../gates.js";
+import { branchAndCleanBlockers } from "../flow-gates.js";
 import {
   diffStat,
   head,
@@ -43,6 +44,10 @@ import {
   statusText,
 } from "./common.js";
 import { clarificationReviewApproved, simpleReviewApproved } from "./review.js";
+import {
+  canonicalAcceptanceKey,
+  effectiveAcceptedKeys,
+} from "../escalation-match.js";
 import { ANALYSIS_STAGE, assertReviewInput } from "./review-input.js";
 
 const DOWNSTREAM_ARTIFACTS: ArtifactKind[] = [
@@ -62,12 +67,12 @@ function acceptedEscalationLines(state: RequirementState): string[] {
     (escalation) => escalation.status === "resolved",
   );
   if (resolved.length === 0) return ["无"];
-  return resolved.map(
-    (escalation) =>
-      `- ${escalation.id}：${escalation.topic}；裁决：${escalation.decision ?? "(无)"}；明确接受的条目：${
-        escalation.acceptedItems?.length ? escalation.acceptedItems.join("、") : "（无结构化接受条目）"
-      }`,
-  );
+  return resolved.map((escalation) => {
+    const keys = effectiveAcceptedKeys(escalation);
+    return `- ${escalation.id}：${escalation.topic}；裁决：${escalation.decision ?? "(无)"}；明确接受的条目（原文）：${
+      escalation.acceptedItems?.length ? escalation.acceptedItems.join("、") : "（无结构化接受条目）"
+    }；接受项键（canonical）：${keys.length ? keys.join("、") : "（无）"}`;
+  });
 }
 
 function invalidateDownstream(state: RequirementState): void {
@@ -256,18 +261,31 @@ export async function escalateAction(
       if (input.acceptedItems !== undefined && !Array.isArray(input.acceptedItems)) {
         throw new Error("acceptedItems 必须是字符串数组。");
       }
-      const acceptedItems = [
+      const rawItems = (input.acceptedItems ?? []).map((item) => String(item ?? "").trim());
+      const invalid = rawItems.filter((item) => !canonicalAcceptanceKey(item));
+      if (invalid.length > 0) {
+        throw new Error(
+          `[ERR-ESC-003] acceptedItems 含无效/空项：${invalid.map((item) => `「${item}」`).join("、")}。` +
+            '每个接受项必须是精确键（ID 如 TC-001，命名空间/路径如 file:src/a.css、scope:src/a.js、smoke:browser，或规范化 label ≥2 字符；通配仅完整项 "*"/"全部"）。' +
+            '示例：acceptedItems:["TC-002","UI-001","file:src/ui.css","smoke:browser"]。',
+        );
+      }
+      const acceptedItems = [...new Set(rawItems.filter((item) => item.length > 0))];
+      const acceptedItemKeys = [
         ...new Set(
-          (input.acceptedItems ?? [])
-            .map((item) => String(item ?? "").trim())
-            .filter((item) => item.length > 0),
+          acceptedItems
+            .map((item) => canonicalAcceptanceKey(item)?.canonical)
+            .filter((item): item is string => Boolean(item)),
         ),
       ];
       escalation.status = "resolved";
       escalation.decision = input.decision.trim();
       escalation.note = input.note?.trim();
       escalation.requirementAction = requirementAction;
-      if (acceptedItems.length > 0) escalation.acceptedItems = acceptedItems;
+      if (acceptedItems.length > 0) {
+        escalation.acceptedItems = acceptedItems;
+        escalation.acceptedItemKeys = acceptedItemKeys;
+      }
       escalation.resolvedAt = nowIso();
       if (input.findingId) {
         const finding = state.reviews
@@ -302,7 +320,7 @@ export async function escalateAction(
           ? "需求已按结构化 requirementAction=cancel 置为 cancelled。"
           : "需求状态保持不变（requirementAction=continue）。",
         escalation.acceptedItems?.length
-          ? `已记录真人明确接受的条目：${escalation.acceptedItems.join("、")}。`
+          ? `已记录真人明确接受的条目：${escalation.acceptedItems.join("、")}（canonical 键：${(escalation.acceptedItemKeys ?? []).join("、")}）。`
           : "未记录结构化接受条目（acceptedItems）；未覆盖/未自动化/人工走查条目仍会被门禁阻断。",
       ].join("\n");
     },
@@ -328,6 +346,14 @@ export async function deliverGa(
       if (state.stage === "ga_analysis") {
         const check = canAdvance(state);
         if (!check.ok) throw new Error(formatAdvanceCheck(check));
+      }
+      // GA must be delivered from the requirement branch, a clean working tree and evidence at the
+      // committed HEAD: uncommitted fixes may never slip into the GA record (TODO #33 / J8).
+      const flow = branchAndCleanBlockers(state, { requireClean: true, requireHead: true });
+      if (flow.blockers.length > 0) {
+        throw new Error(
+          `GA 交付前分支/工作区/HEAD 校验未通过：\n${flow.blockers.map((item) => `- ${item}`).join("\n")}`,
+        );
       }
       // The repository-root guide is part of the delivery contract: GA is refused unless it exists
       // and matches the agents-guide artifact line for line.

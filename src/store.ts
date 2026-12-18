@@ -370,6 +370,7 @@ export function createRequirementState(input: {
   const state: RequirementState = {
     schemaVersion: SCHEMA_VERSION,
     workflowVersion: CURRENT_WORKFLOW_VERSION,
+    escalationRefMode: "structured",
     id: input.id,
     title: input.title,
     description: input.description,
@@ -538,11 +539,27 @@ export function openFindings(state: RequirementState, stage?: Stage): Finding[] 
     .filter((finding) => finding.status === "open" || finding.status === "disputed");
 }
 
-/** Non-blocking review observations that still need a disposition (blocks stage advancement). */
-export function openObservations(state: RequirementState): Observation[] {
+/**
+ * Open non-blocking review observations that must be disposed before leaving the current stage.
+ *
+ * `ownerStage` semantics (TODO #37 / E7): an observation may be carried forward while its owner
+ * stage is still ahead (`reachableStages` lists the stages strictly after the current one). It
+ * blocks as soon as the current stage is the owner stage (or the owner stage has already been
+ * passed / is unreachable), and observations raised before `ownerStage` existed (missing) or
+ * pointing at the current stage block immediately.
+ */
+export function openObservations(
+  state: RequirementState,
+  reachableStages: Stage[] = [],
+): Observation[] {
   return state.reviews
     .flatMap((review) => review.observations ?? [])
-    .filter((observation) => observation.status === "open");
+    .filter((observation) => observation.status === "open")
+    .filter((observation) => {
+      const owner = observation.ownerStage;
+      if (!owner || owner === state.stage) return true;
+      return !reachableStages.includes(owner);
+    });
 }
 
 export function latestReview(

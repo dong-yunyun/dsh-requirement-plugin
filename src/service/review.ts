@@ -376,10 +376,9 @@ export async function reviewSubmit(
           id: nextObservationId(current),
           stage: input.stage,
           ownerRole: (observation.ownerRole as Role | undefined) ?? ownerRole,
-          ownerStage:
-            (observation.ownerStage as Stage | undefined) ??
-            STAGE_META[input.stage].next ??
-            input.stage,
+          // Omitted ownerStage means the observation closes in the current stage; an explicit
+          // later ownerStage carries it forward to that stage (TODO #37).
+          ownerStage: (observation.ownerStage as Stage | undefined) ?? input.stage,
           location: observation.location!.trim(),
           description: observation.description.trim(),
           suggestion: observation.suggestion!.trim(),

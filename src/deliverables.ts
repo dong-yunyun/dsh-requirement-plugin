@@ -214,6 +214,31 @@ export const DELIVERABLE_RULES: DeliverableRule[] = [
   },
 ];
 
+/**
+ * Repository-root `build/` is the build/clean script directory (IMP-0045), not a general
+ * generated-output directory: only build/clean scripts (script extensions, or `build.*` /
+ * `clean.*` JS modules) may be tracked there. Generated artifacts such as `build/bundle.js` or
+ * `build/assets.json` are rejected as result artifacts (TODO #36 / E6).
+ */
+const ROOT_BUILD_SCRIPT_RULE_ID = "output.build-generated";
+const ROOT_BUILD_SCRIPT_RULE_LABEL = "仓库根 build/ 下的生成物（仅白名单构建/清理脚本可入库）";
+
+function isAllowedRootBuildScript(file: string): boolean {
+  if (!/^build\//.test(file)) return false;
+  const rest = file.slice("build/".length);
+  if (!rest || rest.includes("/")) return false;
+  if (/\.(sh|ps1|bat|cmd)$/i.test(rest)) return true;
+  return /^(build|clean|rebuild)([.-][\w-]+)?\.(mjs|js)$/i.test(rest);
+}
+
+const ROOT_BUILD_GENERATED_RULE: DeliverableRule = {
+  id: ROOT_BUILD_SCRIPT_RULE_ID,
+  category: "output",
+  label: ROOT_BUILD_SCRIPT_RULE_LABEL,
+  globs: [],
+  ignore: [],
+};
+
 /** Git pathspec entries that exclude every forbidden deliverable from code-oriented queries. */
 export const DELIVERABLE_PATHSPEC_EXCLUDES: string[] = DELIVERABLE_RULES.flatMap((rule) =>
   rule.globs.map((glob) => `:(exclude,glob)${glob}`),
@@ -266,6 +291,10 @@ function normalizePath(file: string): string {
 function matchingRule(file: string): DeliverableRule | undefined {
   const normalized = normalizePath(file);
   if (!normalized) return undefined;
+  const base = file.endsWith("/") ? `${normalized}/__dir__` : normalized;
+  if (/^build\//.test(base) && !isAllowedRootBuildScript(base)) {
+    return ROOT_BUILD_GENERATED_RULE;
+  }
   // A directory entry from `git status` (`node_modules/`, `tests/evidence/`) is tested as if it
   // contained a child so directory-shaped rules also match the directory itself.
   const candidates = file.endsWith("/")
@@ -337,7 +366,8 @@ function allowedKind(file: string): DeliverableCategory {
   }
   if (
     normalized.startsWith("scripts/") ||
-    // The repository-root build script directory (IMP-0045) is source, not a build output.
+    // Only whitelisted repository-root build/ scripts reach here (see matchingRule): they are
+    // source, not generated build output.
     /^build\//.test(normalized) ||
     SCRIPT_BASENAMES.test(base) ||
     SCRIPT_EXTENSIONS.test(base)

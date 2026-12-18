@@ -134,15 +134,15 @@
 分类器（工作区干净判断、基线暂存、审计）、代码类 git 查询的 `:(exclude,glob)` pathspec、`.git/info/exclude` 模式。
 
 - **允许入库**：第一方源码、测试源码、手写构建/配置文件、锁文件与工具链版本固定文件、构建脚本
-  （含仓库根 `build/**`，IMP-0045）、明确允许的文档（`README*`、`AGENTS.md`、`docs/**` 等；`docs/REQ-*/` 除外）。
+  （仓库根 `build/` 仅放行脚本扩展名 `.sh/.ps1/.bat/.cmd` 与 `build.*`/`clean.*`/`rebuild.*` 的 `.js/.mjs` 构建/清理脚本，IMP-0045/TODO 36）、明确允许的文档（`README*`、`AGENTS.md`、`docs/**` 等；`docs/REQ-*/` 除外）。
 - **禁止入库——过程产物**：`.requirements/`、`.opencode/`、`.codegraph/`、`state.json`、`events.jsonl`、
   `scope-baseline.json`、`docs/REQ-*/`（需求文档副本）、评审材料、`**/evidence/**`（含
   `tests/evidence/**`、`test/evidence/**` 的测试/浏览器证据，如 `browser-smoke/*.png`、`smoke_capture.json`、
   `real_page_results.json`、`edge_fixture_results.txt`）、`**/test-results/**`、`**/coverage/**`、`htmlcov/`、
   `.nyc_output/`、`playwright-report/`、`junit*.xml`、`lcov.info`、`coverage.xml`、缓存（`node_modules/` 任意层级、
   根级 `.rust/`/`.toolchain/`/`vendor/`、`**/.venv/**`、`__pycache__/`、`.pytest_cache/` 等）、临时文件、`*.log`。
-- **禁止入库——结果产物**：`dist/`、嵌套 `*/build/`（`*/**/build/**`，任意层级；仓库根 `build/` 是构建脚本目录、
-  不计入输出）、`out/`、`target/`、`obj/` 等编译输出目录、
+- **禁止入库——结果产物**：`dist/`、嵌套 `*/build/`（`*/**/build/**`，任意层级）、仓库根 `build/` 下的生成物
+  （如 `build/bundle.js`、`build/assets.json`、`build/index.html`；规则 `output.build-generated`）、`out/`、`target/`、`obj/` 等编译输出目录、
   可执行/二进制（`.exe/.dll/.so/.dylib/.o/.obj/.pyc/.class/.jar/.wasm` 等）、安装包/归档（`.zip/.tar/.gz/.7z/.msi/.dmg/.pkg/.deb/.rpm/.apk/.ipa/.nupkg/.whl` 等）。
 - 规则按**目录/位置**匹配，**不按 `.png`/`.json` 后缀全局禁用**（`data/golden/**` 等测试数据/真实资产照常允许）；
   嵌套 `*/vendor/` 仍是普通代码（仅根级 `vendor/`/`.rust/`/`.toolchain/` 为缓存）；`.git/info/exclude` 对嵌套 build
@@ -151,10 +151,12 @@
   `codeHead` 与评审 diff 的 pathspec 在 `:(exclude)docs`、`:(exclude).rust`、`:(exclude)vendor` 之外追加
   `DELIVERABLE_PATHSPEC_EXCLUDES`；`significantStatus`/`isWorkingTreeClean` 与 `codeFingerprint` 的 dirty 部分
   忽略全部禁止路径（新写入 `tests/evidence/**` 不会使工作区不干净或改变指纹）。
-- **审计 `auditGitDeliverables(codeDir, baseCommit?)`**（接入 `canAdvance` 的 `development`、`code_review`、
+- **审计 `auditGitDeliverables(codeDir, baseCommit?, {full?})`**（接入 `canAdvance` 的 `development`、`code_review`、
   `test_code_review`、`testing`、`ga_analysis`、`ga` 阶段）：
-  1. 用**未过滤**的全量 `git diff --name-only --diff-filter=ACMR base..HEAD -- .` 检查分支改动中的禁止路径；
-  2. 用 `git ls-files` 检查已被索引追踪的禁止路径；
+  1. 默认**按本需求范围**审计：用未过滤的 `git diff --name-only --diff-filter=ACMR base..HEAD -- .` 检查分支改动中的禁止路径，
+     并检查已暂存（`git diff --cached`）的新增内容；`base` 之前已提交的历史遗留产物**不再阻断无关需求门禁**（TODO 36）；
+  2. 全仓历史卫生改用显式审计 `auditAllTrackedDeliverables` / `req_doctor(full=true)`（`auditGitDeliverables(..., {full:true})`），
+     用 `git ls-files` 逐项列出并提供 `git rm --cached <path>` 清理指引；
   3. 任一命中即 **blocker**，文案列出路径、类别（过程产物/结果产物）、规则与 `git rm --cached <path>`
      （保留本地文件）指引；历史已提交的产物不自动改写历史，需人工裁决；仅删除索引中的产物后审计通过。
 
@@ -242,11 +244,16 @@
 （仅 active 需求可取消）；自由文本 `decision` 中的“取消/cancel”等字样**绝不**影响需求状态。
 open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；工具 schema 与描述同步声明该字段。
 
-**结构化接受条目**：resolve 另接收 `acceptedItems?: string[]`（`Escalation.acceptedItems`），记录真人明确
-接受/豁免的条目（未覆盖/未自动化/人工走查/无法测量风险、对应 TC/设计条目 ID 或风险标签）；空数组/省略不写入
-（旧 `state.json` 无该字段视为什么都没接受）。测试报告/测试计划的未覆盖与风险条目只有在关联的升级已
-`resolved` 且 `acceptedItems` 规范化后能匹配该条目（或该行文本/TC ID）时才放行；`acceptedItems` 为 `*`/`全部`
-表示全部接受。`req_review_input` 材料与 `ga.md` 展示已解决升级及 `acceptedItems`。
+**结构化接受条目（TODO 35，统一匹配器 `src/escalation-match.ts`）**：resolve 另接收 `acceptedItems?: string[]`
+（`Escalation.acceptedItems`），记录真人明确接受/豁免的精确键：ID（`TC-001`/`UI-001`/`REQ-001`/`NFR-001`，全等禁止子串）、
+命名空间/路径（`smoke:browser`/`file:<path>`/`scope:<path>`/`nfr:<id>`，路径规范化精确；`scope:*`/`file:*` 仅显式通配）、
+label（规范化后全等，≥2 字符）或完整通配项 `*`/`全部`。提交时逐项规范化校验（空/无效项报 `ERR-ESC-003` 且不写 state），
+保存原文 + `acceptedItemKeys`（canonical）并回显；旧 `state.json` 无 `acceptedItemKeys` 时按 `acceptedItems` 现场规范化。
+匹配不经 `decision` 自由文本、不做子串；`TC-001` 不接受 `TC-0010`。文档使用结构化引用：测试报告 §7/§8 表新增
+`接受项键` 列，正文风险行写 `接受项键：<keys>`（或紧凑 `ESC-001[TC-001]`），约束继承表新增 `接受项键` 列并须由
+来源列实际 `ESC-NNN` 绑定；新需求 `state.escalationRefMode="structured"` 缺键报 `ERR-ESC-002`，旧需求（legacy）
+允许从条目/约束/ESC 前短语推导精确键并发 warning，匹配规则两种模式一致。`req_review_input` 材料、`req_status`
+与 `ga.md` 展示已解决升级及 canonical 接受键。
 
 **澄清件基线表格解析与声明条数**：`validateClarification` 收集「功能需求」（以及标题含“基线”+“需求”的章节）
 内**全部**符合表头的需求表（多张表、中间夹说明文字/小标题均合并；非需求表在存在需求表时忽略），
@@ -545,14 +552,15 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
   仅测构造函数/纯函数不算契约覆盖；文档、评审清单（CR-14/TR-06/TS-17）同步要求端到端断言。
 - **IMP-0024 机械预检**：REQ/FP/TP/TC 全覆盖、无孤儿引用（测试计划任意位置引用不存在的设计条目/TC 均
   error）、重复 TC、覆盖计数复算、编号格式（设计条目与 TC 均为 3 位数字）全部 error。
-- **test-report §7 计划 vs 实际执行**（表头 `TC | 计划 | 实际结果 | 证据ID | 升级ID`）：测试计划每个 TC 必须
+- **test-report §7 计划 vs 实际执行**（表头 `TC | 计划 | 实际结果 | 证据ID | 升级ID | 接受项键`）：测试计划每个 TC 必须
   出现且与「用例结果」一致；结果为 通过/失败/未执行（或同义状态），通过必须有 `EV-xxx`，失败即 error；
-  未执行行必须填 `升级ID` 或在该报告 §8 取得接受。
-- **test-report §8 未覆盖/未自动化条目**（表头 `条目 | 类别/原因 | 升级ID | 接受结论`，或写「无」）：
-  每行 `升级ID`（ESC-xxx）必须指向 `state.escalations` 中已 `resolved` 且 `acceptedItems` 明确接受该条目
-  （或该 TC ID）的升级；否则 error，`testing` 与 `ga_analysis` 门禁阻断，GA 文档不生成。报告其它位置
-  出现「未自动化/未自动验证/人工走查/无法测量/无浏览器/人工确认/人工验证」等风险行时，也必须关联已解决
-  且 `acceptedItems` 明确接受该行文本的升级（已被 §8 接受对应 TC 的行除外）；只写风险条款不放行。
+  未执行行必须填 `升级ID` 且 `接受项键` 精确含该 TC-ID 并被该升级接受（legacy 允许推导 TC-ID + warning）。
+- **test-report §8 未覆盖/未自动化条目**（表头 `条目 | 类别/原因 | 升级ID | 接受项键 | 接受结论`，或写「无」）：
+  每行 `升级ID`（ESC-xxx）必须指向 `state.escalations` 中已 `resolved` 且 `acceptedItems` 按精确键接受 `接受项键`
+  （ID/路径/label 全等）的升级，且每个引用升级须至少接受一个列出的键；否则 error（`ERR-ESC-001/002/004`，含可接受
+  键清单与示例），`testing` 与 `ga_analysis` 门禁阻断，GA 文档不生成。报告其它位置出现「未自动化/未自动验证/人工
+  走查/无法测量/无浏览器/人工确认/人工验证」等风险行时，必须同行写 `升级ID` 与 `接受项键：<keys>`（或紧凑写法）
+  并被精确接受（legacy 从 ESC 前短语/显式 token 推导 + warning）；只写风险条款不放行。
 - `test_code_review` 提交评审前会校验 test-plan（含上述覆盖/存在性/契约/风险升级），不通过拒绝评审；
   review 材料展示「已接受的升级与豁免（真人裁决）」与测试设计评审依据。
 
@@ -609,24 +617,33 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
 
 ### 评审检视范围与评审哈希
 
-- **范围解析**（`src/review-scope.ts` 的 `resolveReviewScope` / `reviewScopeForState`）：`code_review` 的检视
-  目标是 base..HEAD 中第一方产品源码交付件；`test_code_review` 的检视目标是测试源码交付件。第三方依赖/
-  工具链缓存（任意层级 `node_modules/`、`vendor/`、`.rust/`、`.toolchain/`、`.venv/`、`third_party/`、`third-party/`、
-  `bower_components/`）、锁文件、构建脚本、构建/编译输出、覆盖率与测试结果、证据目录、文档、过程/结果产物
-  以及其他源码类型一律排除。排除项以 `{path, category, reason}` 列表返回。
+- **范围解析**（`src/review-scope.ts` 的 `resolveReviewScope` / `reviewScopeForState`）：新需求（workflowVersion=2）
+  `code_review` 的检视目标是 base..HEAD 中第一方产品源码 + 构建/工具脚本 + 构建/工具配置 + 依赖清单与锁文件
+  （各自作为独立类别 `includedKinds`：`source`/`script`/`config`/`lockfile`，不混为 source，并进入 diff 与评审
+  失效指纹）；`test_code_review` 只检视测试源码交付件。第三方依赖/工具链缓存（任意层级 `node_modules/`、`vendor/`、
+  `.rust/`、`.toolchain/`、`.venv/`、`third_party/`、`third-party/`、`bower_components/`）、构建/编译输出、覆盖率
+  与测试结果、证据目录、文档、过程/结果产物以及其他类型一律排除；排除项以 `{path, category, reason}` 返回。
+  旧需求（legacy）保持旧范围（仅产品源码）并给 warning；`reviewScopeBlockers` 同时输出 legacy warning。
 - **评审材料**（`review-input.ts`）：两个评审阶段的 diff 仅含检视范围内文件，并新增
   `## 已排除的第三方/非源码交付件` 段落（路径 | 类别 | 原因 + 已排除数量），不静默省略；材料清单与来源
   反映检视范围。`test_code_review` 另列「产品源码改动（仅路径）」供 TR-03 核对是否修改产品代码（不含
   第三方/非源码路径）。
 - **设计交付文件清单白名单**：`design-registry.ts` 的 `files`（MOD 路径、界面元素映射文件、交付文件清单）作为
-  `code_review` 白名单；清单外产品源码改动为范围蔓延 **blocker**（阻断 `code_review` 门禁），已 `resolved`
-  且 `acceptedItems` 含 `scope:<path>`（或 `scope:*`/`*`/`全部`）的升级可豁免并转为 warning。无设计文件
-  清单（旧夹具/无设计件）时不做白名单阻断。
+  `code_review` 白名单；清单外**产品源码**改动为范围蔓延 **blocker**（阻断 `code_review` 门禁），已 `resolved`
+  且 `acceptedItems` 经统一匹配器接受 `scope:<path>`（或 `scope:*`）的升级可豁免并转为 warning。无设计文件
+  清单（旧夹具/无设计件）时不做白名单阻断；设计件存在但注册表解析错误（`designDeclaredFilesResult().errors`）
+  时 **fail-closed**：`reviewScopeBlockers` 报 blocker（`ERR-GIT-004`）并在材料单列「设计交付文件清单解析错误」。
 - **评审哈希与失效**（`gates.ts` 的 `currentReviewHash`/`reviewGate`、`service/review.ts` 的提交校验一致）：
   `code_review`/`test_code_review` 的哈希为 `交付件哈希:检视范围指纹`；`reviewScopeFingerprint`
   （`git.ts`）只对范围内文件的 `base..HEAD` diff 与当前工作区内容求哈希。第三方/非源码交付件或非本阶段源码
-  变化不使评审失效；范围内源码变化使评审失效并需重新取材料。证据与全量 `codeFingerprint` 口径不变
+  变化不使评审失效；范围内文件（含新需求纳入的构建脚本/配置/锁文件）变化使评审失效并需重新取材料。评审材料
+  diff 使用 `git diff <base>`（与评审哈希的工作区口径一致）。证据与全量 `codeFingerprint` 口径不变
   （锁文件/构建脚本变化仍使测试证据指纹失效）。
+- **分支/工作区/HEAD 交付完整性（TODO 33 / J8+N2）**：`req_verify` 入口与锁内复查当前分支必须是需求分支
+  （`ERR-GIT-010`，安全底线对 legacy 同样适用）；允许 dirty 运行 `req_verify`，证据记录 `gitHead`/`gitBranch`/`dirty`。
+  `code_review`/`test_code_review`/`testing`/`ga_analysis`/`ga` 出口及 `req_ga` 统一检查需求分支、工作区干净
+  （`ERR-GIT-011`）与最新通过证据的 `gitHead`（或 legacy 的代码指纹）与当前代码 HEAD 一致；新需求阻断，legacy
+  仅 warning；dirty 可跑测试但不可交付，提交后须重新验证。
 - **检查项**：CR-17（代码评审）、TR-07（测试代码评审）；brief/persona/common 同步。
 
 ### 缺陷回归分层与测试报告
@@ -641,10 +658,11 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
 ### 设计约束继承与验收口径语义（IMP-0017 / IMP-0021）
 
 - design-p1/design-p2/simple-design 模板含 `## 约束继承与新增` 分区表（`约束 | 分类（继承自基线/新增/待定） |
-  来源/依据`）。校验器（`validation.ts` 的 `checkConstraintInheritance`）对缺章节/缺表/分类非法/继承无来源/
+  来源/依据 | 接受项键`）。校验器（`validation.ts` 的 `checkConstraintInheritance`）对缺章节/缺表/分类非法/继承无来源/
   新增无来源（须含 REQ/FP/ANG/Q-/ESC-/澄清/提出人确认/基线文档/一阶段设计等来源）→ error；
-  `待定` 项须在来源列注明 `ESC-xxx`，且存在 resolved 升级的 `acceptedItems` 接受该项或 `decision` 明确该项，
-  否则 error（`validateArtifact` 将 state 传入 validateP1/P2/SimpleDesign）。
+  `待定` 项须在来源列写出实际 `ESC-NNN` 并在 `接受项键` 列写出精确键（默认约束文本），由该升级 `resolved` 且
+  `acceptedItems` 精确接受（`decision` 不参与匹配，`ESC-` 子串不算 ID；结构化模式缺列/缺键报 `ERR-ESC-002`，
+  其余报 `ERR-ESC-001/004` 并附可接受键），否则 error（`validateArtifact` 将 state 传入 validateP1/P2/SimpleDesign）。
 - clarification/simple-design 模板含 `## 验收口径语义` 表（`REQ | 判定入口 | 边界条件 | 反证条件 | 阈值归属`）；
   `checkAcceptanceSemantics` 对缺章节/缺表/缺列/缺少某 REQ 行/任意单元格为空或占位（无/待定/TBD/视情况/看情况等）
   → error。
@@ -656,11 +674,13 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
   status: "open" | "disposed", disposition?, disposedBy?, disposedAt?, raisedBy, raisedAt }`，挂在
   `ReviewCycle.observations`，`ReviewSubmission.observationIds` 关联提交时创建的观察。
 - `req_review_submit` 接受 `observations[]`（`location`/`description`/`suggestion` 必填，
-  `ownerRole`/`ownerStage` 缺省为本阶段作者/下一阶段）；批准时允许带观察（与 findings 不同）。
+  `ownerRole`/`ownerStage` 缺省为本阶段作者/当前阶段）；批准时允许带观察（与 findings 不同）。
 - `req_finding(action="dispose", observationId="OBS-xxx", note="处置结论")` 由负责人角色或主控执行，
   写入 `disposition` 并置终态 `disposed`。
-- `canAdvance` 对任何 `status="open"` 的观察输出 blocker（阶段推进门禁），不影响 `reviewSubmit` 批准；
-  评审材料/评审文档/status 展示观察与处置结论。
+- **`ownerStage` 承接语义（TODO 37 / E7）**：未指定或等于当前阶段的观察在当前阶段阻断推进；`ownerStage` 位于
+  当前阶段之后的观察允许推进并承接（不阻断中间阶段），到达承接阶段后（及离开前）必须处置完毕；已处置的观察
+  永不阻断。`canAdvance`/`blockingObservations`/`status`/评审材料口径一致；旧 state 缺 `ownerStage` 按当前阶段处理。
+  不影响 `reviewSubmit` 批准。
 
 ### 开发启动前验证配置自检与基线分诊（IMP-0027）
 

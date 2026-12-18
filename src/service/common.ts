@@ -16,11 +16,13 @@ import {
   TEMPLATES,
 } from "../constants.js";
 import {
+  blockingObservations,
   canAdvance,
   currentReviewHash,
   executionMode,
   isReviewStage,
   nextStage,
+  stagesAfter,
 } from "../gates.js";
 import {
   artifactFile,
@@ -34,6 +36,7 @@ import {
   normalizeTitle,
   tableRows,
 } from "../util.js";
+import { effectiveAcceptedKeys } from "../escalation-match.js";
 import {
   validateClarification,
   validateP1,
@@ -187,9 +190,35 @@ export function statusText(state: RequirementState): string {
     "## 未决事项",
     `- 未回答澄清问题：${openQuestions.length}`,
     `- 未闭环评审意见：${findings.length}`,
-    `- 未处置非阻塞评审观察：${state.reviews.flatMap((review) => review.observations ?? []).filter((observation) => observation.status === "open").length}`,
+    `- 未处置非阻塞评审观察（当前阶段需处置）：${blockingObservations(state).length}；待承接阶段处置：${state.reviews
+      .flatMap((review) => review.observations ?? [])
+      .filter((observation) => observation.status === "open")
+      .filter((observation) => !blockingObservations(state).some((item) => item.id === observation.id)).length}`,
+    ...(() => {
+      const deferred = state.reviews
+        .flatMap((review) => review.observations ?? [])
+        .filter((observation) => observation.status === "open")
+        .filter((observation) => !blockingObservations(state).some((item) => item.id === observation.id));
+      if (deferred.length === 0) return [];
+      return deferred.map(
+        (observation) =>
+          `  - ${observation.id} 承接到 ${observation.ownerStage ?? "(未指定)"} 阶段处置（当前可推进，离开承接阶段前必须处置）`,
+      );
+    })(),
     `- 未关闭缺陷：${defects.length}`,
     `- 未关闭变更：${state.changes.filter((change) => change.status === "open").length}`,
+    ...(state.escalations.length > 0
+      ? [
+          "",
+          "## 升级与接受",
+          ...state.escalations.map((escalation) => {
+            const keys = effectiveAcceptedKeys(escalation);
+            return `- ${escalation.id}（${escalation.status}）：${escalation.topic}；接受项（原文）：${
+              escalation.acceptedItems?.length ? escalation.acceptedItems.join("、") : "（无）"
+            }；接受项键（canonical）：${keys.length ? keys.join("、") : "（无）"}`;
+          }),
+        ]
+      : []),
     "",
     "## 交付件",
     artifacts || "- 暂无",
@@ -433,7 +462,7 @@ export function briefText(state: RequirementState, role: Role): string {
         "CR-14：逐个契约项（IF/接口字段/帧字段/界面元素）核对是否真实实现并断言了生产端→传输帧→消费端链路；仅测构造函数/纯函数不算覆盖，未接线即提 blocker/major。",
         "CR-15：界面类需求或含前端/静态资源变更的交付必须有当前代码指纹下通过的 smoke 证据（日志含 SMOKE_HTTP_OK、SMOKE_ASSETS_OK、逐资源 SMOKE_ASSET_OK；有浏览器时 SMOKE_BROWSER_OK viewport=1280x800 interaction=...；无浏览器时须有真人 acceptedItems 接受 smoke:browser）；仅静态源码断言不算。",
         "CR-16：核对设计与实现文件清单一致——二阶段设计/简易设计声明的 MOD 路径、界面元素映射文件、交付文件清单均实际存在于代码目录且非空，界面元素/接口条目均已映射到实现文件与测试；缺失未获真人接受（file:<path>）或未经变更流程改写设计即提 blocker。",
-        "CR-17：检视目标仅含当前阶段产品源码交付件（不含测试源码）；第三方依赖/工具链缓存、锁文件、构建脚本与产物、证据、文档等非源码交付件已在「已排除的第三方/非源码交付件」段落逐项列明（路径/数量/原因），不得因排除项未进入 diff 而当作已检查；设计交付文件清单外的产品源码改动未获真人 acceptedItems(scope:<path>) 接受即提 blocker。",
+        "CR-17：检视范围（新需求）为产品源码 + 构建/工具脚本 + 构建/工具配置 + 依赖清单与锁文件（独立类别，全部进入 diff 与评审失效指纹；旧需求 legacy 按旧范围并 warning）；测试源码/第三方/产物/证据/文档已排除并在「已排除的第三方/非源码交付件」段落逐项列明（路径/数量/原因），不得因排除项未进入 diff 而当作已检查；设计注册表解析错误 fail-closed；设计交付文件清单外的产品源码改动未获真人 acceptedItems(scope:<path>) 精确接受即提 blocker。",
         "CR-18：核对构建与工具链原则（IMP-0045）——自研源码与可重建依赖/工具链缓存分界（源码与仓库根 build/ 构建脚本入库；缓存/工具链目录只留本地、按忽略规则排除、已入索引用 git rm --cached 移出且不删本地缓存）、版本锁定（依赖锁文件入库、git 依赖固定 commit/tag、工具链固定版本文件如 .nvmrc/rust-toolchain.toml）、构建脚本目录（build/）与缓存清理命令（build/<script> -Clean）真实可执行且清理不删源码/锁文件、构建阶段网络边界与运行时网络说明、忽略规则与构建/开发文档（README.md、AGENTS.md）已同步，且与 dev-report §8 一致；缺项或与实际仓库不符即提 blocker/major。",
       );
       if (stage === "test_code_review") {
@@ -448,7 +477,7 @@ export function briefText(state: RequirementState, role: Role): string {
       "先调用 req_dev_start 建/切分支并记录基线。",
       `按${simple ? "简易设计（design-simple.md）" : "二阶段设计（design-p2.md）"}实现；编写开发视角单测与功能测试。`,
       "源码完成后用 req_artifact(kind=agents-guide) 交付代码目录根 AGENTS.md（含 §7「构建与工具链约定」）。",
-      "提交所有代码（含 AGENTS.md），确保工作区干净。代码评审只检视本需求的产品源码交付件（不含测试源码、第三方、锁文件、构建产物、证据、文档）；设计交付文件清单外的产品源码改动会被门禁阻断，需移除或走变更/升级接受。",
+      "提交所有代码（含 AGENTS.md），确保工作区干净（提交后再请求评审/交付；dirty 可跑测试但不可交付）。代码评审检视本需求产品源码 + 构建/工具脚本 + 构建/配置/依赖清单与锁文件（测试源码、第三方、产物、证据、文档排除）；设计交付文件清单外的产品源码改动会被门禁阻断，需移除或走变更/升级接受。",
       "调用 req_verify 跑 build/unit/functional，必须全部通过。缺陷修复时在 req_defect(action=\"fix\") 声明影响面：局部修复传 impactScope=\"local\" 与 affectedTests=[...]，先让测试/开发用 req_verify(scope=\"targeted\", targets=[...]) 跑受影响测试（需主控配置 targeted 命令，支持 {targets} 占位），局部通过后全局验证只执行一次；全局修复省略或传 impactScope=\"global\"。同一修复轮次重复全局验证被拒绝，需重新修复进入新一轮。",
       "界面类需求或含前端/静态资源变更（html/css/js/jsx/tsx/vue/svelte 或设计声明的前端交付文件）时，必须让主控用 req_config(commands={smoke:\"...\"}) 配置界面冒烟命令，并用 req_verify(names=[\"smoke\"]) 产出当前代码指纹下 exit=0 的 smoke 证据：日志含 SMOKE_HTTP_OK、逐资源 SMOKE_ASSET_OK、汇总 SMOKE_ASSETS_OK；有浏览器时 SMOKE_BROWSER_OK viewport=1280x800 interaction=<动作>，无浏览器时须由真人 req_escalate(action=\"resolve\", acceptedItems=[\"smoke:browser\"]) 接受真实渲染风险。",
       "设计声明的必需交付文件（MOD 路径、界面元素映射文件、交付文件清单）必须真实存在于代码目录且非空；缺失不得静默省略，必须实现，或由真人 req_escalate(action=\"resolve\", acceptedItems=[\"file:<path>\"]) 接受 / 走变更流程改写设计。",

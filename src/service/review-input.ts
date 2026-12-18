@@ -34,6 +34,7 @@ import { assertRole, isArtifactInScope, reviewerBaseline } from "./common.js";
 import type { ReviewScope, ReviewScopeStage } from "../review-scope.js";
 import { reviewScopeForState } from "../review-scope.js";
 import { redactSecrets } from "../redact.js";
+import { effectiveAcceptedKeys } from "../escalation-match.js";
 import { readEvidenceLog } from "../archive.js";
 
 const UNTRUSTED_OPEN = "<<<UNTRUSTED-CONTENT";
@@ -231,16 +232,21 @@ function codeDiff(state: RequirementState, scope: ReviewScope): string {
       ? `（本次改动不涉及测试源码交付件；检视范围：${scopeLabel} 0 个，已排除 ${scope.excluded.length} 个非检视目标文件，见下方排除清单）`
       : `（base commit 之后没有产品源码交付件改动；检视范围：${scopeLabel} 0 个，已排除 ${scope.excluded.length} 个非检视目标文件，见下方排除清单）`;
   }
+  // `git diff <base>` compares the working tree against the base, matching the review hash which
+  // covers base..HEAD plus the current working-tree content (dirty trees are blocked at the gate).
   const diff = git(
     state.codeDir,
-    ["diff", "--no-color", "--unified=3", `${state.baseCommit}..HEAD`, "--", ...selected],
+    ["diff", "--no-color", "--unified=3", state.baseCommit, "--", ...selected],
     true,
   ).stdout;
+  const categorized = selected.some((file) => (scope.includedKinds[file] ?? "source") !== "source");
   return [
     `检视范围：${scopeLabel}（${selected.length} 个）；已排除非检视目标 ${scope.excluded.length} 个（见「已排除的第三方/非源码交付件」）。`,
     "",
     `改动文件（${selected.length}）：`,
-    ...selected.map((file) => `- ${file}`),
+    ...selected.map((file) =>
+      categorized ? `- ${file}（类别：${scope.includedKinds[file] ?? "source"}）` : `- ${file}`,
+    ),
     "",
     "```diff",
     diff.trim(),
@@ -253,7 +259,7 @@ function excludedSection(scope: ReviewScope): string {
   const reasonLabel =
     scope.stage === "test_code_review"
       ? "测试代码评审只检视测试源码交付件；以下改动不属于测试代码检视范围（含产品源码路径，可用于核对 TR-03 是否改动了产品代码）。"
-      : "代码评审只检视本需求的产品源码交付件；以下改动属于第三方/非源码交付件或测试源码，不属于代码检视范围。";
+      : "代码评审检视本需求的产品源码及第一方构建脚本/构建配置/依赖清单与锁文件交付件（旧需求按旧范围只含产品源码）；以下改动属于第三方/非源码交付件或测试源码，不属于代码检视范围。";
   const lines = [
     "## 已排除的第三方/非源码交付件",
     "",
@@ -278,7 +284,8 @@ function excludedSection(scope: ReviewScope): string {
 /** First-party product source paths changed in this requirement (for TR-03 in test-code review). */
 function productSourcePaths(state: RequirementState): string[] {
   if (!state.baseCommit || !isGitRepo(state.codeDir)) return [];
-  return reviewScopeForState(state, "code_review").included;
+  const scope = reviewScopeForState(state, "code_review");
+  return scope.included.filter((file) => (scope.includedKinds[file] ?? "source") === "source");
 }
 
 /** The delivered AGENTS.md, or absence reported explicitly. */
@@ -362,12 +369,12 @@ function acceptedEscalationsSection(state: RequirementState): string | undefined
   );
   if (resolved.length === 0) return undefined;
   const table = [
-    "| 升级ID | 主题 | 裁决 | requirementAction | 明确接受的条目 |",
-    "|---|---|---|---|---|",
-    ...resolved.map(
-      (escalation) =>
-        `| ${escalation.id} | ${tableCell(escalation.topic)} | ${tableCell(escalation.decision ?? "")} | ${escalation.requirementAction ?? "continue"} | ${tableCell((escalation.acceptedItems ?? []).join("、") || "（无结构化接受条目）")} |`,
-    ),
+    "| 升级ID | 主题 | 裁决 | requirementAction | 明确接受的条目 | 接受项键（canonical） |",
+    "|---|---|---|---|---|---|",
+    ...resolved.map((escalation) => {
+      const keys = effectiveAcceptedKeys(escalation);
+      return `| ${escalation.id} | ${tableCell(escalation.topic)} | ${tableCell(escalation.decision ?? "")} | ${escalation.requirementAction ?? "continue"} | ${tableCell((escalation.acceptedItems ?? []).join("、") || "（无结构化接受条目）")} | ${tableCell(keys.join("、") || "（无）")} |`;
+    }),
   ].join("\n");
   return [
     "## 已接受的升级与豁免（真人裁决）",
@@ -558,9 +565,14 @@ export function buildReviewMaterial(
 
   if (stage === "code_review") {
     const scope = reviewScopeForState(state, "code_review");
-    sources.push("git diff(base..HEAD) -- 产品源码交付件", "已排除交付件清单", "AGENTS.md", "evidence/*.log");
+    sources.push("git diff(-- 产品源码交付件/构建脚本/配置/依赖清单与锁文件)", "已排除交付件清单", "AGENTS.md", "evidence/*.log");
     blocks.push(section("代码改动（base..HEAD，统一 diff）", codeDiff(state, scope)));
     blocks.push(excludedSection(scope));
+    if (scope.declaredErrors.length > 0) {
+      blocks.push(
+        `## 设计交付文件清单解析错误（评审范围白名单不可用，fail-closed）\n\n${wrapUntrustedContent("design-registry", redactSecrets(scope.declaredErrors.join("\n")))}\n`,
+      );
+    }
     blocks.push(section("AGENTS.md", agentsGuide(state)));
     blocks.push(section("验证证据（req_verify 记录）", evidenceSection(state)));
   }
@@ -572,7 +584,7 @@ export function buildReviewMaterial(
         "",
         "- 必须按测试计划的 §6 设计条目覆盖矩阵、§7 存在性/负向测试、§11 契约接线矩阵逐项核对全部设计条目，不允许只审已实现的部分。",
         "- 每个契约项（IF/接口字段/帧字段/界面元素）必须有生产端→传输帧→消费端端到端断言；仅测构造函数/纯函数不算覆盖。",
-        "- 测试计划中的未自动化/人工走查/无法测量条目必须关联已 resolved 且 acceptedItems 明确接受的升级；否则不得批准。",
+        "- 测试计划中的未自动化/人工走查/无法测量条目必须关联已 resolved 且 acceptedItems 按精确“接受项键”接受的升级（禁止子串/正文匹配）；否则不得批准。",
         "",
       ].join("\n"),
     );

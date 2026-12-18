@@ -19,7 +19,7 @@ import { changedFiles, codeFingerprint, isGitRepo } from "./git.js";
 import { readArtifact, requirementDir } from "./store.js";
 import { executionMode } from "./util.js";
 import { isUiRequirement } from "./ui-design.js";
-import { escalationAcceptsText } from "./validation.js";
+import { escalationAcceptsKey } from "./escalation-match.js";
 import { issue, pushIssue, type ValidationIssue } from "./issues.js";
 import { PathError, resolveInside } from "./paths.js";
 import { readEvidenceLog } from "./archive.js";
@@ -268,7 +268,7 @@ export function smokeEvidenceIssues(state: RequirementState): ValidationIssue[] 
     const accepted = (state.escalations ?? []).some(
       (escalation) =>
         escalation.status === "resolved" &&
-        escalationAcceptsText(escalation, SMOKE_BROWSER_ACCEPT_ITEM),
+        escalationAcceptsKey(escalation, SMOKE_BROWSER_ACCEPT_ITEM),
     );
     if (!accepted) add("ERR-SMOKE-002", { base });
   }

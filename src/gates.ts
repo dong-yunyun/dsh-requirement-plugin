@@ -24,6 +24,7 @@ import { smokeEvidenceBlockers } from "./smoke.js";
 import { reconciliationBlockers } from "./reconcile.js";
 import { reviewScopeBlockers, reviewScopeHash } from "./review-scope.js";
 import { deriveBlockedReasons } from "./blocked-on.js";
+import { branchAndCleanBlockers } from "./flow-gates.js";
 
 // `executionMode` lives in `util` so the validator can share it without importing `gates`.
 export { executionMode };
@@ -265,11 +266,38 @@ const DELIVERABLE_AUDIT_STAGES: Stage[] = [
   "ga",
 ];
 
+/** Stages that require a clean working tree, the requirement branch and evidence at HEAD (J8/N2). */
+const DELIVERY_EXIT_STAGES: Stage[] = [
+  "code_review",
+  "test_code_review",
+  "testing",
+  "ga_analysis",
+  "ga",
+];
+
 /**
  * Deliverable hygiene gate: forbidden process/result artifacts must not be committed in
  * `base..HEAD` or tracked in the index. Existing repositories without commits are skipped only
  * when there is no git at all (other gates already block that in development).
  */
+/** Stages strictly after the current one along the requirement's stage path. */
+export function stagesAfter(state: RequirementState): Stage[] {
+  const stages: Stage[] = [];
+  const seen = new Set<Stage>();
+  let cursor = nextStage(state);
+  while (cursor && !seen.has(cursor)) {
+    stages.push(cursor);
+    seen.add(cursor);
+    cursor = nextStage({ ...state, stage: cursor });
+  }
+  return stages;
+}
+
+/** Open observations that block advancing out of the current stage (deferred ones excluded). */
+export function blockingObservations(state: RequirementState) {
+  return openObservations(state, stagesAfter(state));
+}
+
 function deliverableAuditGate(state: RequirementState, out: AdvanceCheck): void {
   if (!DELIVERABLE_AUDIT_STAGES.includes(state.stage)) return;
   if (!isGitRepo(state.codeDir)) return;
@@ -299,6 +327,14 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
     out.blockers.push(`当前等待真人处理：${reason}`);
   }
   deliverableAuditGate(state, out);
+  // Delivery exits require the requirement branch, a clean working tree and evidence consistent
+  // with the committed HEAD (dirty trees may run tests, never deliver). Legacy requirements keep
+  // the old behaviour with a warning.
+  if (DELIVERY_EXIT_STAGES.includes(state.stage)) {
+    const flow = branchAndCleanBlockers(state, { requireClean: true, requireHead: true });
+    out.blockers.push(...flow.blockers);
+    out.warnings.push(...flow.warnings);
+  }
   // UI/front-end deliveries need real-entry smoke evidence, and every design-declared delivery
   // file must exist in the code directory (or be explicitly accepted by a human escalation).
   for (const blocker of smokeEvidenceBlockers(state)) out.blockers.push(blocker);
@@ -324,11 +360,12 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
   ) {
     out.blockers.push("存在未关闭的变更请求 CR。");
   }
-  // Non-blocking observations never block approving a review, but they do block advancement until
-  // every one carries a recorded disposition (IMP-0036).
-  for (const observation of openObservations(state)) {
+  // Non-blocking observations never block approving a review, but they do block advancement once
+  // the current stage is their owner stage (or the owner stage has been passed / is missing):
+  // an observation may be carried forward while its `ownerStage` is still ahead (IMP-0036/E7).
+  for (const observation of blockingObservations(state)) {
     out.blockers.push(
-      `非阻塞评审观察 ${observation.id} 未处置（${observation.description}）；请通过 req_finding(action="dispose", observationId="${observation.id}", note="<处置结论>") 记录处置结论后再推进。`,
+      `非阻塞评审观察 ${observation.id} 未处置（${observation.description}；承接阶段：${observation.ownerStage ?? "未指定（当前阶段）"}）；请通过 req_finding(action="dispose", observationId="${observation.id}", note="<处置结论>") 记录处置结论后再离开当前阶段。`,
     );
   }
 

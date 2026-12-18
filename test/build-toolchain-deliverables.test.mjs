@@ -22,6 +22,19 @@ test("deliverables classifier tracks root build scripts but keeps nested build o
     assert.equal(result.kind, "script", `${file} kind`);
     assert.equal(isForbiddenDeliverable(file), false);
   }
+  // Root build/ only allows whitelisted build/clean scripts; generated artifacts stay forbidden (E6).
+  for (const [file, expectedRule] of [
+    ["build/bundle.js", "output.build-generated"],
+    ["build/assets.json", "output.build-generated"],
+    ["build/index.html", "output.build-generated"],
+    ["build/nested/output.js", "output.build-generated"],
+  ]) {
+    const result = classifyDeliverable(file);
+    assert.equal(result.allowed, false, `${file} must be rejected`);
+    assert.equal(result.category, "output", `${file} category`);
+    assert.equal(result.rule, expectedRule, `${file} rule`);
+    assert.equal(isForbiddenDeliverable(file), true);
+  }
   const lock = classifyDeliverable("package-lock.json");
   assert.equal(lock.allowed, true);
   assert.equal(lock.kind, "lockfile");

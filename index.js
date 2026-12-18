@@ -30,7 +30,7 @@ import { deriveBlockedReasons } from './lib/blocked-on.js'
 import { legacyWorkflowWarning, isLegacyRequirement } from './lib/workflow-version.js'
 import { configureRedaction, redactSecrets } from './lib/redact.js'
 import { setStateLockOptions } from './lib/state-lock.js'
-import { isGitRepo, currentBranch, isWorkingTreeClean } from './lib/git.js'
+import { auditAllTrackedDeliverables, isGitRepo, currentBranch, isWorkingTreeClean } from './lib/git.js'
 import { improvementsDir } from './lib/improvements.js'
 import { directRunner, setShellRunner } from './lib/shell-run.js'
 import { createPendingPresetCache } from './lib/pending-presets.js'
@@ -571,11 +571,11 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_verify',
       description:
-        '实际执行配置中的构建/单测/功能测试/局部回归/界面冒烟命令，记录退出码、日志、耗时与代码指纹。names 支持 build、unit、functional、lint、nfr、smoke、targeted；scope="targeted" 执行 targeted 命令（targets 为受影响测试路径/名称，或传 defectId 使用其 affectedTests），证据以 kind="targeted"、scope="targeted" 记录；scope="global" 或 functional/test 记为全局证据（scope="global"）。缺陷回归分层：局部修复须先局部证据通过再执行一次全局验证；同一修复轮次（fixedAt+当前指纹）重复全局验证被拒绝。smoke 证据以 kind="smoke" 记录，界面类/前端静态资源交付在开发/代码评审/测试/GA 前必须有当前指纹下通过的 smoke 证据。开发或测试可调用；代码评审（test_code_review）返工时由本阶段作者重跑。',
+        '实际执行配置中的构建/单测/功能测试/局部回归/界面冒烟命令，记录退出码、日志、耗时与代码指纹（并记录 gitHead/gitBranch/dirty；仅能在需求分支运行，dirty 可跑测试但不可交付）。names 支持 build、unit、functional、lint、nfr、smoke、targeted；scope="targeted" 执行 targeted 命令（targets 为受影响测试路径/名称，或传 defectId 使用其 affectedTests；scope="targeted" 时 names 只能省略或 ["targeted"]，不能混用其他命令），证据以 kind="targeted"、scope="targeted" 记录；全局证据只接受 functional/test（scope="global" 与 names 不兼容会被拒绝；lint/smoke/nfr/unit/build 即使传 scope="global" 也不算全局证据）。缺陷回归分层：局部修复须先局部证据通过再执行一次全局验证；同一修复轮次（fixedAt+当前指纹）重复全局验证被拒绝。smoke 证据以 kind="smoke" 记录，界面类/前端静态资源交付在开发/代码评审/测试/GA 前必须有当前指纹下通过的 smoke 证据。开发或测试可调用；代码评审（test_code_review）返工时由本阶段作者重跑。',
       parameters: params({
         requirementId: requirementIdParam,
-        names: arr(str(), '命令名，例如 build、unit、functional、nfr、smoke；scope="targeted" 时可省略'),
-        scope: enumOf(['targeted', 'global'], '检视/验证范围：targeted=受影响测试局部回归，global=全局验证（functional/test 默认全局）'),
+        names: arr(str(), '命令名，例如 build、unit、functional、nfr、smoke；scope="targeted" 时只能省略或 ["targeted"]'),
+        scope: enumOf(['targeted', 'global'], '检视/验证范围：targeted=受影响测试局部回归；global=全局验证（只接受 functional/test，其他命令传 global 会被拒绝且不计为全局证据）'),
         targets: arr(str(), 'scope="targeted" 的受影响测试路径/名称（须覆盖缺陷 linkedCase 与 affectedTests）；省略时若传 defectId 则取该缺陷 affectedTests'),
         defectId: str('关联缺陷 ID（可选，记录在证据中；局部回归目标可取自缺陷 affectedTests）'),
       }),
@@ -612,7 +612,7 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_escalate',
       description:
-        '真人裁决：open 由主控开启；resolve 由主控记录真人决定，可同时关闭/豁免某条评审意见。需求是否取消只由结构化字段 requirementAction 决定（默认 continue；仅显式 cancel 才把需求置为 cancelled），裁决正文 decision 中的“取消/cancel”等字样不影响需求状态。resolve 时用 acceptedItems 结构化记录真人明确接受/豁免的条目（未覆盖/未自动化/人工走查风险、对应 TC/设计条目等）；未列入 acceptedItems 的条目不算被接受，testing/GA 门禁继续阻断。',
+        '真人裁决：open 由主控开启；resolve 由主控记录真人决定，可同时关闭/豁免某条评审意见。需求是否取消只由结构化字段 requirementAction 决定（默认 continue；仅显式 cancel 才把需求置为 cancelled），裁决正文 decision 中的“取消/cancel”等字样不影响需求状态。resolve 时用 acceptedItems 结构化记录真人明确接受/豁免的精确键（ID 如 TC-001/UI-001，命名空间/路径如 file:<path>/scope:<path>/smoke:browser，或规范化 label；通配仅完整项 "*"/"全部"）；提交时按精确键规范化校验（空/无效项报 ERR-ESC-003 不写 state），返回 canonical 接受项键；未列入 acceptedItems 的条目不算被接受，testing/GA 门禁继续阻断；裁决正文 decision 不参与接受判定。',
       parameters: params(
         {
           requirementId: requirementIdParam,
@@ -628,7 +628,7 @@ function toolDefinitions(config) {
           ),
           acceptedItems: arr(
             str(),
-            '真人明确接受/豁免的条目（如 TC-002、UI-001、人工走查等）；未列入的未覆盖/未自动化/人工走查条目仍被门禁阻断',
+            '真人明确接受/豁免的精确键（如 TC-002、UI-001、file:src/a.css、scope:src/a.js、smoke:browser 或规范化 label）；按精确键匹配且禁止子串（TC-001 不接受 TC-0010）；未列入的未覆盖/未自动化/人工走查条目仍被门禁阻断',
           ),
           note: str('说明'),
           findingId: str('关联评审意见'),
@@ -712,9 +712,12 @@ function toolDefinitions(config) {
     }),
     tool({
       toolName: 'req_doctor',
-      description: '自检：preset 挂载、当前角色、需求状态、git、命令配置、shell 与改进项目录。',
-      parameters: params({}),
-      run: (_args, call) => doctorText(call, config),
+      description:
+        '自检：preset 挂载、当前角色、需求状态、git、命令配置、shell 与改进项目录。传 full=true 时额外执行全仓交付物卫生审计（历史被追踪的禁止入库产物逐项列出并给出 git rm --cached 清理指引）；门禁默认只审计本需求 base..HEAD 与已暂存内容。',
+      parameters: params({
+        full: bool('全仓交付物卫生审计（历史遗留产物明细，不阻断无关需求门禁）'),
+      }),
+      run: (args, call) => doctorText(call, config, args),
     }),
   ]
 }
@@ -855,7 +858,7 @@ function makeBannerSource(config) {
 
 // --------------------------------------------------------------------------- self check
 
-function doctorText(call, config) {
+function doctorText(call, config, args = {}) {
   const lines = ['# req_doctor', '']
   const preset = presetOf(call.agentRef)
   lines.push(`- 当前角色：${labelFor(call.role)}（${call.role}）`)
@@ -902,6 +905,19 @@ function doctorText(call, config) {
     lines.push(`- 设计归档：${archive}（${existsSync(archive) ? '存在' : '缺失'}）`)
     if (Object.keys(active.config.commands).length === 0) {
       lines.push('- 警告：没有构建/测试命令，开发门禁无法通过。请调用 `req_config`。')
+    }
+  }
+  if (args?.full === true) {
+    const repo = active?.codeDir ?? call.controlDir
+    lines.push('', '## 全仓交付物卫生审计（req_doctor --full）')
+    if (!isGitRepo(repo)) {
+      lines.push(`- 代码目录不是 git 仓库：${repo}`)
+    } else {
+      const audit = auditAllTrackedDeliverables(repo)
+      lines.push(`- 审计仓库：${repo}`)
+      lines.push(`- 历史遗留/被追踪的禁止入库产物：${audit.violations.length} 项`)
+      for (const violation of audit.violations) lines.push(`  - ${violation.message}`)
+      if (audit.violations.length === 0) lines.push('- 无')
     }
   }
   lines.push('', `- 改进项目录：${improvementsDir()}`)
@@ -1117,7 +1133,11 @@ function commandTools(config) {
     {
       name: 'req-doctor',
       description: '自检：preset 挂载、角色、需求、git、命令配置',
-      handler: async (invocation) => runText(invocation, (call) => doctorText(call, config)),
+      handler: async (invocation) =>
+        runText(invocation, (call, inv) => {
+          const full = /--full\b/.test(String(inv?.rawInput ?? ''))
+          return doctorText(call, config, { full })
+        }),
     },
   ]
 }

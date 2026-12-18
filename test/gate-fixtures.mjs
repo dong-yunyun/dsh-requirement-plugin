@@ -26,7 +26,7 @@ export function git(cwd, ...args) {
 /** Create a git repo with one base commit, then a feature commit containing `featureFiles`. */
 export function makeRepo(baseFiles = {}, featureFiles = {}) {
   const dir = makeDir("dsh-req-repo-");
-  git(dir, "init");
+  git(dir, "init", "-b", "main");
   git(dir, "config", "user.email", "test@example.com");
   git(dir, "config", "user.name", "Test User");
   const defaults = {

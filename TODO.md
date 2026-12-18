@@ -11,6 +11,8 @@
 >
 > **2026-12-18 第 0 波（TODO 20/21/22/39/41/42/43）已完成**：OPT-02 错误码体系、OPT-03 单一来源生成、OPT-04 类型检查与 CI、删除 allowCommit 文档提交 opt-in、A5 低危清理、评审材料分页校验、改进项与预设缓存小问题；详见各条「状态/实现位置/测试」。
 >
+> **2026-12-18 第 1 波 B 组（TODO 33/34/35/36/37）已完成**：评审/测试/GA 交付完整性与可见性（构建脚本/配置/锁文件纳入评审范围与失效指纹、分支/干净/HEAD 出口校验、evidence gitHead/gitBranch/dirty）、评审范围与缺陷证据准确性（设计注册表错误 fail-closed、targetCovers 精确匹配、全局证据白名单、scope/names 兼容性）、结构化接受匹配与约束升级绑定（`src/escalation-match.ts` 单一匹配器、`接受项键`/`acceptedItemKeys`、模板/检查项/生成物同步）、交付物审计范围与根 build/ 放行（`auditGitDeliverables` 默认范围化 + `req_doctor --full` 全仓明细、根 build 仅脚本白名单）、非阻塞观察 ownerStage 承接语义；详见各条「状态/实现位置/测试」。
+>
 > 说明：记录日期 2026-12-15。**2026-12-16 已完成第 1、2、3、4、5、6、7、8、9、10、11、12、13 项**（测试设计来自设计条目注册表、界面类需求的示意图/元素清单/线框/状态矩阵/元素映射/交付文件清单、界面类交付真实入口 smoke 证据、契约生产—传输—消费接线校验、设计与实现/测试对账、未自动化/人工走查风险结构化真人接受、人工裁决结构化动作、基线表格全量解析与声明条数校验、归档改进项逐项落地、生成代码仓的依赖/工具链构建原则、按阶段评审检视范围与排除清单、缺陷回归分层 targeted/全局一次、git 交付产物甄别）；**当前新增第 14～18 项（缺陷修复流程轻量化优化）待修**；**2026-12-18 新增第 19～30 项（插件整体优化建议）已完成设计、待实施**；**2026-12-18 第三轮评审（A/E/F）与引申问题已纳入第 31～43 项待修；设计文档已按 F1～F10 修订**；**2026-12-18 新增第 44～49 项（测试设计隔离与设计驱动补强）已完成设计、待实施，设计见 `docs/2026-12-18-test-design-isolation-design.md`**；**2026-12-18 新增第 50 项（NFR 零适用必须可挑战，承接第三轮 H3）已完成设计、待实施，设计见 `docs/2026-12-18-nfr-applicability-challenge-design.md`**；**2026-12-18 第三轮 H/I 剩余条目已按评估结论纳入第 51～64 项（已设计待实施，设计见 `docs/2026-12-18-nfr-test-evidence-design.md`）；H3→第50项、I5→第44～49项、I2→并入第34项**；**2026-12-18 第三轮 J/K/L/M 剩余条目已按评估结论纳入第 65～87 项（已设计待实施，设计见 `docs/2026-12-18-role-flow-clarification-design.md` 与 `docs/2026-12-18-design-implementation-consistency-design.md`）；J8 并入第 33 项；J/K/L/M 回复见 third-review-todo.md §O**；**2026-12-18 新增第 88～91 项（机器校验协议可见性与格式返工优化）已完成设计、待实施，设计见 `docs/2026-12-18-author-visible-protocol-design.md`**；**2026-12-18 新增第 92～94 项（效率提升补充：外部证据刷新交接、命令可执行解析、基线后置目标）已完成设计待实施，设计见 `docs/2026-12-18-efficiency-followup-design.md`；指纹强绑定非行为变更重验已并入第 91 项；第 29 项补充忽略规则初始化/迁移，第 35 项补充结构化升级引用**；**2026-12-18 最新评审修订：I5 改为现有 `req-tester` 的隔离 assignment（不新增角色/预设）、K11 增加语义变化分类、H3 保留已确认口径并增加独立成本评估前置、J1 改为先建结构化事实来源；设计文档已同步修订**。已归档改进项的实际落地状态以本表为准。
 
 ## P0
@@ -457,7 +459,13 @@
 
 ### 33. 评审/测试/GA 的交付完整性与可见性（P0，E2+N2+J8）
 
-- 状态：待修
+- 状态：已完成（2026-12-18，第 1 波 B 组）
+- 实现位置：
+  - `src/review-scope.ts`：新需求（`workflowVersion=2`）`code_review` 纳入第一方产品源码 + 构建/工具脚本 + 构建/工具配置 + 依赖清单与锁文件（独立类别 `includedKinds`：source/script/config/lockfile，进入 diff/材料/评审指纹，不混为 source；`unlisted` 仍只对 source 判定）；第三方/产物/证据/文档仍排除；`test_code_review` 仅测试源码；legacy 保持旧范围并输出 warning。
+  - `src/flow-gates.ts`（新增）：`branchAndCleanBlockers(state,{requireClean,requireHead})` 统一检查需求分支（`ERR-GIT-010`）、工作区干净（`ERR-GIT-011`）与最新通过证据的 `gitHead`（legacy 回退代码指纹+warning）；新需求 blocker、legacy warning；`verifyBranchBlocker` 供 `req_verify` 入口/锁内使用（对所有需求生效）。
+  - `src/gates.ts`：`DELIVERY_EXIT_STAGES`（code_review/test_code_review/testing/ga_analysis/ga）调用统一出口校验；`src/service/dev.ts`：`verify` 入口与锁内分支校验、`finalizeEvidence` 记录 `gitHead`/`gitBranch`/`dirty`；`src/types.ts`：`Evidence.gitHead/gitBranch/dirty`；`src/service/ga.ts`：`deliverGa` 交付前分支/干净/HEAD 校验，GA 文档记录 HEAD 与 canonical 接受键；`src/service/review-input.ts`：材料 diff 改用 `git diff <base>`（与评审哈希工作区口径一致），改动列表标注类别，列出设计清单解析错误。
+  - `src/issue-codes.ts`/`src/issue-messages.ts`/`docs/ISSUE-CODES.md`：`ERR-GIT-010/011`；`index.js`：`req_verify` 描述；README/SPEC 同步。
+- 测试：`test/wave1b-gates.test.mjs`（v2 评审范围含 build/scripts/config/lockfile 且仅改构建脚本/锁文件使 `codeReview` 哈希失效、test_code_review 仍仅测试；legacy 旧范围 + warning；错误分支 `req_verify` 拒绝 `ERR-GIT-010`；dirty 可跑测试且证据记录 `gitHead/gitBranch/dirty`，但脏工作区/提交后 HEAD 与证据不一致阻断出口；legacy 仅 warning）、`test/review-scope.test.mjs`（范围分类/哈希/材料/排除清单按新契约更新）。
 - 问题与定位：`code_review` 只纳入 `source`，第一方构建脚本/构建配置/依赖清单/锁文件被排除且不使评审失效（`src/review-scope.ts`、`src/gates.ts` 的 `currentReviewHash`、`src/git.ts` 的 `reviewScopeFingerprint`），CR-18 无内容可审（E2）；工作区干净只在 `development`/`req_dev_start` 检查，`code_review`/`test_code_review`/`testing`/`ga_analysis`/`ga` 可带未提交改动通过；`req_review_input` 材料 diff 用 `base..HEAD`，而评审哈希含工作区脏内容；`src/service/ga.ts` 记录 `HEAD` 却不含未提交修复。
 - 修复要求：
   - 将第一方 `build/` 脚本、构建配置、依赖清单/锁文件纳入 `code_review` 检视范围与评审失效指纹（作为独立类别，第三方仍排除）；`test_code_review` 按需纳入测试构建配置。
@@ -467,7 +475,12 @@
 
 ### 34. 评审范围与缺陷证据准确性（P0，E3+E4+N1+A5.2）
 
-- 状态：待修
+- 状态：已完成（2026-12-18，第 1 波 B 组）
+- 实现位置：
+  - `src/review-scope.ts`：新增 `designDeclaredFilesResult` 区分「无设计件（present:false）」与「解析失败/注册表 errors」（`errors` → `ReviewScope.declaredErrors`），`designDeclaredFiles` 保留为兼容包装；`reviewScopeBlockers` 对 `declaredErrors` 输出 `ERR-GIT-004` blocker（fail-closed）并在 `review-input.ts` 材料单列解析错误。
+  - `src/service/dev.ts`：`targetCovers` 改为精确匹配（TC ID 全等、路径规范化后相等或显式目录边界 `tests/a/` 覆盖其下测试；禁止双向裸子串/相似目录/后缀互认）；`GLOBAL_EVIDENCE_KINDS=["functional","test"]`，`evidenceScope` 不再把显式 `scope="global"` 的任意 kind（lint/smoke/nfr/unit/build）或缺失/未知字段当全局证据（legacy 仅 `functional`/`test` 按 kind 推断）；`globalVerifyPreflightBlocker`/`defectRegressionLayeredBlocker`/`defectAction` 统一用该判定；`verify` 拒绝 `scope="global"` 与 non-functional/test 的 names、`scope="targeted"` 与非 `["targeted"]` 的 names（不静默忽略），`names=["targeted"]`/省略可用。
+  - `index.js`：`req_verify` schema/描述同步；README/SPEC 同步。
+- 测试：`test/wave1b-gates.test.mjs`（设计注册表损坏 fail-closed 阻断评审范围/材料列出错误、无设计件 legacy 不误报；`TC-001` vs `TC-0010`、`tests/a/` vs `tests/ab/`、basename 不互认；`lint`/`smoke` 标 global 不得满足缺陷全局验证、missing kind 不默认 global；`scope="global"`+lint 与 `scope="targeted"`+functional 被拒绝且不执行/不记证据；`scope="targeted"` 省略 names 正常执行）、`test/rules.test.mjs`（旧证据夹具补 `kind:"functional"`）。
 - 问题与定位：`src/review-scope.ts` 的 `designDeclaredFiles` 用 `catch` 吞错返回空清单，解析失败或注册表 `errors` 时跳过 `unlisted` 检查（fail-open，E3）；`src/service/dev.ts` 的 `targetCovers` 双向子串匹配（`TC-0010` 可覆盖 `TC-001`，E4）；`req_verify(scope="global", names=["lint"])` 会把任意命令标为全局证据并被缺陷全局验证/前置校验接受；`scope="targeted"` 时 `names` 被静默忽略（A5.2）。
 - 修复要求：
   - `designDeclaredFiles` 区分“无设计件（旧夹具）”与“解析失败/注册表 `errors`”，后者返回错误并阻断评审。
@@ -477,7 +490,13 @@
 
 ### 35. 结构化接受匹配与约束升级绑定（含升级记录结构化引用）（P0，E8+N3+A5.5）
 
-- 状态：待修
+- 状态：已完成（2026-12-18，第 1 波 B 组）
+- 实现位置：
+  - `src/escalation-match.ts`（新增）：单一匹配器 `canonicalAcceptanceKey`/`canonicalAcceptanceKeys`/`effectiveAcceptedKeys`/`parseEscalationRef`/`splitEscalationRefs`/`escalationAcceptsKey`/`escalationAcceptsKeys`/`escalationAcceptsAnyKey`/`escalationAcceptsText`/`describeAcceptableKeys`；键类型 id（全等）/namespace（路径规范化精确，`scope:*`/`file:*` 显式通配）/label（规范化全等，≥2 字符）/wildcard（仅完整 `*`/`全部`）；`TC-*` 不作通配；不做子串；不读 `decision`。
+  - `src/validation.ts`：`escalationAcceptsText` 改为统一匹配器兼容包装；`checkConstraintInheritance` 约束表新增 `接受项键` 列，待定约束要求来源列实际 `ESC-NNN` 且键被该升级 `acceptedItems` 精确接受（结构化缺列/缺键 `ERR-ESC-002`、不存在/未 resolved `ERR-ESC-001`、键未接受 `ERR-ESC-004` 并给可接受键清单/示例；legacy 推导+warning）；`checkRiskEscalationLine`/报告 §7「计划 vs 实际执行」（新增 `接受项键` 列，未执行 TC 须精确含该 TC-ID）/§8「未覆盖/未自动化条目」（新增 `接受项键` 列，legacy 从条目单元格推导精确键+warning）/报告正文风险行/计划风险行统一经该匹配器；所有引用 ESC 须存在且 resolved，多 ESC 时每个键至少被其一接受且每个引用升级须至少接受一个键；`formatValidation` 避免重复 `[CODE]`。
+  - `src/types.ts`：`Escalation.acceptedItemKeys?`、`RequirementState.escalationRefMode?: "legacy"|"structured"`；`src/store.ts`：新建需求写 `escalationRefMode:"structured"`；`src/service/ga.ts`：`escalateAction(resolve)` 逐项 canonical 校验（无效/空/单字符 `ERR-ESC-003` 不写 state）、保存原文 + `acceptedItemKeys`、回显 canonical 键；`src/service/review-input.ts`/`src/service/ga.ts`/`src/service/common.ts`：评审材料、GA 文档、`req_status` 展示 canonical 接受键；`reconcile.ts`（`file:<path>`）、`smoke.ts`（`smoke:browser`）、`review-scope.ts`（`scope:<path>`/`scope:*`）全部改用统一匹配器。
+  - 模板/检查项/文档：`spec/templates/test-report.md`（§7/§8 表头加 `接受项键` 与风险行说明）、`spec/templates/test-plan*.md`（风险行提示）、`src/constants.ts`（P1/P2/simple 约束表加 `接受项键` 列与说明、简报去掉 decision 口径）、`spec/checklists.json`（P1-13/P2-13/SM-13、CR-17、TS-16 同步）、重新生成 `src/generated/*` 与 `docs/ISSUE-CODES.md`（`ERR-ESC-001..004`）；README/SPEC 同步。
+- 测试：`test/escalation-structured-ref.test.mjs`（新建：键规范化/精确匹配 TC-001 vs TC-0010、UI/NFR/REQ、file/scope/smoke 路径与通配、`TC-*` 非通配、`decision` 不放行、解析/紧凑引用；报告 §7/§8 structured 缺键 `ERR-ESC-002`、键未接受 `ERR-ESC-004` 列可接受键清单、未知/未 resolved `ERR-ESC-001`、显式 `*` 通过、legacy 列推导告警且精确；风险行显式键/紧凑/无键/拒绝/多 ESC 联合与单个升级不匹配、无 ESC；约束来源 `ESC-` 非实际 ID、错误 ESC、decision 仅文本、缺列；`req_escalate` 存储原文+canonical、无效项 `ERR-ESC-003` 不落盘与回显；材料/GA 展示 canonical 键）、更新 `test/constraint-inheritance.test.mjs`、`test/design-coverage-gate.test.mjs`、`test/escalation-regression.test.mjs` 等旧过宽夹具。
 - 问题与定位：`src/validation.ts` 的 `escalationAcceptsText` 双向子串匹配（`TC-001` 接受 `TC-0010` 等）且与 `src/review-scope.ts` 的 `acceptsScopePath` 规则不一致（A5.5）；`checkConstraintInheritance` 的待定约束由 `escalationDisposesPendingConstraint` 用 `decision` 自由文本双向子串匹配（“拒绝待定约束A”也放行），`source` 只需含 `ESC-` 字符串即可、不绑定实际接受的 ESC ID（E8）。**补强（2026-12-18）**：根因还包括文档里「被接受的项」没有结构化表示——`validateTestPlan`/`validateTestReport` 只有 `升级ID` 列，匹配时用整行/整段正文（条目/风险行）与 `acceptedItems` 做双向子串（`validation.ts:2310-2365/3004-3062/3093-3173`）；风险行含「人工走查」即可匹配一大段正文；`req_escalate(resolve)` 原样保存自由文本接受项（`src/service/ga.ts:259-270`）；错误信息不给出可接受键。需要「结构化引用字段 + 精确接受键 + 跨交付件统一口径 + 可接受键清单」。
 - 修复要求：
   - 统一接受匹配器：ID/路径精确匹配，标签规范化严格匹配，通配仅显式 `*`/`全部`；ID 类条目禁止子串；`escalationAcceptsText` 与 `acceptsScopePath` 共用同一实现。
@@ -493,7 +512,12 @@
 
 ### 36. 交付物审计范围与根 build/ 放行（P1，E5+E6）
 
-- 状态：待修
+- 状态：已完成（2026-12-18，第 1 波 B 组）
+- 实现位置：
+  - `src/deliverables.ts`：仓库根 `build/` 不再整目录放行，仅白名单构建/清理脚本（`.sh/.ps1/.bat/.cmd` 或 `build.*`/`clean.*`/`rebuild.*` 的 `.js/.mjs`）为 `script`；其余（`build/bundle.js`、`build/assets.json`、`build/index.html` 等）判为结果产物（新规则 `output.build-generated`）；嵌套 `*/build/**` 仍禁止；`review-scope` 分类与之一致（新需求为 script，生成物排除）。
+  - `src/git.ts`：`auditGitDeliverables(codeDir, baseCommit?, {full?})` 默认只审计本需求 `base..HEAD` ACMR 改动 + 已暂存（`git diff --cached`）内容（历史遗留被追踪产物不阻断无关需求门禁）；`full:true` / 新增 `auditAllTrackedDeliverables` 执行全仓 `git ls-files` 审计；阻断文案保留 `git rm --cached <path>` 指引；`violations[].sources` 增加 `staged`。
+  - `index.js`：`req_doctor` 新增 `full` 参数（CLI `--full`），输出全仓历史遗留禁止产物的逐项明细；`gates.ts` 门禁仍调用默认范围审计；README/SPEC/`req_doctor` 描述同步；与 TODO 29 的忽略初始化/迁移名称预留（后续波次实现，不冲突）。
+- 测试：`test/wave1b-gates.test.mjs`（根 build 白名单脚本允许；`build/bundle.js`/`build/assets.json`/`build/main.html`/嵌套 build 拒绝；历史已追踪 `build/bundle.js` 不阻断默认审计但全仓审计报告；新需求提交 `build/assets.json` 被范围审计阻断并给 `git rm --cached` 指引）、`test/build-toolchain-deliverables.test.mjs`（新增根 build 生成物负例）、`test/git-delivery-hygiene.test.mjs`（历史被追踪证据改为默认不阻断 + full 审计报告 + 新提交仍阻断）、`test/issue-migration.test.mjs`（全仓审计用 `full:true`）。
 - 问题与定位：`src/git.ts` 的 `auditGitDeliverables` 无条件全仓 `git ls-files`，历史遗留产物阻断所有后续需求（E5）；`src/deliverables.ts` 把根 `build/**` 全部归 `script` 放行，`build/bundle.js`、`build/assets.json` 等生成物可入库（E6）。
 - 修复要求：
   - 门禁默认只审计本需求 `base..HEAD` 新增/修改/改名路径 + 暂存/新增内容；全仓历史卫生改为显式 `req_doctor --full` 或一次性迁移命令并输出明细。
@@ -502,7 +526,11 @@
 
 ### 37. 非阻塞观察 ownerStage 承接语义（P1，E7）
 
-- 状态：待修
+- 状态：已完成（2026-12-18，第 1 波 B 组）
+- 实现位置：
+  - `src/store.ts`：`openObservations(state, reachableStages = [])` 只返回当前阶段需处置的观察（`ownerStage` 缺失或等于当前阶段 → 当前阻断；`ownerStage` 位于之后可达阶段 → 承接放行，到达承接阶段后重新进入阻断）。
+  - `src/gates.ts`：新增 `stagesAfter(state)`（沿 `nextStage` 计算后续阶段）与 `blockingObservations(state)`；`canAdvance` 改用 `blockingObservations` 并在阻断文案标出承接阶段；`src/service/review.ts`：观察 `ownerStage` 缺省由「下一阶段」改为「当前阶段」（未指定则当前闭环）；`src/service/common.ts`：`req_status` 分别展示当前阶段需处置与待承接阶段观察数量/明细；评审材料继续展示 ownerStage/状态/处置结论（口径一致）；`src/types.ts`：`Observation.ownerStage?` 可选（旧 state 缺省按当前阶段）。
+- 测试：`test/review-observations.test.mjs`（`ownerStage=development` 提升自 simple_review 时允许推进到 development、到达/离开 development 前未处置阻断、处置后放行；无 ownerStage 或等于当前阶段立即阻断；`ownerStage=testing` 允许穿过 development/code_review/test_design/test_code_review、离开 testing 前未处置阻断；已 disposed 放行；旧观察缺 ownerStage 兼容）。
 - 问题与定位：`src/service/review.ts`、`src/store.ts` 的 `openObservations`、`src/gates.ts` 的 `canAdvance`：`Observation.ownerStage` 只在展示/校验中使用，`openObservations` 汇总全部未处置观察，在当前阶段即阻断全部，观察无法承接到指定阶段（E7）。
 - 修复要求：明确语义——允许推进到 `ownerStage`；离开承接阶段前必须处置完毕；`ownerStage` 为当前阶段或未指定时当前闭环；`canAdvance`/`status`/测试同步；保留未处置阻断但按阶段判断。
 - 验收/测试：`ownerStage=testing` 的观察允许推进到 testing、离开 testing 前未处置则阻断；`ownerStage` 为当前或无指定时当前阻断；status 与门禁一致；补测试。

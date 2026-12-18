@@ -245,10 +245,10 @@ const p1Md = `# 第一阶段需求设计
 
 ## 12. 约束继承与新增
 
-| 约束 | 分类（继承自基线/新增/待定） | 来源/依据 |
-|---|---|---|
-| subtract 非数字输入抛 TypeError | 继承自基线 | clarification.md#功能需求 REQ-001 |
-| 模块保持纯函数导出 | 新增 | 澄清件 REQ-001 验收标准 |
+| 约束 | 分类（继承自基线/新增/待定） | 来源/依据 | 接受项键 |
+|---|---|---|---|
+| subtract 非数字输入抛 TypeError | 继承自基线 | clarification.md#功能需求 REQ-001 | — |
+| 模块保持纯函数导出 | 新增 | 澄清件 REQ-001 验收标准 | — |
 `;
 
 const p2Md = `# 第二阶段需求设计
@@ -363,10 +363,10 @@ const p2Md = `# 第二阶段需求设计
 
 ## 14. 约束继承与新增
 
-| 约束 | 分类（继承自基线/新增/待定） | 来源/依据 |
-|---|---|---|
-| subtract 非数字输入抛 TypeError | 继承自基线 | clarification.md#功能需求 REQ-001 |
-| index.js 导出 subtract 签名 | 新增 | 一阶段设计 FP-001 |
+| 约束 | 分类（继承自基线/新增/待定） | 来源/依据 | 接受项键 |
+|---|---|---|---|
+| subtract 非数字输入抛 TypeError | 继承自基线 | clarification.md#功能需求 REQ-001 | — |
+| index.js 导出 subtract 签名 | 新增 | 一阶段设计 FP-001 | — |
 
 ${buildToolchainFixture("## 15. 构建与工具链")}`;
 
@@ -466,7 +466,13 @@ ${testPlanCoverage({
 
 test("full lifecycle reaches GA and records a generic improvement", async () => {
   const project = makeProject();
-  process.env.REQ_IMPROVEMENTS_DIR = path.join(project, "plugin-improvements");
+  // Improvements live outside the code repository (plugin runtime state), so submitting them never
+  // dirties the requirement's code worktree at the GA delivery exit.
+  const improvementsDir = path.join(
+    mkdtempSync(path.join(os.tmpdir(), "dsh-lifecycle-improvements-")),
+    "plugin-improvements",
+  );
+  process.env.REQ_IMPROVEMENTS_DIR = improvementsDir;
 
   const created = await service.createRequirement(project, lead, {
     description: "增加减法函数 subtract(a, b)，输入两个数字返回差。",
@@ -910,12 +916,12 @@ ${state.codeFingerprint}
   );
 
   const index = JSON.parse(
-    readFileSync(path.join(project, "plugin-improvements", "index.json"), "utf8"),
+    readFileSync(path.join(improvementsDir, "index.json"), "utf8"),
   );
   assert.equal(index.items.length, 1);
   assert.match(index.items[0].id, /^IMP-\d{4}$/);
   assert.ok(
-    readFileSync(path.join(project, "plugin-improvements", "IMPROVEMENTS.md"), "utf8")
+    readFileSync(path.join(improvementsDir, "IMPROVEMENTS.md"), "utf8")
       .includes(index.items[0].id),
   );
 
@@ -994,6 +1000,9 @@ test("defect verify: a fix is only verified after a post-fix regression run", as
   // Jump straight to testing: the complete standard flow is covered by the main lifecycle test, so
   // this case focuses on the defect fix → regression → verify chain.
   let state = loadState(project, id);
+  // Real development creates the requirement branch in req_dev_start; this fixture jumps straight
+  // to testing, so create it here (req_verify requires the requirement branch).
+  git(project, "checkout", "-b", state.branch);
   state.stage = "testing";
   state.developmentStartedAt = new Date().toISOString();
   state.baseCommit = git(project, "rev-parse", "HEAD").trim();

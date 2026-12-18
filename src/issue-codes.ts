@@ -25,6 +25,7 @@ export type IssueDomain =
   | "BATCH"
   | "ART"
   | "POL"
+  | "ESC"
   | "GEN";
 
 export interface IssueCodeDefinition {
@@ -196,6 +197,14 @@ export const ISSUE_CODES = {
   "ERR-GIT-002": { domain: "GIT", severity: "error", summary: "代码评审范围蔓延", messageKey: "git.scopeCreep" },
   "ERR-GIT-003": { domain: "GIT", severity: "warning", summary: "代码评审范围蔓延已获真人接受", messageKey: "git.scopeCreepAccepted" },
   "ERR-GIT-004": { domain: "GIT", severity: "error", summary: "无法解析评审范围", messageKey: "git.scopeUnresolved" },
+  "ERR-GIT-010": { domain: "GIT", severity: "error", summary: "当前分支不是需求分支", messageKey: "git.branchMismatch" },
+  "ERR-GIT-011": { domain: "GIT", severity: "error", summary: "交付出口工作区不干净或 HEAD 与证据不一致", messageKey: "git.deliverDirtyOrHead" },
+
+  // ---------------------------------------------------------------- structured acceptance matching
+  "ERR-ESC-001": { domain: "ESC", severity: "error", summary: "升级引用不存在或未 resolved", messageKey: "esc.refInvalid" },
+  "ERR-ESC-002": { domain: "ESC", severity: "error", summary: "缺少结构化接受项键", messageKey: "esc.missingKey" },
+  "ERR-ESC-003": { domain: "ESC", severity: "error", summary: "acceptedItems 含无效/空项", messageKey: "esc.invalidItem" },
+  "ERR-ESC-004": { domain: "ESC", severity: "error", summary: "引用键未被该升级接受", messageKey: "esc.notAccepted" },
   "ERR-SMOKE-001": { domain: "SMOKE", severity: "error", summary: "smoke 日志协议不合格", messageKey: "smoke.protocol" },
   "ERR-SMOKE-002": { domain: "SMOKE", severity: "error", summary: "无浏览器渲染风险未获真人接受", messageKey: "smoke.browserNotAccepted" },
   "ERR-SMOKE-010": { domain: "SMOKE", severity: "error", summary: "缺少页面 GET 断言", messageKey: "smoke.missingHttp" },

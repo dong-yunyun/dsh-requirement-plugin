@@ -65,6 +65,9 @@ async function makeProject() {
   });
   const id = /REQ-\d{8}-\d{3}/.exec(created)[0];
   const state = loadState(dir, id);
+  // Real development creates the requirement branch in req_dev_start; this fixture jumps straight
+  // to testing, so create it here (req_verify requires the requirement branch).
+  git(dir, "checkout", "-b", state.branch);
   state.stage = "testing";
   state.developmentStartedAt = new Date().toISOString();
   state.baseCommit = git(dir, "rev-parse", "HEAD").trim();

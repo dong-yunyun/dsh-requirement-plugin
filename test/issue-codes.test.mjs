@@ -30,6 +30,7 @@ const DOMAINS = new Set([
   "BATCH",
   "ART",
   "POL",
+  "ESC",
   "GEN",
 ]);
 

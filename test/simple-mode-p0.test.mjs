@@ -21,7 +21,7 @@ import * as service from "../lib/service/index.js";
 import { loadState, saveState } from "../lib/store.js";
 import { canAdvance } from "../lib/gates.js";
 import { validateGenericItem, submitImprovements } from "../lib/improvements.js";
-import { ensureGitWorkspace } from "../lib/git.js";
+import { currentBranch, ensureGitWorkspace } from "../lib/git.js";
 import { TEMPLATES } from "../lib/constants.js";
 import { sha256 } from "../lib/util.js";
 import { buildToolchainFixture } from "./fixtures.mjs";
@@ -333,6 +333,7 @@ test("AUD-04: req_verify works in code_review/test_code_review for that stage's 
   const state = save({
     ...stateFor(dir),
     codeDir: repo,
+    branch: currentBranch(repo),
     stage: "code_review",
     config: {
       commands: { functional: 'node -e "process.exit(0)"' },

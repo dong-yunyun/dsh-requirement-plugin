@@ -148,8 +148,8 @@ export interface Observation {
   stage: Stage;
   /** Role accountable for disposing it. */
   ownerRole: Role;
-  /** Stage that owns the follow-up work. */
-  ownerStage: Stage;
+  /** Stage that owns the follow-up work; absent/current stage means close it now. */
+  ownerStage?: Stage;
   location: string;
   description: string;
   suggestion: string;
@@ -217,6 +217,12 @@ export interface Evidence {
   targets?: string[];
   /** Defect this verification was run for, when provided. */
   defectId?: string;
+  /** Git commit HEAD when the evidence was recorded (J8/evidence v2); absent on legacy records. */
+  gitHead?: string;
+  /** Git branch when the evidence was recorded (J8/evidence v2); absent on legacy records. */
+  gitBranch?: string;
+  /** True when the working tree was dirty while the evidence was recorded (allowed for tests). */
+  dirty?: boolean;
 }
 
 export interface Defect {
@@ -285,6 +291,11 @@ export interface Escalation {
    * nothing was explicitly accepted, so gates keep blocking on those items.
    */
   acceptedItems?: string[];
+  /**
+   * Canonical acceptance keys derived from `acceptedItems` (structured matching). Absent on legacy
+   * states: canonicalized on the fly from `acceptedItems`.
+   */
+  acceptedItemKeys?: string[];
   openedAt: string;
   resolvedAt?: string;
 }
@@ -359,6 +370,12 @@ export interface RequirementState {
   workflowVersion?: 1 | 2;
   /** Execution mode; absent means `standard` for states created before this field existed. */
   mode?: ExecutionMode;
+  /**
+   * Acceptance reference mode: new requirements are `structured` (documents must carry the
+   * `接受项键` column / explicit keys); absent/legacy means legacy derivation with warnings.
+   * Matching is exact in both modes.
+   */
+  escalationRefMode?: "legacy" | "structured";
   proposer: string;
   controlDir: string;
   codeDir: string;

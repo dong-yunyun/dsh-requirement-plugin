@@ -104,6 +104,20 @@ export const ISSUE_MESSAGES: Record<string, string> = {
   "ui.mappingFileUnlisted":
     "{label}界面元素映射表引用的实现文件未列入交付文件清单：{files}。",
 
+  // ---------------------------------------------------------------- structured acceptance
+  "esc.refInvalid":
+    "[ERR-ESC-001] {label} 引用的升级 {id} 不存在或尚未由真人解决（当前 {status}）；请检查升级 ID 并通过 req_escalate(action=\"resolve\", acceptedItems=[...]) 获取真人裁决。",
+  "esc.missingKey":
+    "[ERR-ESC-002] {label} 缺少结构化「接受项键」：新需求必须在表列或正文行内写出被接受的精确键（如 ESC-001；接受项键：{example}，或紧凑写法 ESC-001[{example}]）；正文说明不参与判定。",
+  "esc.invalidItem":
+    "[ERR-ESC-003] acceptedItems 含无效/空项：{items}；每个接受项必须是精确键（ID 如 TC-001，命名空间/路径如 file:src/a.css、scope:src/a.js、smoke:browser，或规范化 label ≥2 字符；通配仅完整项 \"*\"/\"全部\"）。",
+  "esc.notAccepted":
+    "[ERR-ESC-004] {label} 引用的升级 {id} 未接受该项。期望键：{expected}；该升级已接受（acceptedItems，canonical）：{accepted}；可接受键清单：{accepted}；如需接受，请由真人裁决后由主控调用 req_escalate(action=\"resolve\", escalationId:\"{id}\", decision:\"<真人决定>\", requirementAction:\"continue\", acceptedItems:[\"{example}\"])。说明：接受项按精确键匹配（ID/路径/命名空间/label 全等；不使用正文措辞；通配仅显式 \"*\"/\"全部\"/\"scope:*\"）。",
+  "git.branchMismatch":
+    "[ERR-GIT-010] 当前分支 {current} 不是需求分支 {expected}；请切回需求分支（或重新开始开发记录正确的分支）后再执行。",
+  "git.deliverDirtyOrHead":
+    "[ERR-GIT-011] {detail}",
+
   // ---------------------------------------------------------------- tests
   "test.coverageMissingEntries":
     "设计条目覆盖矩阵缺少设计条目：{ids}。每条设计条目（REQ/FP/TP/MOD/IF/WB/DTC/字段/帧/UI）至少一个测试用例/证据，缺项阻断；不得只覆盖已实现部分。",

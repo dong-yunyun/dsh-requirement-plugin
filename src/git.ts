@@ -384,8 +384,8 @@ export interface DeliverableViolation {
   categoryLabel: string;
   label: string;
   rule: string;
-  /** Where the artifact was found: committed diff and/or the index. */
-  sources: Array<"diff" | "tracked">;
+  /** Where the artifact was found: committed diff, staged index and/or tracked file (full audit). */
+  sources: Array<"diff" | "staged" | "tracked">;
   message: string;
 }
 
@@ -394,26 +394,42 @@ export interface DeliverableAudit {
   blockers: string[];
   warnings: string[];
   issues?: ValidationIssue[];
+  /** True when the audit covered the whole repository (`req_doctor --full` / migration). */
+  full?: boolean;
 }
 
 /**
- * Audit the repository for forbidden deliverables:
- * - every path changed in `base..HEAD` (full, unfiltered diff — never the code pathspec);
- * - every path currently tracked in the index (`git ls-files`).
+ * Audit the repository for forbidden deliverables.
+ *
+ * Default (gate) scope is requirement-scoped (TODO #36 / E5): only paths changed in `base..HEAD`
+ * (full, unfiltered diff — never the code pathspec) and paths staged in the index are inspected.
+ * Historical artifacts committed before `base` no longer block unrelated requirements; the
+ * whole-repository `git ls-files` hygiene audit is explicit (`full: true`, used by
+ * `req_doctor --full` and one-off migration commands).
  *
  * Committed history is never rewritten: findings are blockers that tell the caller to
  * `git rm --cached` the artifact (keeping the local file) and flag history cleanup for human
  * arbitration. A deleted artifact is not reported again by the diff (deletions are filtered) once
  * it leaves the index.
  */
-export function auditGitDeliverables(codeDir: string, baseCommit?: string): DeliverableAudit {
+export function auditGitDeliverables(
+  codeDir: string,
+  baseCommit?: string,
+  options: { full?: boolean } = {},
+): DeliverableAudit {
+  const full = options.full === true;
   const found = new Map<
     string,
-    { category: "process" | "output"; label: string; rule: string; sources: Set<"diff" | "tracked"> }
+    {
+      category: "process" | "output";
+      label: string;
+      rule: string;
+      sources: Set<"diff" | "staged" | "tracked">;
+    }
   >();
   const warnings: string[] = [];
 
-  const add = (file: string, source: "diff" | "tracked"): void => {
+  const add = (file: string, source: "diff" | "staged" | "tracked"): void => {
     const classification = classifyDeliverable(file);
     if (classification.allowed) return;
     const existing = found.get(classification.path);
@@ -430,7 +446,7 @@ export function auditGitDeliverables(codeDir: string, baseCommit?: string): Deli
   };
 
   if (!isGitRepo(codeDir)) {
-    return { violations: [], blockers: [], warnings };
+    return { violations: [], blockers: [], warnings, full };
   }
 
   if (baseCommit) {
@@ -445,19 +461,27 @@ export function auditGitDeliverables(codeDir: string, baseCommit?: string): Deli
       for (const file of diff.stdout.split("\0").filter(Boolean)) add(file, "diff");
     }
   }
-  for (const file of listZ(codeDir, ["ls-files"])) add(file, "tracked");
+  // Staged (index) changes not yet committed are new content of this requirement too.
+  const staged = git(codeDir, ["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"], true);
+  if (staged.code === 0) {
+    for (const file of staged.stdout.split("\0").filter(Boolean)) add(file, "staged");
+  }
+  if (full) {
+    for (const file of listZ(codeDir, ["ls-files"])) add(file, "tracked");
+  }
 
   const violations: DeliverableViolation[] = [];
   const blockers: string[] = [];
   const issues: ValidationIssue[] = [];
   for (const [file, entry] of found) {
     const categoryLabel = deliverableCategoryLabel(entry.category);
-    const both = entry.sources.has("diff") && entry.sources.has("tracked");
-    const where = both
-      ? "base..HEAD 改动包含且仓库已追踪"
-      : entry.sources.has("diff")
-        ? "base..HEAD 改动包含"
-        : "仓库已追踪";
+    const where = [
+      entry.sources.has("diff") ? "base..HEAD 改动包含" : "",
+      entry.sources.has("staged") ? "已暂存（index）" : "",
+      entry.sources.has("tracked") ? "仓库已追踪" : "",
+    ]
+      .filter(Boolean)
+      .join("且");
     const value = issue(
       "ERR-GIT-001",
       { where, categoryLabel, file, label: entry.label, rule: entry.rule },
@@ -477,5 +501,12 @@ export function auditGitDeliverables(codeDir: string, baseCommit?: string): Deli
     blockers.push(message);
     issues.push(value);
   }
-  return issues.length > 0 ? { violations, blockers, warnings, issues } : { violations, blockers, warnings };
+  return issues.length > 0
+    ? { violations, blockers, warnings, issues, full }
+    : { violations, blockers, warnings, full };
+}
+
+/** Whole-repository tracked-deliverable hygiene audit (`req_doctor --full` / migration). */
+export function auditAllTrackedDeliverables(codeDir: string): DeliverableAudit {
+  return auditGitDeliverables(codeDir, undefined, { full: true });
 }

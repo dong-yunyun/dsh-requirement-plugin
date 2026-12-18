@@ -195,7 +195,7 @@ test("reconciliationBlockers reports ERR-DEV-021/022 for missing or empty declar
 
 test("auditGitDeliverables attaches ERR-GIT-001 to each forbidden artifact", () => {
   const { dir } = makeRepo({ "tests/evidence/result.log": "evidence\n" });
-  const audit = auditGitDeliverables(dir);
+  const audit = auditGitDeliverables(dir, undefined, { full: true });
   assert.ok(audit.violations.length > 0);
   assert.ok((audit.issues ?? []).length === audit.violations.length);
   assert.ok(audit.issues.every((item) => item.code === "ERR-GIT-001"));

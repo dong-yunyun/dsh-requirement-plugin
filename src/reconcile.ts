@@ -13,7 +13,7 @@ import type { RequirementState, Stage } from "./types.js";
 import { buildDesignRegistry, type DesignRegistry } from "./design-registry.js";
 import { readArtifact } from "./store.js";
 import { executionMode } from "./util.js";
-import { escalationAcceptsText } from "./validation.js";
+import { escalationAcceptsKey } from "./escalation-match.js";
 import { issue, type ValidationIssue } from "./issues.js";
 import { PathError, resolveInside } from "./paths.js";
 
@@ -92,7 +92,7 @@ export function reconciliationBlockers(state: RequirementState): ReconciliationR
     if (status === "ok") continue;
     const acceptText = `file:${entry.path}`;
     const accepted = (state.escalations ?? []).some(
-      (escalation) => escalation.status === "resolved" && escalationAcceptsText(escalation, acceptText),
+      (escalation) => escalation.status === "resolved" && escalationAcceptsKey(escalation, acceptText),
     );
     if (accepted) {
       const value = issue(

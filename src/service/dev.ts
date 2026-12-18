@@ -23,6 +23,7 @@ import {
 } from "../util.js";
 import {
   codeFingerprint,
+  codeHead,
   createBranch,
   currentBranch,
   git,
@@ -30,6 +31,7 @@ import {
   isGitRepo,
   isWorkingTreeClean,
 } from "../git.js";
+import { verifyBranchBlocker } from "../flow-gates.js";
 import { assertLeadSession, assertRole, assertStage } from "./common.js";
 import {
   missingRequiredCommands,
@@ -222,6 +224,7 @@ function finalizeEvidence(
   const results: Array<{ id: string; name: string; exitCode: number; command: string }> = [];
   for (const item of executed) {
     const id = nextEvidenceId(state);
+    const gitContext = gitContextOf(state);
     const finalPath = requirementFile(
       state.controlDir,
       state.id,
@@ -254,6 +257,9 @@ function finalizeEvidence(
       ...(item.plan.scope ? { scope: item.plan.scope } : {}),
       ...(item.plan.targeted ? { targets: [...new Set(item.plan.targets ?? [])] } : {}),
       ...(item.plan.defectId ? { defectId: item.plan.defectId } : {}),
+      ...(gitContext.gitHead ? { gitHead: gitContext.gitHead } : {}),
+      ...(gitContext.gitBranch ? { gitBranch: gitContext.gitBranch } : {}),
+      ...(gitContext.dirty !== undefined ? { dirty: gitContext.dirty } : {}),
     });
     state.codeFingerprint = fingerprint;
     results.push({
@@ -493,6 +499,18 @@ function assertVerifyAccess(
   if (blocker) throw new Error(blocker);
 }
 
+function gitContextOf(state: RequirementState): { gitHead?: string; gitBranch?: string; dirty?: boolean } {
+  try {
+    if (!isGitRepo(state.codeDir)) return {};
+    const gitHead = codeHead(state.codeDir);
+    const gitBranch = currentBranch(state.codeDir);
+    const dirty = !isWorkingTreeClean(state.codeDir);
+    return { gitHead, gitBranch, dirty };
+  } catch {
+    return {};
+  }
+}
+
 function fingerprintOf(state: RequirementState): string {
   return state.baseCommit
     ? codeFingerprint(state.codeDir, state.baseCommit)
@@ -518,12 +536,27 @@ export async function verify(
   const pre = await withStateLock(controlDir, id, () => {
     const state = loadState(controlDir, id);
     assertVerifyAccess(state, context);
+    const branchBlocker = verifyBranchBlocker(state);
+    if (branchBlocker) throw new Error(branchBlocker);
     if (input.scope !== undefined && input.scope !== "targeted" && input.scope !== "global") {
       throw new Error(`非法 scope：${input.scope}（只允许 targeted 或 global）。`);
     }
     const targetedRequested = input.scope === "targeted" || names.includes("targeted");
     if (!targetedRequested && names.length === 0) {
       throw new Error("至少提供一个要执行的命令名。");
+    }
+    if (targetedRequested && names.some((name) => name !== "targeted")) {
+      throw new Error(
+        `scope="targeted" 与 names 不兼容：names 不能同时包含 ${names.filter((name) => name !== "targeted").join("、")}；局部回归只运行 targeted 槽位（names 省略或 ["targeted"]），全局验证请用 names=["functional"] 或 names=["test"]。`,
+      );
+    }
+    if (input.scope === "global" && names.some((name) => name !== "functional" && name !== "test")) {
+      throw new Error(
+        `scope="global" 与 names 不兼容：全局证据只接受 functional/test 命令；${names
+          .filter((name) => name !== "functional" && name !== "test")
+          .map((name) => `"${name}"`)
+          .join("、")} 不能标为全局证据（如需执行请不传 scope 或使用对应 names）。`,
+      );
     }
     if (input.defectId && !state.defects.some((defect) => defect.id === input.defectId)) {
       throw new Error(`缺陷不存在：${input.defectId}`);
@@ -626,6 +659,11 @@ export async function verify(
       },
       (current) => {
         assertVerifyAccess(current, context);
+        const branchBlocker = verifyBranchBlocker(current);
+        if (branchBlocker) {
+          discardCandidates(executed);
+          throw new Error(branchBlocker);
+        }
         for (const name of pre.commandNames) {
           if ((current.config.commands[name] ?? "") !== pre.configSnapshot[name]) {
             discardCandidates(executed);
@@ -703,40 +741,57 @@ export interface RegressionEvidence {
 }
 
 /**
- * Semantic scope of one evidence record. Legacy records (no `scope`) infer it from `kind`:
- * functional/test are global; targeted is targeted; records without either field are treated as
- * legacy global evidence (the pre-layering contract).
+ * Evidence kinds that count as a global regression run. `scope="global"` alone never promotes an
+ * arbitrary command (lint/smoke/nfr/unit/build) to global evidence; legacy records without `scope`
+ * infer global only from functional/test `kind`, and unknown/missing kinds are never global.
+ */
+export const GLOBAL_EVIDENCE_KINDS = ["functional", "test"] as const;
+
+/**
+ * Semantic scope/purpose of one evidence record. Used for the layered defect regression:
+ * targeted = targeted evidence; global = functional/test evidence; other = anything else
+ * (build/unit/lint/nfr/smoke or missing/unknown kind), which never satisfies a global regression.
  */
 export function evidenceScope(evidence: {
   kind?: string;
   scope?: "targeted" | "global";
 }): "targeted" | "global" | "other" {
   if (evidence.scope === "targeted" || evidence.kind === "targeted") return "targeted";
-  if (evidence.scope === "global" || evidence.kind === "functional" || evidence.kind === "test") {
+  if (evidence.kind !== undefined && (GLOBAL_EVIDENCE_KINDS as readonly string[]).includes(evidence.kind)) {
     return "global";
   }
-  if (evidence.scope === undefined && evidence.kind === undefined) return "global";
   return "other";
 }
 
 function normalizeTarget(value: string): string {
-  return value.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  return value
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\/+/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/\/$/, "");
 }
 
-/** Whether one target argument covers a required test path/name. */
+/**
+ * Whether one target argument covers a required test path/TC/name. Exact matching only:
+ * - TC IDs compare case-insensitively as complete IDs (`TC-001` never covers `TC-0010`);
+ * - paths compare after slash normalization; a directory target (trailing `/`) covers only files
+ *   inside that directory boundary (`tests/a/` covers `tests/a/x.test.js`, never `tests/ab/...`);
+ * - other names compare as normalized exact strings. No substring matching in either direction.
+ */
 export function targetCovers(targets: string[], required: string): boolean {
   const want = normalizeTarget(required);
   if (!want) return true;
+  const wantTc = /^TC-\d{3}$/i.test(required.trim()) ? required.trim().toUpperCase() : undefined;
   return targets.some((target) => {
+    const rawTarget = target.trim().replace(/\\/g, "/");
     const value = normalizeTarget(target);
     if (!value) return false;
-    return (
-      value === want ||
-      value.endsWith(`/${want}`) ||
-      want.endsWith(`/${value}`) ||
-      value.includes(want) ||
-      want.includes(value)
-    );
+    if (wantTc) return /^TC-\d{3}$/i.test(rawTarget.trim()) && rawTarget.trim().toUpperCase() === wantTc;
+    if (value === want) return true;
+    const isDirectory = rawTarget.endsWith("/");
+    if (isDirectory && want.startsWith(`${value}/`)) return true;
+    return false;
   });
 }
 

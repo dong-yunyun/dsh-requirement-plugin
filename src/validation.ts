@@ -44,6 +44,15 @@ import {
   type IssueCode,
   type ValidationIssue,
 } from "./issues.js";
+import {
+  canonicalAcceptanceKey,
+  describeAcceptableKeys,
+  effectiveAcceptedKeys,
+  escalationAcceptsAnyKey,
+  escalationAcceptsKey,
+  escalationAcceptsText as matchAcceptsText,
+  parseEscalationRef,
+} from "./escalation-match.js";
 
 export { issue, pushIssue };
 export type { ValidationIssue };
@@ -1178,31 +1187,103 @@ const CONSTRAINT_CLASSIFICATIONS = ["继承自基线", "新增", "待定"] as co
 const CONSTRAINT_PLACEHOLDER =
   /^(无|暂无|待定|待确认|tbd|todo|n\/?a|none|-|—|–|…)$/i;
 
+/** Escalation IDs that appear as real `ESC-NNN` tokens in a cell (never a bare `ESC-` substring). */
+function escalationIdsOf(text: string): string[] {
+  return [...new Set([...text.matchAll(/\bESC-\d{3}\b/g)].map((match) => match[0]))];
+}
+
+/** Whether a state uses structured acceptance references (new requirements) or legacy derivation. */
+function structuredRefs(state: RequirementState | undefined): boolean {
+  return state?.escalationRefMode === "structured";
+}
+
+function splitKeyCell(value: string): string[] {
+  const keys: string[] = [];
+  for (const piece of value.split(/[、,，;；]+/)) {
+    const key = canonicalAcceptanceKey(piece);
+    if (key && !keys.includes(key.canonical)) keys.push(key.canonical);
+  }
+  return keys;
+}
+
 /**
- * Whether a resolved human escalation explicitly disposes the pending item: either `acceptedItems`
- * accepts the row text (normalized substring) or the decision explicitly states the same item.
+ * Pending-constraint acceptance (IMP-0017 / TODO #35): only a resolved escalation whose
+ * `acceptedItems` exactly accepts the constraint key disposes it. The free-text `decision` is never
+ * consulted; the source cell must contain the actual ESC ID that accepts the key.
  */
-function escalationDisposesPendingConstraint(
+function pendingConstraintIssue(
   state: RequirementState | undefined,
-  texts: string[],
-): boolean {
-  if (!state) return false;
-  return (state.escalations ?? []).some((escalation) => {
-    if (escalation.status !== "resolved") return false;
-    for (const text of texts) {
-      if (escalationAcceptsText(escalation, text)) return true;
-      const decision = normalizeAcceptanceText(escalation.decision ?? "");
-      const target = normalizeAcceptanceText(text);
-      if (
-        decision.length >= 2 &&
-        target.length >= 2 &&
-        (decision.includes(target) || target.includes(decision))
-      ) {
-        return true;
-      }
+  constraint: string,
+  source: string,
+  explicitKeyCell: string | undefined,
+  rowHasKeyColumn: boolean,
+): { code: "ERR-ESC-001" | "ERR-ESC-002" | "ERR-ESC-004"; id?: string; message: string } | undefined {
+  const ids = escalationIdsOf(source);
+  if (ids.length === 0) {
+    return {
+      code: "ERR-ESC-001",
+      message: `[ERR-ESC-001] 待定约束「${constraint}」未获真人裁决：来源/依据列必须写出实际 ESC-xxx（如 ESC-001）并接受该项；待定项不得带入下游。`,
+    };
+  }
+  const structured = structuredRefs(state);
+  let keys: string[];
+  if (explicitKeyCell && explicitKeyCell.trim() && !CONSTRAINT_PLACEHOLDER.test(explicitKeyCell.trim())) {
+    keys = splitKeyCell(explicitKeyCell);
+  } else if (structured) {
+    if (!rowHasKeyColumn || !explicitKeyCell?.trim()) {
+      return {
+        code: "ERR-ESC-002",
+        message: `[ERR-ESC-002] 待定约束「${constraint}」缺少结构化「接受项键」列值：新需求必须在约束表「接受项键」列写出被接受的精确键（默认取约束文本，如 ${constraint}），并在来源列注明 ESC-xxx。`,
+      };
     }
-    return false;
-  });
+    keys = [];
+  } else {
+    const label = canonicalAcceptanceKey(constraint);
+    keys = label ? [label.canonical] : [];
+  }
+  if (keys.length === 0) {
+    const label = canonicalAcceptanceKey(constraint);
+    keys = label ? [label.canonical] : [];
+  }
+  if (keys.length === 0) {
+    return {
+      code: "ERR-ESC-002",
+      message: `[ERR-ESC-002] 待定约束「${constraint}」无法推导接受项键：请在「接受项键」列写明精确键（如 ${constraint}）。`,
+    };
+  }
+  for (const id of ids) {
+    const escalation = (state?.escalations ?? []).find((entry) => entry.id === id);
+    if (!escalation) {
+      return {
+        code: "ERR-ESC-001",
+        id,
+        message: `[ERR-ESC-001] 待定约束「${constraint}」未获真人裁决：引用的升级 ${id} 不存在。`,
+      };
+    }
+    if (escalation.status !== "resolved") {
+      return {
+        code: "ERR-ESC-001",
+        id,
+        message: `[ERR-ESC-001] 待定约束「${constraint}」未获真人裁决：引用的升级 ${id} 尚未由真人解决（当前 ${escalation.status}）。`,
+      };
+    }
+  }
+  const escalations = ids
+    .map((id) => (state?.escalations ?? []).find((entry) => entry.id === id))
+    .filter((entry): entry is Escalation => Boolean(entry));
+  const acceptedSomewhere = (key: string) =>
+    escalations.some((escalation) => escalationAcceptsKey(escalation, key));
+  const rejected = keys.filter((key) => !acceptedSomewhere(key));
+  if (rejected.length > 0) {
+    const first = escalations[0];
+    const guidance = describeAcceptableKeys(first, rejected);
+    return {
+      code: "ERR-ESC-004",
+      id: first?.id,
+      message: `[ERR-ESC-004] 待定约束「${constraint}」未获真人裁决：引用的升级 ${ids.join("、")} 未接受该项（期望键：${rejected.join("、")}；${guidance}）；待定项不得带入下游。`,
+    };
+  }
+  return undefined;
 }
 
 /**
@@ -1239,6 +1320,18 @@ function checkConstraintInheritance(
     out.errors.push(`${label}「约束继承与新增」表格没有数据行。`);
     return;
   }
+  const hasKeyColumn = table.headers.some((value) =>
+    normalizeTitle(value).includes(normalizeTitle("接受项键")),
+  );
+  if (structuredRefs(state) && !hasKeyColumn) {
+    pushIssue(
+      out,
+      "ERR-ESC-002",
+      { label, example: "约束文本或显式键（如 TC-007）" },
+      `${label}#约束继承与新增`,
+    );
+  }
+  let legacyKeyWarned = false;
   for (const row of table.rows) {
     const constraint = cell(row, "约束").trim();
     const classification = cell(row, "分类").trim();
@@ -1246,6 +1339,7 @@ function checkConstraintInheritance(
       cell(row, "来源/依据").trim() ||
       cell(row, "来源").trim() ||
       cell(row, "依据").trim();
+    const keyCell = cell(row, "接受项键").trim();
     if (!constraint) {
       out.errors.push(`${label}「约束继承与新增」存在缺少约束内容的行。`);
       continue;
@@ -1279,14 +1373,36 @@ function checkConstraintInheritance(
       }
       continue;
     }
-    // Pending constraint: must have been disposed by a resolved human escalation.
-    const rowText = `${constraint} ${source}`;
-    if (
-      !source.includes("ESC-") ||
-      !escalationDisposesPendingConstraint(state, [constraint, rowText])
-    ) {
-      out.errors.push(
-        `${label}「约束继承与新增」待定约束「${constraint}」未获真人裁决：请通过 req_escalate(action="resolve", acceptedItems=[...]) 接受该条目（并在来源列注明 ESC-xxx），待定项不得带入下游。`,
+    // Pending constraint: only a resolved escalation whose acceptedItems exactly accept the
+    // constraint key, bound to the actual ESC ID written in the source column, disposes it.
+    const pendingIssue = pendingConstraintIssue(
+      state,
+      constraint,
+      source,
+      keyCell,
+      hasKeyColumn,
+    );
+    if (pendingIssue) {
+      const sink: ValidationResult = out;
+      const params: Record<string, string | number> = {
+        label,
+        constraint,
+        id: pendingIssue.id ?? "ESC-xxx",
+        expected: pendingIssue.message,
+        accepted: "（见期望键）",
+        example: constraint,
+        items: "（见说明）",
+      };
+      // Emit the structured code; keep the human message carrying the pending-constraint detail.
+      if (!out.issues) out.issues = [];
+      const structured = issue(pendingIssue.code, params, `${label}#约束继承与新增`);
+      structured.message = pendingIssue.message;
+      out.issues.push(structured);
+      sink.errors.push(pendingIssue.message);
+    } else if (!structuredRefs(state) && (!hasKeyColumn || !keyCell) && !legacyKeyWarned) {
+      legacyKeyWarned = true;
+      out.warnings.push(
+        `${label}「约束继承与新增」缺少「接受项键」列（legacy 推导）：请补 接受项键（精确键，默认取约束文本）以使用结构化引用。`,
       );
     }
   }
@@ -2306,44 +2422,25 @@ function missingRegistrySources(
 const RISK_KEYWORD_PATTERN =
   /未自动化|未自动验证|人工走查|无法测量|待人工确认|人工确认|人工验收|人工核验|无浏览器/;
 
-function normalizeAcceptanceText(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[\s`*_#>|,，。；;：:、（）()\-—–/\\]+/g, "");
-}
-
 /**
  * Whether one resolved escalation explicitly accepts the given item/risk text.
  *
- * Acceptance is structured (`acceptedItems`): a resolved-but-unspecified ruling accepts nothing.
- * Matching is normalized substring against each accepted item, so either the item ID (`TC-001`,
- * `UI-001`) or the risk label (`人工走查`) can be listed.
+ * Compatibility wrapper around the unified matcher: derive keys from the text (explicit tokens or
+ * an `接受项键` segment) and match exactly; a text without any key is treated as one canonical
+ * label. `decision` free text and substring matching are never used.
  */
 export function escalationAcceptsText(
   escalation: Escalation | undefined,
   text: string,
 ): boolean {
-  if (!escalation || escalation.status !== "resolved") return false;
-  const target = normalizeAcceptanceText(text);
-  if (!target) return false;
-  const accepted = (escalation.acceptedItems ?? [])
-    .map((item) => normalizeAcceptanceText(String(item)))
-    .filter((item) => item.length >= 2 || item === "*");
-  if (accepted.length === 0) return false;
-  return accepted.some(
-    (item) =>
-      item === "*" ||
-      item === "全部" ||
-      target.includes(item) ||
-      item.includes(target),
-  );
+  return matchAcceptsText(escalation, text);
 }
 
-/** Resolved escalations that carry at least one explicitly accepted item. */
+/** Resolved escalations that carry at least one explicitly accepted (valid) item. */
 export function acceptedEscalations(state: RequirementState): Escalation[] {
   return (state.escalations ?? []).filter(
     (escalation) =>
-      escalation.status === "resolved" && (escalation.acceptedItems?.length ?? 0) > 0,
+      escalation.status === "resolved" && effectiveAcceptedKeys(escalation).length > 0,
   );
 }
 
@@ -2351,35 +2448,106 @@ function escalationIdsIn(text: string): string[] {
   return [...new Set([...text.matchAll(/\bESC-\d{3}\b/g)].map((match) => match[0]))];
 }
 
-function checkAcceptedEscalation(
-  state: RequirementState | undefined,
-  escalationId: string,
-  texts: string[],
-  label: string,
-  out: ValidationResult,
-): Escalation | undefined {
-  const escalation = state?.escalations?.find((entry) => entry.id === escalationId);
-  if (!escalation) {
-    pushIssue(out, "ERR-TEST-053", { label, id: escalationId }, "测试报告#升级");
-    return undefined;
-  }
-  if (escalation.status !== "resolved") {
-    pushIssue(out, "ERR-TEST-054", { label, id: escalationId, status: escalation.status }, "测试报告#升级");
-    return undefined;
-  }
-  if (!texts.some((text) => escalationAcceptsText(escalation, text))) {
-    pushIssue(
-      out,
-      "ERR-TEST-055",
-      { label, id: escalationId, item: (texts[0] ?? "").slice(0, 100) },
-      "测试报告#升级",
-    );
-    return undefined;
-  }
-  return escalation;
+/** Legacy derivation for a table cell: explicit key tokens, else the whole cell as one label. */
+function deriveCellKeys(text: string): string[] {
+  const explicit = parseEscalationRef(text).keys;
+  if (explicit.length > 0) return explicit;
+  const label = canonicalAcceptanceKey(text);
+  return label ? [label.canonical] : [];
 }
 
-/** Any line mentioning an unautomated / manual-walkthrough / unmeasurable risk needs an accepted escalation. */
+/**
+ * Validate one group of referenced escalation IDs against the exact acceptance keys:
+ * every ESC must exist and be resolved; every key must be accepted by at least one referenced
+ * escalation. Returns the resolved escalations when the group is valid.
+ */
+function checkReferenceGroup(
+  state: RequirementState | undefined,
+  ids: string[],
+  keys: string[],
+  label: string,
+  location: string,
+  out: ValidationResult,
+): Escalation[] {
+  const resolved: Escalation[] = [];
+  let ok = true;
+  for (const id of ids) {
+    const escalation = (state?.escalations ?? []).find((entry) => entry.id === id);
+    if (!escalation) {
+      pushIssue(
+        out,
+        "ERR-ESC-001",
+        { label, id, status: "不存在" },
+        location,
+      );
+      ok = false;
+      continue;
+    }
+    if (escalation.status !== "resolved") {
+      pushIssue(
+        out,
+        "ERR-ESC-001",
+        { label, id, status: escalation.status },
+        location,
+      );
+      ok = false;
+      continue;
+    }
+    resolved.push(escalation);
+  }
+  if (keys.length === 0) {
+    pushIssue(out, "ERR-ESC-002", { label, example: "TC-007" }, location);
+    return [];
+  }
+  if (resolved.length === 0) return [];
+  const acceptedSomewhere = (key: string) =>
+    resolved.some((escalation) => escalationAcceptsKey(escalation, key));
+  const rejected = keys.filter((key) => !acceptedSomewhere(key));
+  if (rejected.length > 0) {
+    ok = false;
+    const primary = resolved[0];
+    const accepted = effectiveAcceptedKeys(primary);
+    pushIssue(
+      out,
+      "ERR-ESC-004",
+      {
+        label,
+        id: primary.id,
+        expected: rejected.join("、"),
+        accepted: accepted.length > 0 ? accepted.join("、") : "（无）",
+        example: rejected[0] ?? "TC-001",
+      },
+      location,
+    );
+  }
+  // A referenced escalation that accepts none of the row's keys is an invalid reference.
+  for (const escalation of rejected.length === 0 ? resolved : []) {
+    if (!keys.some((key) => escalationAcceptsKey(escalation, key))) {
+      ok = false;
+      const accepted = effectiveAcceptedKeys(escalation);
+      pushIssue(
+        out,
+        "ERR-ESC-004",
+        {
+          label,
+          id: escalation.id,
+          expected: keys.join("、"),
+          accepted: accepted.length > 0 ? accepted.join("、") : "（无）",
+          example: keys[0] ?? "TC-001",
+        },
+        location,
+      );
+    }
+  }
+  return ok ? resolved : [];
+}
+
+/**
+ * Any line mentioning an unautomated / manual-walkthrough / unmeasurable risk needs a resolved
+ * escalation whose accepted keys explicitly include the line's key. Structured requirements must
+ * write `接受项键：<keys>` (or `ESC-001[<key>]`); legacy lines may derive the key from explicit
+ * tokens or the phrase before the ESC ID (exact label only) with a warning.
+ */
 function checkRiskEscalationLine(
   state: RequirementState | undefined,
   line: string,
@@ -2396,25 +2564,39 @@ function checkRiskEscalationLine(
     );
     return;
   }
-  for (const id of ids) {
-    const escalation = state?.escalations?.find((entry) => entry.id === id);
-    if (!escalation) {
-      pushIssue(out, "ERR-TEST-056", { label, id }, "风险升级");
-      continue;
-    }
-    if (escalation.status !== "resolved") {
-      pushIssue(out, "ERR-TEST-057", { label, id, status: escalation.status }, "风险升级");
-      continue;
-    }
-    if (!escalationAcceptsText(escalation, line)) {
-      pushIssue(
-        out,
-        "ERR-TEST-052",
-        { label, id, line: line.trim().slice(0, 120) },
-        "风险升级",
-      );
+  const parsed = parseEscalationRef(line);
+  let keys = parsed.keys;
+  if (keys.length === 0 && !structuredRefs(state)) {
+    const index = line.search(/\bESC-\d{3}\b/);
+    const phrase = line
+      .slice(0, index < 0 ? 0 : index)
+      .replace(/[（(]\s*(?:已由|由|真人|已)?\s*(?:接受|裁决|确认)?\s*$/, "")
+      .replace(/[（(；;，,\s]+$/, "")
+      .trim();
+    const labelKey = canonicalAcceptanceKey(phrase);
+    if (labelKey) {
+      keys = [labelKey.canonical];
+      const accepted = ids.some((id) => {
+        const escalation = (state?.escalations ?? []).find((entry) => entry.id === id);
+        return escalation ? escalationAcceptsKey(escalation, labelKey.canonical) : false;
+      });
+      if (accepted) {
+        out.warnings.push(
+          `${label}风险行缺少「接受项键」（legacy 推导）：已按 ESC 之前短语的精确 label「${labelKey.canonical}」推导；请补 接受项键：<key> 以使用结构化引用。`,
+        );
+      }
     }
   }
+  if (keys.length === 0) {
+    pushIssue(
+      out,
+      "ERR-ESC-002",
+      { label, example: "TC-007" },
+      "风险升级",
+    );
+    return;
+  }
+  checkReferenceGroup(state, ids, keys, label, "风险升级", out);
 }
 
 type ExecutionOutcome = "pass" | "fail" | "not_run" | "unknown";
@@ -3081,13 +3263,24 @@ export function validateTestReport(
       !body || (!body.includes("|") && /^(无|暂无|none|—|-)[。.]?$/i.test(firstLine));
     if (!table && !emptyBody) {
       out.errors.push(
-        "未覆盖/未自动化条目 必须用 Markdown 表格逐条列出（条目 | 类别/原因 | 升级ID | 接受结论），或写「无」。",
+        "未覆盖/未自动化条目 必须用 Markdown 表格逐条列出（条目 | 类别/原因 | 升级ID | 接受项键 | 接受结论），或写「无」。",
       );
     } else if (table) {
+      const hasKeyColumn = table.headers.some((value) =>
+        normalizeTitle(value).includes(normalizeTitle("接受项键")),
+      );
       for (const header of ["条目", "升级ID", "接受结论"]) {
         if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
           out.errors.push(`未覆盖/未自动化条目 表格缺少列：${header}`);
         }
+      }
+      if (structuredRefs(state) && !hasKeyColumn) {
+        pushIssue(
+          out,
+          "ERR-ESC-002",
+          { label: "未覆盖/未自动化条目", example: "TC-007" },
+          "测试报告#未覆盖/未自动化条目",
+        );
       }
       table.rows.forEach((row, index) => {
         const item = cell(row, "条目").trim();
@@ -3097,6 +3290,7 @@ export function validateTestReport(
           cell(row, "原因").trim();
         const acceptance = cell(row, "接受结论").trim();
         const escIds = escalationIdsIn(cell(row, "升级ID"));
+        const keyCell = cell(row, "接受项键").trim();
         if (!item) {
           out.errors.push(`未覆盖/未自动化条目 第 ${index + 1} 行缺少条目。`);
           return;
@@ -3113,21 +3307,36 @@ export function validateTestReport(
           );
           return;
         }
-        let accepted = false;
-        for (const id of escIds) {
-          const escalation = checkAcceptedEscalation(state, id, [item], "未覆盖/未自动化条目", out);
-          if (escalation) accepted = true;
+        let keys: string[];
+        if (keyCell && !/^(—|-|无|n\/?a)$/i.test(keyCell)) {
+          keys = splitKeyCell(keyCell);
+        } else if (structuredRefs(state)) {
+          pushIssue(
+            out,
+            "ERR-ESC-002",
+            { label: `未覆盖/未自动化条目「${item}」`, example: "TC-007" },
+            "测试报告#未覆盖/未自动化条目",
+          );
+          return;
+        } else {
+          keys = deriveCellKeys(item);
+          out.warnings.push(
+            `未覆盖/未自动化条目「${item}」缺少「接受项键」列（legacy 推导）：已按条目中的精确键「${keys.join("、") || "（无法推导）"}」校验；请补 接受项键 以使用结构化引用。`,
+          );
         }
-        if (accepted) {
-          for (const tc of tcs) {
-            if (item.includes(tc)) acceptedTcs.add(tc);
-          }
-          for (const id of escIds) {
-            const escalation = state.escalations.find((entry) => entry.id === id);
-            if (!escalation) continue;
-            for (const tc of tcs) {
-              if (escalationAcceptsText(escalation, tc)) acceptedTcs.add(tc);
-            }
+        const resolved = checkReferenceGroup(
+          state,
+          escIds,
+          keys,
+          `未覆盖/未自动化条目「${item}」`,
+          "测试报告#升级",
+          out,
+        );
+        for (const key of keys) {
+          const parsed = canonicalAcceptanceKey(key);
+          if (!parsed || parsed.kind !== "id" || !/^TC-\d{3}$/.test(parsed.canonical)) continue;
+          if (resolved.some((escalation) => escalationAcceptsKey(escalation, parsed.canonical))) {
+            acceptedTcs.add(parsed.canonical);
           }
         }
       });
@@ -3211,14 +3420,52 @@ export function validateTestReport(
               `计划 vs 实际执行 用例 ${tc} 未执行，但未关联已解决且明确接受的升级记录（ESC-xxx）；请列入「未覆盖/未自动化条目」并取得真人接受。`,
             );
           } else {
-            for (const id of escIds) {
-              const escalation = state.escalations.find((entry) => entry.id === id);
-              if (!escalation) {
-                out.errors.push(`计划 vs 实际执行 引用的升级 ${id} 不存在。`);
-              } else if (escalation.status !== "resolved") {
-                out.errors.push(
-                  `计划 vs 实际执行 引用的升级 ${id} 尚未由真人解决（当前 ${escalation.status}）。`,
+            const keyCell = cell(row, "接受项键").trim();
+            let keys: string[];
+            if (keyCell && !/^(—|-|无|n\/?a)$/i.test(keyCell)) {
+              keys = splitKeyCell(keyCell);
+            } else if (structuredRefs(state)) {
+              pushIssue(
+                out,
+                "ERR-ESC-002",
+                { label: `计划 vs 实际执行 用例 ${tc}`, example: tc },
+                "测试报告#计划 vs 实际执行",
+              );
+              keys = [];
+            } else {
+              const tcKey = canonicalAcceptanceKey(tc)?.canonical ?? tc;
+              keys = [tcKey];
+              out.warnings.push(
+                `计划 vs 实际执行 用例 ${tc} 缺少「接受项键」列（legacy 推导）：已按 TC 精确键「${tcKey}」校验；请补 接受项键 以使用结构化引用。`,
+              );
+            }
+            if (keys.length > 0) {
+              const tcKey = canonicalAcceptanceKey(tc)?.canonical ?? tc;
+              if (!keys.includes(tcKey)) {
+                const primary = state.escalations?.find((entry) => entry.id === escIds[0]);
+                const accepted = effectiveAcceptedKeys(primary);
+                pushIssue(
+                  out,
+                  "ERR-ESC-004",
+                  {
+                    label: `计划 vs 实际执行 用例 ${tc}`,
+                    id: primary?.id ?? escIds[0],
+                    expected: tcKey,
+                    accepted: accepted.length > 0 ? accepted.join("、") : "（无）",
+                    example: tcKey,
+                  },
+                  "测试报告#计划 vs 实际执行",
                 );
+              } else {
+                const resolved = checkReferenceGroup(
+                  state,
+                  escIds,
+                  keys,
+                  `计划 vs 实际执行 用例 ${tc}`,
+                  "测试报告#计划 vs 实际执行",
+                  out,
+                );
+                if (resolved.length > 0) acceptedTcs.add(tc);
               }
             }
           }
@@ -3488,7 +3735,8 @@ export function formatValidation(out: ValidationResult): string {
     if (index < 0) return `- ${message}`;
     used.add(index);
     const item = issues[index];
-    return `- [${item.code}] ${item.message}${item.location ? `（${item.location}）` : ""}`;
+    const prefix = item.message.startsWith(`[${item.code}]`) ? "" : `[${item.code}] `;
+    return `- ${prefix}${item.message}${item.location ? `（${item.location}）` : ""}`;
   };
   if (out.errors.length) {
     lines.push("校验失败：");
