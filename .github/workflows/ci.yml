@@ -27,6 +27,26 @@ jobs:
       - run: node scripts/gen-issue-docs.mjs --check
       - run: node scripts/gen-rules-digest.mjs --check
       - run: npm run typecheck
-      - run: npm test
+      - name: npm test
+        if: runner.os != 'Linux'
+        run: npm test
+      - name: npm test (diagnostic)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set +e
+          log="$RUNNER_TEMP/test-output.log"
+          npm test > "$log" 2>&1
+          status=$?
+          cat "$log"
+          if [ "$status" -ne 0 ]; then
+            grep -n '^not ok' "$log" | head -8 | while IFS= read -r line; do
+              echo "::error title=test-failure::$line"
+            done
+            grep -n -A 10 'not ok' "$log" | head -120 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
+          exit $status
       - run: git diff --exit-code
       - run: node scripts/check-clean-worktree.mjs
