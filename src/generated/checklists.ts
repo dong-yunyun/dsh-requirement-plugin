@@ -284,7 +284,7 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "CR-18",
-      "item": "构建与工具链原则（IMP-0045）：区分自研源码与可重建依赖/工具链缓存——源码与仓库根 build/ 构建脚本入库，有官方来源的依赖/工具链构建阶段下载、本地缓存可复用但不入库，缓存/工具链目录只留本地且被忽略规则覆盖（已入索引的用 git rm --cached 移出索引并保留本地缓存）；版本可复现——依赖锁文件入库、git 依赖固定 commit/tag、工具链固定版本文件（如 .nvmrc / rust-toolchain.toml）；构建脚本目录（build/）与缓存清理命令（如 build/<script> -Clean）真实存在且可执行、清理不删源码与锁文件；明确构建阶段网络边界与运行时是否依赖网络；忽略规则与构建/开发文档（README.md、AGENTS.md）已同步更新；dev-report §8 与仓库实际一致"
+      "item": "构建与工具链原则（IMP-0045）：区分自研源码与可重建依赖/工具链缓存——源码与仓库根 build/ 构建脚本入库，有官方来源的依赖/工具链构建阶段下载、本地缓存可复用但不入库，缓存/工具链目录只留本地且被忽略规则覆盖（已入索引的用 git rm --cached 移出索引并保留本地缓存）；版本可复现——依赖锁文件入库、git 依赖固定 commit/tag、工具链固定版本文件（如 .nvmrc / rust-toolchain.toml）；构建脚本目录（build/）与缓存清理命令（如 build/<script> -Clean）真实存在且可执行、清理不删源码与锁文件；配置命令/生成脚本不硬编码具体 shell 路径（powershell.exe / cmd.exe / /bin/bash），跨平台入口用 Node 或 ComSpec/SHELL 探测；明确构建阶段网络边界与运行时是否依赖网络；忽略规则与构建/开发文档（README.md、AGENTS.md）已同步更新；dev-report §8 与仓库实际一致"
     }
   ],
   "test-code-review": [
@@ -475,7 +475,7 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "TS-22",
-      "item": "构建与工具链原则验证（IMP-0045）：实际执行缓存清理命令（如 build/<script> -Clean）成功且清理后可重新构建（可复现构建）；依赖锁文件与工具链固定版本文件（如 .nvmrc / rust-toolchain.toml）已入库，git 依赖固定到 commit/tag；node_modules/、.rust/ 等缓存/工具链目录未入 git 索引且被忽略规则覆盖；构建阶段网络边界与运行时网络说明与 dev-report §8 一致；构建/开发文档与 AGENTS.md 已同步"
+      "item": "构建与工具链原则验证（IMP-0045）：实际执行缓存清理命令（如 build/<script> -Clean）成功且清理后可重新构建（可复现构建）；依赖锁文件与工具链固定版本文件（如 .nvmrc / rust-toolchain.toml）已入库，git 依赖固定到 commit/tag；node_modules/、.rust/ 等缓存/工具链目录未入 git 索引且被忽略规则覆盖；配置命令/生成脚本不含硬编码具体 shell 路径（powershell.exe / cmd.exe / /bin/bash），跨平台入口用 Node 或 ComSpec/SHELL 探测；构建阶段网络边界与运行时网络说明与 dev-report §8 一致；构建/开发文档与 AGENTS.md 已同步"
     }
   ],
   "improvement": [

@@ -1,0 +1,33 @@
+{
+  "id": "structured.block",
+  "version": "1.0",
+  "status": "active",
+  "reference": true,
+  "appliesTo": ["req_artifact content with ```json req-artifact structured block", "req_artifact(data=...)"],
+  "owner": "src/artifact-parse.ts (OPT-01)",
+  "summary": "OPT-01 结构化交付件块与 data payload 协议：本设计只登记 id/版本与校验器位置，不重复定义 schema/渲染；完整文法与示例以 OPT-01 设计及 req_artifact 错误码（ERR-ART-*）为准。",
+  "grammar": {
+    "rules": { "registered": true },
+    "lines": [
+      "围栏块语言为 json req-artifact；同一交付件最多一个结构块；schemaVersion=1。",
+      "结构块 payload 必须与该 kind 的语义模型一致（ERR-ART-006）；生成区标记 semanticHash 不一致报 ERR-ART-009。"
+    ]
+  },
+  "examples": { "valid": [], "invalid": [] },
+  "errorCodes": [
+    "ERR-ART-001",
+    "ERR-ART-002",
+    "ERR-ART-003",
+    "ERR-ART-004",
+    "ERR-ART-005",
+    "ERR-ART-006",
+    "ERR-ART-007",
+    "ERR-ART-008",
+    "ERR-ART-009",
+    "ERR-ART-010"
+  ],
+  "sourceValidator": {
+    "module": "src/artifact-parse.ts",
+    "symbols": ["parseStructuredArtifact", "serializeStructuredArtifact"]
+  }
+}

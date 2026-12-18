@@ -23,6 +23,7 @@ jobs:
       - run: npm run build
       - run: node scripts/gen-patch.mjs --check
       - run: node scripts/gen-spec.mjs --check
+      - run: node scripts/gen-protocols.mjs --check
       - run: node scripts/gen-issue-docs.mjs --check
       - run: npm run typecheck
       - run: npm test

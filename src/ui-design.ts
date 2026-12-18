@@ -8,7 +8,13 @@
  *    接口字段/帧字段 | 状态`) and delivery file list (`文件路径 | 职责 | 对应元素/区域`).
  * The chapter/table validation itself lives in `ui-validation.ts`.
  */
-import { normalizeTitle, parseAllTables, parseSections, tableCell } from "./util.js";
+import { normalizeTitle, parseAllTables, tableCell } from "./util.js";
+import { sectionNodesMatching } from "./section-matcher.js";
+import { getSectionMode } from "./section-modes.js";
+import {
+  extractPathTokens as extractDesignPathTokens,
+  parsePathCell,
+} from "./design-paths.js";
 
 /**
  * Line-anchored declaration so explanation prose quoting 「界面类需求：是」 (e.g. template guidance)
@@ -41,13 +47,7 @@ export function uiRequirementDeclaration(markdown: string): "yes" | "no" | undef
 }
 
 function functionalSectionsText(markdown: string): string {
-  const sections = parseSections(markdown).filter((section) =>
-    ["功能需求", "功能原型"].some(
-      (name) =>
-        section.normalized === normalizeTitle(name) ||
-        section.normalized.includes(normalizeTitle(name)),
-    ),
-  );
+  const sections = sectionNodesMatching(markdown, ["功能需求", "功能原型"]);
   return sections.length > 0 ? sections.map((section) => section.body).join("\n") : "";
 }
 
@@ -75,19 +75,9 @@ export function hasHeader(headers: string[], name: string): boolean {
   return headers.some((header) => normalizeTitle(header).includes(target));
 }
 
-/** Section bodies whose title matches one of the names (level-2 sections). */
+/** Section bodies whose title matches one of the names (mode-aware: legacy vs enforced). */
 export function matchingSectionBodies(markdown: string, names: string[]): string[] {
-  const wanted = names.map(normalizeTitle);
-  return parseSections(markdown)
-    .filter((section) =>
-      wanted.some(
-        (name) =>
-          section.normalized === name ||
-          section.normalized.startsWith(name) ||
-          section.normalized.includes(name),
-      ),
-    )
-    .map((section) => section.body);
+  return sectionNodesMatching(markdown, names).map((section) => section.body);
 }
 
 /**
@@ -127,9 +117,18 @@ export interface UiMappingRow {
   id: string;
   fileCell: string;
   files: string[];
+  /** Path parser entries (rawPath/resolvedPath/kind/form) for preflight/preview. */
+  pathEntries?: ReturnType<typeof parsePathCell>["entries"];
+  pathIssues?: ReturnType<typeof parsePathCell>["issues"];
   dom: string;
   fields: string;
   raw: Record<string, string>;
+}
+
+function directoryColumnOf(row: Record<string, string>): string {
+  return (
+    tableCell(row, "目录") || tableCell(row, "基目录") || tableCell(row, "所在目录") || ""
+  ).trim();
 }
 
 export function uiMappingRows(markdown: string): UiMappingRow[] {
@@ -145,10 +144,18 @@ export function uiMappingRows(markdown: string): UiMappingRow[] {
     table.rows.map((row) => {
       const fileCell =
         tableCell(row, "文件") || tableCell(row, "文件路径") || tableCell(row, "实现文件");
+      const parsed = parsePathCell(fileCell, {
+        directory: directoryColumnOf(row),
+        mode: getSectionMode(),
+      });
       return {
         id: tableCell(row, "元素ID").trim(),
         fileCell,
-        files: extractPathTokens(fileCell),
+        files: parsed.entries
+          .filter((entry) => entry.path && !entry.placeholder && entry.kind !== "dir")
+          .map((entry) => entry.path as string),
+        pathEntries: parsed.entries,
+        pathIssues: parsed.issues,
         dom: tableCell(row, "DOM") || tableCell(row, "选择器") || tableCell(row, "CSS"),
         fields: tableCell(row, "接口字段") || tableCell(row, "帧字段") || tableCell(row, "字段"),
         raw: row,
@@ -161,6 +168,8 @@ export function uiMappingRows(markdown: string): UiMappingRow[] {
 export interface UiFileListRow {
   pathCell: string;
   paths: string[];
+  pathEntries?: ReturnType<typeof parsePathCell>["entries"];
+  pathIssues?: ReturnType<typeof parsePathCell>["issues"];
   duty: string;
   refs: string[];
   raw: Record<string, string>;
@@ -175,9 +184,17 @@ export function uiDeliveryFileRows(markdown: string): UiFileListRow[] {
         tableCell(row, "文件路径") || tableCell(row, "路径") || tableCell(row, "文件");
       const refText =
         tableCell(row, "对应元素") || tableCell(row, "对应区域") || tableCell(row, "区域") || "";
+      const parsed = parsePathCell(pathCell, {
+        directory: directoryColumnOf(row),
+        mode: getSectionMode(),
+      });
       return {
         pathCell,
-        paths: extractPathTokens(pathCell),
+        paths: parsed.entries
+          .filter((entry) => entry.path && !entry.placeholder && entry.kind !== "dir")
+          .map((entry) => entry.path as string),
+        pathEntries: parsed.entries,
+        pathIssues: parsed.issues,
         duty: tableCell(row, "职责"),
         refs: extractDesignUiIds(refText),
         raw: row,
@@ -198,16 +215,5 @@ export function extractDesignUiIds(text: string): string[] {
  * repository-relative form without a leading `./`.
  */
 export function extractPathTokens(text: string): string[] {
-  const tokens = new Set<string>();
-  const withoutCode = text.replace(/`/g, " ");
-  for (const match of withoutCode.matchAll(
-    /[A-Za-z0-9_@][A-Za-z0-9_./-]*\.[A-Za-z0-9]{1,8}\b/g,
-  )) {
-    let token = match[0].replace(/^\.\//, "").replace(/\\/g, "/");
-    if (token.endsWith(".")) token = token.slice(0, -1);
-    if (!token || token.startsWith(".") || token.includes("..")) continue;
-    if (/^(https?:|www\.)/i.test(token)) continue;
-    tokens.add(token);
-  }
-  return [...tokens];
+  return extractDesignPathTokens(text, { mode: getSectionMode() });
 }

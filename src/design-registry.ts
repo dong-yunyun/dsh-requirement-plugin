@@ -16,15 +16,22 @@ import type { MarkdownSection, MarkdownTable } from "./util.js";
 import {
   normalizeTitle,
   parseAllTables,
-  parseSections,
   tableCell,
 } from "./util.js";
 import {
-  extractPathTokens,
   isUiRequirement,
   uiDeliveryFileRows,
   uiMappingRows,
 } from "./ui-design.js";
+import { sectionNodesMatching } from "./section-matcher.js";
+import { withSectionMode } from "./section-modes.js";
+import { getSectionMode } from "./section-modes.js";
+import {
+  parsePathCell,
+  validateDeclaredPath,
+  type DesignPathEntry,
+} from "./design-paths.js";
+import type { ValidationIssue } from "./issues.js";
 import { parseNfrRows } from "./nfr-registry.js";
 import { parseStructuredArtifact } from "./artifact-parse.js";
 import { renderArtifact } from "./artifact-render.js";
@@ -111,10 +118,18 @@ export interface DesignEntry {
  * reviewer scope uses them as the declared file list.
  */
 export interface DesignFileEntry {
+  /** Resolved repo-relative path (file or directory). */
   path: string;
   source: DesignSource;
   section: string;
   refs: string[];
+  /** Author's original spelling when it differs / is retained for diagnostics (TODO 90b). */
+  rawPath?: string;
+  kind?: "file" | "dir" | "glob";
+  form?: string;
+  resolvedFrom?: string;
+  baseDir?: string;
+  matches?: string[];
 }
 
 export interface DesignRegistry {
@@ -122,6 +137,15 @@ export interface DesignRegistry {
   files: DesignFileEntry[];
   errors: string[];
   counts: Record<DesignEntryKind, number>;
+  /** Structured parse issues parallel to `errors` (TODO 89/90b). */
+  issues?: ValidationIssue[];
+  warnings?: string[];
+  /** Invalid path entries (retained raw/form for diagnostics; never silently dropped). */
+  invalidFiles?: Array<{ rawPath: string; path?: string; kind?: string; source: DesignSource; section: string; issues: ValidationIssue[] }>;
+  /** True when a module/file list, mapping file column or delivery file list declared paths. */
+  fileListDeclared?: boolean;
+  /** True when the design explicitly says there are no delivery files (不适用). */
+  fileListNotApplicable?: boolean;
 }
 
 export interface DesignRegistryInput {
@@ -130,6 +154,7 @@ export interface DesignRegistryInput {
   p1Markdown?: string;
   p2Markdown?: string;
   simpleDesignMarkdown?: string;
+  sectionMode?: "legacy" | "enforced";
 }
 
 const DESIGN_ID_TOKEN = /\b(REQ|FP|TP|MOD|IF|WB|DTC|FIELD|FRAME|UI|NFR)-(\d+)\b/g;
@@ -163,24 +188,106 @@ interface RegistryBuilder {
   files: DesignFileEntry[];
   fileSeen: Map<string, DesignFileEntry>;
   errors: string[];
+  issues: ValidationIssue[];
+  warnings: string[];
+  invalidFiles: DesignRegistry["invalidFiles"];
+  fileListDeclared: boolean;
+  seenNotApplicable: boolean;
   seen: Map<string, DesignEntry>;
 }
 
 function createBuilder(): RegistryBuilder {
-  return { entries: [], files: [], fileSeen: new Map(), errors: [], seen: new Map() };
+  return {
+    entries: [],
+    files: [],
+    fileSeen: new Map(),
+    errors: [],
+    issues: [],
+    warnings: [],
+    invalidFiles: [],
+    fileListDeclared: false,
+    seenNotApplicable: false,
+    seen: new Map(),
+  };
+}
+
+function recordRegistryIssue(
+  builder: RegistryBuilder,
+  value: ValidationIssue,
+  source: DesignSource,
+  section: string,
+  rawPath?: string,
+): void {
+  if (value.severity === "warning") {
+    builder.warnings.push(value.message);
+    return;
+  }
+  builder.errors.push(value.message);
+  builder.issues.push(value);
+  if (rawPath !== undefined) {
+    if (!builder.invalidFiles) builder.invalidFiles = [];
+    builder.invalidFiles.push({
+      rawPath,
+      kind: value.rule,
+      source,
+      section,
+      issues: [value],
+    });
+  }
+}
+
+function addPathEntry(
+  builder: RegistryBuilder,
+  entry: DesignPathEntry,
+  source: DesignSource,
+  section: string,
+  refs: string[],
+): void {
+  if (entry.placeholder || !entry.path) return;
+  addFile(builder, {
+    path: entry.path,
+    rawPath: entry.rawPath,
+    kind: entry.kind,
+    form: entry.form,
+    resolvedFrom: entry.resolvedFrom,
+    baseDir: entry.baseDir,
+    ...(entry.matches ? { matches: entry.matches } : {}),
+    source,
+    section,
+    refs,
+  });
 }
 
 function addFile(builder: RegistryBuilder, entry: DesignFileEntry): void {
-  const normalized = entry.path.replace(/\\/g, "/").replace(/^\.\//, "");
-  if (!normalized || normalized.includes("..") || normalized.startsWith("/")) return;
+  const rawPath = entry.rawPath ?? entry.path;
+  // Legacy mode keeps old warnings-only behavior; new requirements fail closed on invalid paths.
+  const validation = validateDeclaredPath(entry.path, { mode: getSectionMode() });
+  if (!validation.ok) {
+    for (const value of validation.issues) {
+      recordRegistryIssue(builder, value, entry.source, entry.section, rawPath);
+    }
+    return;
+  }
+  const normalized = validation.entry?.path ?? entry.path.replace(/\\/g, "/").replace(/^\.\//, "");
   const existing = builder.fileSeen.get(normalized);
   if (existing) {
     existing.refs = [...new Set([...existing.refs, ...entry.refs])];
     return;
   }
-  const stored: DesignFileEntry = { ...entry, path: normalized, refs: [...new Set(entry.refs)] };
+  const stored: DesignFileEntry = {
+    ...entry,
+    path: normalized,
+    rawPath,
+    refs: [...new Set(entry.refs)],
+  };
   builder.files.push(stored);
   builder.fileSeen.set(normalized, stored);
+}
+
+function directoryColumnOf(row: Record<string, string>): string {
+  return (
+    tableCell(row, "目录") || tableCell(row, "基目录") || tableCell(row, "所在目录") || ""
+  ).trim();
 }
 
 /** Register the file paths of one parsed table column (a cell may hold several paths). */
@@ -198,10 +305,16 @@ function addFileRows(
       cellText = tableCell(row, column);
       if (cellText.trim()) break;
     }
+    const directory = directoryColumnOf(row);
     const refs: string[] = [];
     for (const column of refColumns) refs.push(...extractDesignIds(tableCell(row, column)));
-    for (const path of extractPathTokens(cellText)) {
-      addFile(builder, { path, source, section, refs: [...new Set(refs)] });
+    const parsed = parsePathCell(cellText, { directory, mode: getSectionMode() });
+    if (cellText.trim() || directory) builder.fileListDeclared = true;
+    for (const value of parsed.issues) {
+      recordRegistryIssue(builder, value, source, section, value.received);
+    }
+    for (const entry of parsed.entries) {
+      addPathEntry(builder, entry, source, section, [...new Set(refs)]);
     }
   }
 }
@@ -246,14 +359,22 @@ function addUiDesignFiles(
         refs: [],
       });
     }
-    for (const file of row.files) {
-      addFile(builder, { path: file, source, section: mappingSection, refs: row.id ? [row.id] : [] });
+    if (row.fileCell.trim()) builder.fileListDeclared = true;
+    for (const value of row.pathIssues ?? []) {
+      recordRegistryIssue(builder, value, source, mappingSection, value.received);
+    }
+    for (const entry of row.pathEntries ?? []) {
+      addPathEntry(builder, entry, source, mappingSection, row.id ? [row.id] : []);
     }
   }
   const fileSection = firstSectionTitle(markdown, ["交付文件清单"]);
   for (const row of uiDeliveryFileRows(markdown)) {
-    for (const file of row.paths) {
-      addFile(builder, { path: file, source, section: fileSection, refs: row.refs });
+    if (row.pathCell.trim()) builder.fileListDeclared = true;
+    for (const value of row.pathIssues ?? []) {
+      recordRegistryIssue(builder, value, source, fileSection, value.received);
+    }
+    for (const entry of row.pathEntries ?? []) {
+      addPathEntry(builder, entry, source, fileSection, row.refs);
     }
   }
 }
@@ -277,15 +398,11 @@ function addEntry(builder: RegistryBuilder, entry: DesignEntry): void {
 }
 
 function matchingSections(markdown: string, names: string[]): MarkdownSection[] {
-  const wanted = names.map(normalizeTitle);
-  return parseSections(markdown).filter((section) =>
-    wanted.some(
-      (name) =>
-        section.normalized === name ||
-        section.normalized.startsWith(name) ||
-        section.normalized.includes(name),
-    ),
-  );
+  return sectionNodesMatching(markdown, names).map((section) => ({
+    title: section.title,
+    normalized: section.normalized,
+    body: section.body,
+  }));
 }
 
 function hasHeader(headers: string[], name: string): boolean {
@@ -345,10 +462,12 @@ function extractRequirementEntries(
   source: DesignSource,
   builder: RegistryBuilder,
 ): void {
-  const sections = parseSections(markdown).filter(
-    (section) =>
-      section.normalized.includes("功能需求") ||
-      (section.normalized.includes("基线") && section.normalized.includes("需求")),
+  const sections = sectionNodesMatching(markdown, ["功能需求", "基线需求"]).map(
+    (section) => ({
+      title: section.title,
+      normalized: section.normalized,
+      body: section.body,
+    }),
   );
   if (sections.length === 0) {
     builder.errors.push(`设计注册表[${source}] 缺少章节：功能需求（REQ 功能需求表）。`);
@@ -662,7 +781,19 @@ function finalizeRegistry(builder: RegistryBuilder): DesignRegistry {
       builder.entries.filter((entry) => entry.kind === kind).length,
     ]),
   ) as Record<DesignEntryKind, number>;
-  return { entries: builder.entries, files: builder.files, errors: builder.errors, counts };
+  return {
+    entries: builder.entries,
+    files: builder.files,
+    errors: builder.errors,
+    counts,
+    ...(builder.issues.length > 0 ? { issues: builder.issues } : {}),
+    ...(builder.warnings.length > 0 ? { warnings: builder.warnings } : {}),
+    ...(builder.invalidFiles && builder.invalidFiles.length > 0
+      ? { invalidFiles: builder.invalidFiles }
+      : {}),
+    fileListDeclared: builder.fileListDeclared,
+    fileListNotApplicable: builder.seenNotApplicable,
+  };
 }
 
 /**
@@ -700,25 +831,37 @@ function extractNfrEntries(
 
 /** Build the design-entry registry for one mode from the upstream deliverables present. */
 export function buildDesignRegistry(input: DesignRegistryInput): DesignRegistry {
-  const builder = createBuilder();
-  if (input.mode === "simple") {
-    const simple = designMarkdown("simple-design", input.simpleDesignMarkdown ?? "");
-    if (simple.trim()) {
-      extractSimple(simple, builder);
-      extractNfrEntries(simple, "simple-design", "simple-design", builder);
+  const sectionMode = input.sectionMode ?? getSectionMode();
+  return withSectionMode(sectionMode, () => {
+    const builder = createBuilder();
+    const allMarkdown = [
+      input.clarificationMarkdown ?? "",
+      input.p1Markdown ?? "",
+      input.p2Markdown ?? "",
+      input.simpleDesignMarkdown ?? "",
+    ].join("\n");
+    builder.seenNotApplicable = /(?:无交付文件|无文件交付|交付文件[^\n]{0,6}不适用|不适用[^\n]{0,12}(?:无交付文件|无文件|交付文件))/.test(
+      allMarkdown,
+    );
+    if (input.mode === "simple") {
+      const simple = designMarkdown("simple-design", input.simpleDesignMarkdown ?? "");
+      if (simple.trim()) {
+        extractSimple(simple, builder);
+        extractNfrEntries(simple, "simple-design", "simple-design", builder);
+      }
+    } else {
+      const clarification = designMarkdown("clarification", input.clarificationMarkdown ?? "");
+      const p1 = designMarkdown("design-p1", input.p1Markdown ?? "");
+      const p2 = designMarkdown("design-p2", input.p2Markdown ?? "");
+      if (clarification.trim()) {
+        extractRequirementEntries(clarification, "clarification", builder);
+        extractNfrEntries(clarification, "clarification", "clarification", builder);
+      }
+      if (p1.trim()) extractP1(p1, builder);
+      if (p2.trim()) extractP2(p2, builder, isUiRequirement(clarification));
     }
-  } else {
-    const clarification = designMarkdown("clarification", input.clarificationMarkdown ?? "");
-    const p1 = designMarkdown("design-p1", input.p1Markdown ?? "");
-    const p2 = designMarkdown("design-p2", input.p2Markdown ?? "");
-    if (clarification.trim()) {
-      extractRequirementEntries(clarification, "clarification", builder);
-      extractNfrEntries(clarification, "clarification", "clarification", builder);
-    }
-    if (p1.trim()) extractP1(p1, builder);
-    if (p2.trim()) extractP2(p2, builder, isUiRequirement(clarification));
-  }
-  return finalizeRegistry(builder);
+    return finalizeRegistry(builder);
+  });
 }
 
 /** Registry entries whose kind is in the given list, in extraction order. */

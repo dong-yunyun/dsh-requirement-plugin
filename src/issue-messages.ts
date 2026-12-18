@@ -310,4 +310,31 @@ export const ISSUE_MESSAGES: Record<string, string> = {
   "chg.rulesDigest": "变更分类规则摘要已变化（ERR-CHG-001）：{detail}",
   "chg.downgradeRejected": "拒绝以需求级接受项把行为类路径降级为文档类（ERR-CHG-003）：{detail}",
   "chg.missingFingerprints": "slots 模式证据缺少槽位指纹（ERR-CHG-004）：{detail}",
+
+  // ---------------------------------------------------------------- protocol registry / preflight (TODO 88/89/90)
+  "proto.missing": "协议定义缺失或非法（ERR-PROTO-001）：{detail}",
+  "proto.drift": "协议示例与校验器行为不一致（ERR-PROTO-002）：{detail}",
+  "proto.unsupported": "协议/协议版本不支持或已废弃（ERR-PROTO-003）：{detail}",
+  "proto.badRequest": "预检请求非法（ERR-PROTO-004）：{detail}",
+  "proto.inconsistent": "预检结果与提交/门禁结果不一致（ERR-PROTO-005）：{detail}",
+  "proto.sectionAmbiguous": "必需章节存在多重匹配/歧义（ERR-PROTO-010）：{detail}",
+  "proto.sectionUnrecognized": "标题层级/编号无法识别（ERR-PROTO-011）：{detail}",
+  "proto.filelistAmbiguous": "文件清单简写基目录歧义（ERR-PROTO-020）：{detail}",
+  "proto.filelistNoMatch": "文件清单目录/通配项无匹配（ERR-PROTO-021）：{detail}",
+  "proto.commandGrammar": "验证命令文法不可解析（ERR-PROTO-030）：{detail}",
+
+  // ---------------------------------------------------------------- design file-list paths (TODO 78/90b)
+  "des.badPath": "设计交付文件路径非法/越界/占位（ERR-DES-006）：{detail}",
+  "des.pathType": "设计交付文件路径类型冲突（ERR-DES-007）：{detail}",
+  "impl.noValidFiles": "设计声明了文件清单但无可解析的合法文件（ERR-IMPL-001）：{detail}",
+
+  // ---------------------------------------------------------------- command resolution / probe (TODO 93)
+  "exec.notFound": "[ERR-EXEC-001] 验证命令「{name}」可执行工具未解析：{head}（可执行工具不存在或不可解析；请确认已在 PATH 中或改用可执行路径）。",
+  "exec.wrapperNotFound": "[ERR-EXEC-002] 验证命令「{name}」的包装器本体未解析：{wrapper}（可执行工具不存在或不可解析；请确认已在 PATH 中或改用可执行路径）。",
+  "exec.scriptMissing": "[ERR-EXEC-003] 验证命令「{name}」的本地脚本不存在：{target}（相对代码目录 {cwd}）。",
+  "exec.scriptNameMissing": "[ERR-EXEC-004] 验证命令「{name}」引用的 package.json script 不存在：{script}；可用 scripts：{available}。",
+  "exec.aliasUnavailable": "[ERR-EXEC-005] 验证命令「{name}」的 shell/应用别名不可用或平台不支持：{detail}。",
+  "exec.probeFailed": "[ERR-EXEC-010] 命令探针失败（无法 spawn/不可执行）：{detail}。",
+  "exec.probeBestEffort": "[ERR-EXEC-011] 命令探针为 best-effort（超时或工具不支持版本参数）：{detail}。",
+  "exec.hardcodedShell": "[ERR-EXEC-020] 配置命令或生成脚本硬编码了具体 shell 可执行路径（{path}）；建议改用可解析别名（pwsh/powershell）或 Node 入口/独立脚本（node build/...），通过 ComSpec/SHELL 探测跨平台入口。",
 };

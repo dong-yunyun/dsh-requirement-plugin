@@ -1,0 +1,194 @@
+{
+  "id": "verify.commands",
+  "version": "1.0",
+  "status": "active",
+  "appliesTo": [
+    "req_config(commands=...)",
+    "req_dev_start configuration self-check",
+    "req_verify configured command execution",
+    "preflight commands input"
+  ],
+  "owner": "src/command-grammar.ts, src/command-resolve.ts, src/config-check.ts",
+  "summary": "验证命令文法与可执行解析协议：槽位 build/unit/functional/lint/nfr/smoke/targeted；单行、无控制字符、引号配对；允许环境变量前缀、引号包裹的带空格路径、包装器（npx/npm exec/pnpm exec|dlx|run/yarn/bunx/bun x|run/node/deno run/python|python3|py/pwsh|powershell -File/bash|sh/cmd /c/corepack/uv run/poetry run/python -m）与命令开头的 PowerShell & 调用前缀；禁止引号外 ; && || | &（非开头）重定向 反引号 $( ${ 与控制字符；{targets} 仅 targeted 槽位且不得位于引号内；包装器本体必须可解析，本地脚本/package.json script 须存在。",
+  "grammar": {
+    "rules": {
+      "slots": ["build", "unit", "functional", "lint", "nfr", "smoke", "targeted"],
+      "requiredSlots": ["build", "unit", "functional"],
+      "singleLine": true,
+      "forbiddenOutsideQuotes": [";", "&&", "||", "|", ">", ">>", "<", "<<", "`", "$(", "${", "%CD%"],
+      "allowLeadingAmpersand": true,
+      "envPrefixPattern": "^[A-Za-z_][A-Za-z0-9_]*=",
+      "targetsSlot": "targeted",
+      "targetsInsideQuotesAllowed": false,
+      "quoteChars": ["\"", "'"],
+      "wrappers": [
+        "npx",
+        "npm exec",
+        "npm run",
+        "npm test",
+        "pnpm exec",
+        "pnpm dlx",
+        "pnpm run",
+        "yarn",
+        "yarn run",
+        "yarn exec",
+        "yarn dlx",
+        "bunx",
+        "bun x",
+        "bun run",
+        "node",
+        "deno run",
+        "python",
+        "python3",
+        "py",
+        "python -m",
+        "pwsh",
+        "powershell",
+        "bash",
+        "sh",
+        "cmd /c",
+        "corepack",
+        "uv run",
+        "poetry run"
+      ],
+      "shellBuiltins": ["echo", "cd", "set", "export", "true", "false", "type", "dir", "copy", "del", "mkdir", "rmdir", "start", "call", "exit"],
+      "packageScriptRunners": ["npm run", "npm test", "pnpm run", "yarn", "yarn run", "bun run"],
+      "packagesBestEffort": ["npx", "pnpm dlx", "yarn dlx", "bunx", "uv run", "poetry run", "python -m"],
+      "shellWarningCode": "ERR-EXEC-020",
+      "hardcodedShellBasenames": ["powershell.exe", "pwsh.exe", "cmd.exe", "bash", "sh", "zsh", "bash.exe", "zsh.exe"]
+    },
+    "lines": [
+      "槽位：build / unit / functional / lint / nfr / smoke / targeted；必需槽位 build / unit / functional。",
+      "环境变量前缀：PYTHONPATH=src pytest -q、NODE_ENV=test \"C:/Program Files/nodejs/node.exe\" scripts/check.mjs。",
+      "引号：同一命令内单/双引号必须配对；路径含空格用双引号整体包裹；Windows 路径中的 \\ 作为分隔符保留。",
+      "包装器：npx vitest run、pnpm exec vitest run、yarn test、bunx vitest run、node --test \"test/*.test.mjs\"、python -m pytest、pwsh -File build/check.ps1、cmd /c ...；包装器本体必须可解析，本地脚本/package.json script 必须存在。",
+      "命令替换/注入：; && || |（非开头）& 重定向 反引号 $( ${ 一律拒绝（ERR-PROTO-030，保留 ERR-SEC-002 语义）；& 仅允许作为 PowerShell 调用前缀出现在命令开头。",
+      "{targets}：仅 targeted 槽位允许，且必须位于引号外；目标参数仍由 formatTarget 做注入字符拦截。",
+      "静态解析不执行命令；包运行器内部工具/ python -m 模块 / uv run / poetry run 仅解析包装器本体（best-effort，不静态断言目标存在）。",
+      "失败反馈必须含：原命令、解析后的命令/可执行头、已尝试路径与候选（截断+计数）、可能原因、可复制修复建议、协议 id@version。"
+    ],
+    "fieldOrder": "none",
+    "lexical": [
+      "命令内不含 \\r/\\n/\\0 或其他控制字符；空命令单独报错。",
+      "包装器/本地脚本缺失时给出修复样例；绝对 shell 路径给 ERR-EXEC-020 warning（不阻断）。"
+    ]
+  },
+  "examples": {
+    "valid": [
+      {
+        "id": "commands.env-and-node",
+        "title": "环境变量前缀 + node 包装器",
+        "text": "PYTHONPATH=src node -e \"process.exit(0)\"",
+        "explanation": "环境变量前缀不参与可执行头解析；node 为允许的包装器。"
+      },
+      {
+        "id": "commands.node-test-quoted",
+        "title": "node --test 带引号通配",
+        "text": "node --test \"test/*.test.mjs\"",
+        "explanation": "引号内通配语法合法；不静态展开通配。"
+      },
+      {
+        "id": "commands.shell-builtin",
+        "title": "shell 内建占位命令",
+        "text": "echo ok",
+        "explanation": "SHELL_BUILTINS 白名单保留，不要求 PATH 上存在可执行文件。"
+      },
+      {
+        "id": "commands.targets",
+        "title": "targeted 槽位使用 {targets}",
+        "text": "node --test --test-reporter=spec {targets}",
+        "slot": "targeted",
+        "explanation": "仅 targeted 槽位允许 {targets}，且不在引号内。"
+      }
+    ],
+    "invalid": [
+      {
+        "id": "commands.injection-semicolon",
+        "title": "链式注入",
+        "text": "node test.mjs; rm -rf /",
+        "expectCode": "ERR-PROTO-030",
+        "expectRule": "commands.injection",
+        "explanation": "引号外 ; 属于禁止操作符；拆成单条命令或在 build 脚本中实现。"
+      },
+      {
+        "id": "commands.injection-pipe",
+        "title": "管道/重定向",
+        "text": "node test.mjs | tee log",
+        "expectCode": "ERR-PROTO-030",
+        "expectRule": "commands.injection",
+        "explanation": "管道与重定向不允许。"
+      },
+      {
+        "id": "commands.injection-substitution",
+        "title": "命令替换",
+        "text": "$(which node) test.js",
+        "expectCode": "ERR-PROTO-030",
+        "expectRule": "commands.injection",
+        "explanation": "$( 与反引号命令替换不允许。"
+      },
+      {
+        "id": "commands.unbalanced-quote",
+        "title": "引号不配对",
+        "text": "node --test \"test/a.test.mjs",
+        "expectCode": "ERR-PROTO-030",
+        "expectRule": "commands.quote",
+        "explanation": "引号必须成对；路径含空格时用双引号整体包裹。"
+      },
+      {
+        "id": "commands.wrapper-missing-target",
+        "title": "包装器缺目标",
+        "text": "npx",
+        "expectCode": "ERR-PROTO-030",
+        "expectRule": "commands.wrapper.target",
+        "explanation": "npx 后必须提供目标，例如 npx vitest run。"
+      },
+      {
+        "id": "commands.only-env",
+        "title": "只有环境变量前缀",
+        "text": "PYTHONPATH=src",
+        "expectCode": "ERR-PROTO-030",
+        "expectRule": "commands.head.missing",
+        "explanation": "环境变量前缀之后必须有可执行命令名。"
+      },
+      {
+        "id": "commands.targets-wrong-slot",
+        "title": "非 targeted 槽位使用 {targets}",
+        "text": "node test.mjs {targets}",
+        "slot": "unit",
+        "expectCode": "ERR-PROTO-030",
+        "expectRule": "commands.targets.slot",
+        "explanation": "{targets} 只在 targeted 槽位允许。"
+      },
+      {
+        "id": "commands.targets-quoted",
+        "title": "引号内 {targets}",
+        "text": "node test.mjs \"{targets}\"",
+        "slot": "targeted",
+        "expectCode": "ERR-PROTO-030",
+        "expectRule": "commands.targets.quote",
+        "explanation": "{targets} 必须位于引号外，才能逐目标安全替换。"
+      }
+    ]
+  },
+  "errorCodes": [
+    "ERR-PROTO-030",
+    "ERR-CFG-001",
+    "ERR-CFG-002",
+    "ERR-CFG-009",
+    "ERR-CFG-010",
+    "ERR-EXEC-001",
+    "ERR-EXEC-002",
+    "ERR-EXEC-003",
+    "ERR-EXEC-004",
+    "ERR-EXEC-005",
+    "ERR-EXEC-010",
+    "ERR-EXEC-011",
+    "ERR-EXEC-020"
+  ],
+  "sourceValidator": {
+    "module": "src/command-grammar.ts",
+    "symbols": ["splitCommandLine", "parseCommandLine"],
+    "resolver": "src/command-resolve.ts#resolveCommand",
+    "probe": "src/command-probe.ts#probeCommand"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "id": "nfr.result",
+  "version": "1.0",
+  "status": "active",
+  "reference": true,
+  "appliesTo": ["req_verify(names=[\"nfr\"]) output JSON", "NFR measurement evidence"],
+  "owner": "src/nfr-registry.ts + docs/2026-12-18-nfr-test-evidence-design.md (H5)",
+  "summary": "NFR 测量 JSON 与 NFR-ID 追踪协议：本设计只登记 id/版本与校验器位置；测量 JSON 字段（id/scenario/metric/value/unit/aggregate/sampleCount/threshold/environmentHash）与 planHash 对齐归 H5，NFR-ID 注册与追踪归 TODO 52/H2。",
+  "grammar": {
+    "rules": { "registered": true },
+    "lines": [
+      "NFR-ID 形如 NFR-NNN，不复用；指标文字可润色、ID 不变；删除指标须走 CR。",
+      "NFR 指标表、设计响应、实现细化、测试计划与报告按 NFR-ID 追踪。",
+      "测量 JSON 必填字段与阈值判定以 H5 设计为准（本协议不重复定义）。"
+    ]
+  },
+  "examples": { "valid": [], "invalid": [] },
+  "errorCodes": ["ERR-NFR-030", "ERR-NFR-031", "ERR-NFR-032", "ERR-NFR-033", "ERR-NFR-034", "ERR-NFR-035"],
+  "sourceValidator": {
+    "module": "src/nfr-registry.ts",
+    "symbols": ["parseNfrRows", "nfrLedgerIssues"]
+  }
+}

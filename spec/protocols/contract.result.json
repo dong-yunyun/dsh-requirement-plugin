@@ -1,0 +1,22 @@
+{
+  "id": "contract.result",
+  "version": "1.0",
+  "status": "active",
+  "reference": true,
+  "appliesTo": ["contract runtime verification result lines (TODO 87/M6)"],
+  "owner": "docs/2026-12-18-design-implementation-consistency-design.md (M6) + src/artifact-consistency.ts",
+  "summary": "契约三端运行结果行协议（CONTRACT_OK）：本设计只登记 id/版本与校验器接入点；行文法与字段（contractId/producerEvidence/carrierEvidence/consumerEvidence/TC/codeFingerprint）归 TODO 87/M6 与 OPT-07 适配器，不重复定义。",
+  "grammar": {
+    "rules": { "registered": true },
+    "lines": [
+      "每个契约项执行后输出标准结果行，包含 contractId、生产端、传输帧、消费端、TC 与代码指纹证据。",
+      "门禁逐 contractId 检查三端运行时证据；字段只在生产端存在、帧缺失或消费端未读取均失败。"
+    ]
+  },
+  "examples": { "valid": [], "invalid": [] },
+  "errorCodes": ["ERR-TEST-010", "ERR-ART-006"],
+  "sourceValidator": {
+    "module": "src/artifact-consistency.ts",
+    "symbols": ["checkArtifactSemanticConsistency"]
+  }
+}

@@ -61,6 +61,13 @@ import {
 } from "./nfr-registry.js";
 import { isWorkflowV2 } from "./workflow-version.js";
 import {
+  getSectionMode,
+  matchSections,
+  sectionModeForState,
+  sectionNodesMatching,
+  withSectionMode,
+} from "./section-matcher.js";
+import {
   artifactFormatPolicy,
   bodyWithoutStructuredParts,
   checkArtifactGeneratedMarker,
@@ -84,6 +91,18 @@ function result(): ValidationResult {
   return { errors: [], warnings: [] };
 }
 
+/** Merge a design registry's plain errors + structured parse issues + warnings into one result. */
+function mergeDesignRegistry(out: ValidationResult, registry: DesignRegistry): void {
+  if (registry.errors.length > 0) out.errors.push(...registry.errors);
+  if (registry.issues?.length) {
+    if (!out.issues) out.issues = [];
+    out.issues.push(...registry.issues);
+  }
+  if (registry.warnings?.length) {
+    out.warnings.push(...registry.warnings);
+  }
+}
+
 /**
  * Error text for an NFR category outside the standard catalogue.
  *
@@ -100,16 +119,66 @@ function requireSections(
   out: ValidationResult,
   codes?: { missing: IssueCode; empty: IssueCode },
 ): void {
+  if (getSectionMode() === "legacy") {
+    for (const item of required) {
+      const section = findSection(markdown, [item.label, ...(item.aliases ?? [])]);
+      if (!section) {
+        if (codes) pushIssue(out, codes.missing, { label: item.label });
+        else out.errors.push(`缺少章节：${item.label}`);
+        continue;
+      }
+      if (!section.body.trim()) {
+        if (codes) pushIssue(out, codes.empty, { label: item.label });
+        else out.errors.push(`章节内容为空：${item.label}`);
+      }
+    }
+    return;
+  }
+  // Enforced mode (new requirements): heading tree matching with numbering/level tolerance,
+  // ambiguity diagnostics (ERR-PROTO-010/011), multi-section merging and all missing sections
+  // reported in one pass (no fail-fast).
+  const specs = required.map((item) => ({
+    key: item.label,
+    title: item.label,
+    aliases: item.aliases,
+    multi: ["功能需求", "基线需求"].includes(item.label),
+  }));
+  const matched = matchSections(markdown, specs, { mode: "enforced" });
   for (const item of required) {
-    const section = findSection(markdown, [item.label, ...(item.aliases ?? [])]);
-    if (!section) {
-      if (codes) pushIssue(out, codes.missing, { label: item.label });
+    const result = matched[item.label];
+    for (const protoIssue of result?.issues ?? []) {
+      if (!out.issues) out.issues = [];
+      out.issues.push(protoIssue);
+      if (protoIssue.severity === "warning") out.warnings.push(protoIssue.message);
+      else out.errors.push(protoIssue.message);
+    }
+    const matches = result?.matches ?? [];
+    if (matches.length === 0) {
+      const meta = {
+        rule: "sections.required",
+        protocol: "artifact.sections",
+        protocolVersion: "1.0",
+        expected: `## ${item.label}`,
+        received: "(缺失)",
+        fixExample: `## ${item.label}`,
+      };
+      if (codes) pushIssue(out, codes.missing, { label: item.label }, undefined, meta);
       else out.errors.push(`缺少章节：${item.label}`);
       continue;
     }
-    if (!section.body.trim()) {
-      if (codes) pushIssue(out, codes.empty, { label: item.label });
-      else out.errors.push(`章节内容为空：${item.label}`);
+    for (const match of matches) {
+      if (!match.node.body.trim()) {
+        const meta = {
+          rule: "sections.empty",
+          protocol: "artifact.sections",
+          protocolVersion: "1.0",
+          expected: `${match.node.rawTitle} 下填写非空内容（或「不适用：理由」）`,
+          received: "(空)",
+          fixExample: `## ${item.label}\n\n（填写本章节内容）`,
+        };
+        if (codes) pushIssue(out, codes.empty, { label: item.label }, undefined, meta);
+        else out.errors.push(`章节内容为空：${item.label}`);
+      }
     }
   }
 }
@@ -1131,10 +1200,19 @@ export interface ClarificationData {
 
 /** Every §「功能需求」/「基线需求」 section, in document order (multiple tables/sections merge). */
 function baselineSections(markdown: string): MarkdownSection[] {
-  return parseSections(markdown).filter((section) => {
-    const title = section.normalized;
-    return title.includes("功能需求") || (title.includes("基线") && title.includes("需求"));
-  });
+  if (getSectionMode() === "legacy") {
+    return parseSections(markdown).filter((section) => {
+      const title = section.normalized;
+      return title.includes("功能需求") || (title.includes("基线") && title.includes("需求"));
+    });
+  }
+  return sectionNodesMatching(markdown, ["功能需求", "基线需求"], { mode: "enforced" }).map(
+    (section) => ({
+      title: section.title,
+      normalized: section.normalized,
+      body: section.body,
+    }),
+  );
 }
 
 function isBaselineTable(table: MarkdownTable): boolean {
@@ -1566,7 +1644,7 @@ function checkConstraintInheritance(
   }
 }
 
-export function validateClarification(
+function validateClarificationInMode(
   markdown: string,
   denylist = DEFAULT_TECH_STACK_DENYLIST,
   state?: RequirementState,
@@ -1841,7 +1919,7 @@ export interface P1Data {
   designRegistry: DesignRegistry;
 }
 
-export function validateP1(
+function validateP1InMode(
   markdown: string,
   clarificationMarkdown: string,
   state?: RequirementState,
@@ -2092,7 +2170,7 @@ export function validateP1(
     clarificationMarkdown,
     p1Markdown: markdown,
   });
-  out.errors.push(...designRegistry.errors);
+  mergeDesignRegistry(out, designRegistry);
   out.data = {
     fps,
     tps,
@@ -2113,7 +2191,7 @@ export interface P2Data {
   designRegistry: DesignRegistry;
 }
 
-export function validateP2(
+function validateP2InMode(
   markdown: string,
   p1Markdown: string,
   clarificationMarkdown: string,
@@ -2362,7 +2440,7 @@ export function validateP2(
     p1Markdown,
     p2Markdown: markdown,
   });
-  out.errors.push(...designRegistry.errors);
+  mergeDesignRegistry(out, designRegistry);
   out.data = { mods, wbs, dtcs, nfrIndicators, nfrIds, designRegistry } satisfies P2Data;
   return out;
 }
@@ -2391,7 +2469,7 @@ export interface SimpleDesignData {
  * explicitly NOT required. The tech stack is not the designer's choice: it is the proposer-confirmed
  * stack recorded in §1.1, and a missing/unconfirmed record is a warning (never an error).
  */
-export function validateSimpleDesign(
+function validateSimpleDesignInMode(
   markdown: string,
   state?: RequirementState,
 ): ValidationResult {
@@ -2562,7 +2640,7 @@ export function validateSimpleDesign(
   checkBuildToolchainSection(markdown, "简易设计", "构建与工具链", out, { missing: "error" });
 
   const designRegistry = buildDesignRegistry({ mode: "simple", simpleDesignMarkdown: markdown });
-  out.errors.push(...designRegistry.errors);
+  mergeDesignRegistry(out, designRegistry);
   out.data = {
     requirements,
     fps: extractIds(markdown, "FP"),
@@ -3060,7 +3138,7 @@ function checkHeuristicTraversal(body: string, out: ValidationResult): void {
   }
 }
 
-export function validateTestPlan(
+function validateTestPlanInMode(
   markdown: string,
   clarificationMarkdown: string,
   p1Markdown: string,
@@ -3154,7 +3232,7 @@ export function validateTestPlan(
     state,
   );
   const designRegistry = registryResult.registry;
-  out.errors.push(...designRegistry.errors);
+  mergeDesignRegistry(out, designRegistry);
   const requirements = registryResult.requirements;
   const nfrIndicators = registryResult.nfrIndicators;
   const nfrIds = registryResult.nfrIds;
@@ -3524,7 +3602,7 @@ export function validateTestPlan(
   return out;
 }
 
-export function validateTestReport(
+function validateTestReportInMode(
   markdown: string,
   testPlanMarkdown: string,
   state: RequirementState,
@@ -4087,6 +4165,99 @@ function legacyValidateArtifact(
 }
 
 /**
+ * State-aware exported validator wrappers: new requirements (workflowVersion=2) use enforced
+ * section matching even when the validator is called directly; legacy states keep legacy mode.
+ * Calls without a state inherit the active section mode (validateArtifact already scopes it).
+ */
+export function validateClarification(
+  markdown: string,
+  denylist = DEFAULT_TECH_STACK_DENYLIST,
+  state?: RequirementState,
+): ValidationResult {
+  return state
+    ? withSectionMode(sectionModeForState(state), () =>
+        validateClarificationInMode(markdown, denylist, state),
+      )
+    : validateClarificationInMode(markdown, denylist, state);
+}
+
+export function validateP1(
+  markdown: string,
+  clarificationMarkdown: string,
+  state?: RequirementState,
+): ValidationResult {
+  return state
+    ? withSectionMode(sectionModeForState(state), () =>
+        validateP1InMode(markdown, clarificationMarkdown, state),
+      )
+    : validateP1InMode(markdown, clarificationMarkdown, state);
+}
+
+export function validateP2(
+  markdown: string,
+  p1Markdown: string,
+  clarificationMarkdown: string,
+  state?: RequirementState,
+): ValidationResult {
+  return state
+    ? withSectionMode(sectionModeForState(state), () =>
+        validateP2InMode(markdown, p1Markdown, clarificationMarkdown, state),
+      )
+    : validateP2InMode(markdown, p1Markdown, clarificationMarkdown, state);
+}
+
+export function validateSimpleDesign(
+  markdown: string,
+  state?: RequirementState,
+): ValidationResult {
+  return state
+    ? withSectionMode(sectionModeForState(state), () => validateSimpleDesignInMode(markdown, state))
+    : validateSimpleDesignInMode(markdown, state);
+}
+
+export function validateTestPlan(
+  markdown: string,
+  clarificationMarkdown: string,
+  p1Markdown: string,
+  p2Markdown: string,
+  simpleDesignMarkdown: string | undefined,
+  mode: ExecutionMode,
+  state?: RequirementState,
+): ValidationResult {
+  return state
+    ? withSectionMode(sectionModeForState(state), () =>
+        validateTestPlanInMode(
+          markdown,
+          clarificationMarkdown,
+          p1Markdown,
+          p2Markdown,
+          simpleDesignMarkdown,
+          mode,
+          state,
+        ),
+      )
+    : validateTestPlanInMode(
+        markdown,
+        clarificationMarkdown,
+        p1Markdown,
+        p2Markdown,
+        simpleDesignMarkdown,
+        mode,
+        state,
+      );
+}
+
+export function validateTestReport(
+  markdown: string,
+  testPlanMarkdown: string,
+  state: RequirementState,
+): ValidationResult {
+  return withSectionMode(sectionModeForState(state), () =>
+    validateTestReportInMode(markdown, testPlanMarkdown, state),
+  );
+}
+
+/**
  * Validate one artifact (OPT-01 dual track):
  * - no structured block: legacy Markdown validation (plus artifactFormat/legacyWarning policy);
  * - structured block present: validate the human Markdown body with the legacy rules, run the
@@ -4094,6 +4265,16 @@ function legacyValidateArtifact(
  *   generation marker (`ERR-ART-009`); parse errors are `ERR-ART-001..005`.
  */
 export function validateArtifact(
+  kind: ArtifactKind,
+  content: string,
+  state: RequirementState,
+): ValidationResult {
+  return withSectionMode(sectionModeForState(state), () =>
+    validateArtifactInMode(kind, content, state),
+  );
+}
+
+function validateArtifactInMode(
   kind: ArtifactKind,
   content: string,
   state: RequirementState,

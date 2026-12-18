@@ -12,7 +12,18 @@ import { ISSUE_MESSAGES } from "./issue-messages.js";
 export type { IssueCode, IssueSeverity };
 export type IssueParams = Record<string, string | number>;
 
-export interface ValidationIssue {
+export interface IssueMeta {
+  rule?: string;
+  protocol?: string;
+  protocolVersion?: string;
+  location?: string;
+  expected?: string;
+  received?: string;
+  fixExample?: string;
+  suppressedBy?: string;
+}
+
+export interface ValidationIssue extends IssueMeta {
   code: string;
   severity: IssueSeverity;
   message: string;
@@ -37,7 +48,12 @@ export function renderIssueMessage(code: IssueCode, params: IssueParams = {}): s
 }
 
 /** Build one structured issue; missing template params stay visible as `{name}`. */
-export function issue(code: IssueCode, params?: IssueParams, location?: string): ValidationIssue {
+export function issue(
+  code: IssueCode,
+  params?: IssueParams,
+  location?: string,
+  meta?: IssueMeta,
+): ValidationIssue {
   const definition = ISSUE_CODES[code];
   const value: ValidationIssue = {
     code,
@@ -46,6 +62,20 @@ export function issue(code: IssueCode, params?: IssueParams, location?: string):
   };
   if (location) value.location = location;
   if (params && Object.keys(params).length > 0) value.params = params;
+  if (meta) {
+    for (const key of [
+      "rule",
+      "protocol",
+      "protocolVersion",
+      "location",
+      "expected",
+      "received",
+      "fixExample",
+      "suppressedBy",
+    ] as const) {
+      if (meta[key] !== undefined) value[key] = meta[key];
+    }
+  }
   return value;
 }
 
@@ -58,8 +88,9 @@ export function pushIssue(
   code: IssueCode,
   params?: IssueParams,
   location?: string,
+  meta?: IssueMeta,
 ): ValidationIssue {
-  const value = issue(code, params, location);
+  const value = issue(code, params, location, meta);
   if (!out.issues) out.issues = [];
   out.issues.push(value);
   if (value.severity === "warning") out.warnings.push(value.message);

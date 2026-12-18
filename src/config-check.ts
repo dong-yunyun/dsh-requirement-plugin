@@ -1,15 +1,13 @@
 /**
- * Verification-command self-check (IMP-0027 / IMP-0039).
+ * Verification-command self-check (IMP-0027 / IMP-0039 / TODO 90c / TODO 93).
  *
- * Before development starts the configured commands must be resolvable: a known command slot, a
- * well-formed single command line, and (when it can be determined) an existing executable/tool.
- * `req_config` rejects bad entries immediately; `req_dev_start` re-checks the full configuration and
- * reports `configOk`/`completed` into the requirement state's baseline triage.
+ * Delegates grammar + static resolution to `command-grammar.ts` / `command-resolve.ts`; keeps the
+ * historical slot/empty/required-slot codes and message keywords while adding structured
+ * ERR-PROTO-030 / ERR-EXEC-* issues with tried candidates, fixes and the protocol reference.
  */
-import { existsSync } from "node:fs";
-import path from "node:path";
 import type { VerificationCommandName } from "./types.js";
 import { issue, type IssueCode, type ValidationIssue } from "./issues.js";
+import { resolveCommand, type CommandResolutionIssue } from "./command-resolve.js";
 
 export const VERIFICATION_COMMAND_NAMES: VerificationCommandName[] = [
   "build",
@@ -28,75 +26,40 @@ export const REQUIRED_VERIFICATION_COMMANDS: VerificationCommandName[] = [
   "functional",
 ];
 
-/** Shell builtins that are resolvable without a file on PATH. */
-const SHELL_BUILTINS = new Set([
-  "echo",
-  "cd",
-  "set",
-  "export",
-  "true",
-  "false",
-  "type",
-  "dir",
-  "copy",
-  "del",
-  "mkdir",
-  "rmdir",
-  "start",
-  "call",
-  "exit",
-]);
-
-function firstCommandToken(command: string): string {
-  const match = /^\s*(?:"([^"]+)"|'([^']+)'|([^\s]+))/.exec(command);
-  return (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").trim();
+export function formatCommandIssue(value: CommandResolutionIssue): string {
+  return value.message;
 }
 
-/** Strip leading `VAR=value` environment prefixes before resolving the executable. */
-function executableHead(command: string): string {
-  const tokens = command.trim().split(/\s+/);
-  for (const token of tokens) {
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
-    return token.replace(/^["']|["']$/g, "");
-  }
-  return "";
+function toValidationIssue(value: CommandResolutionIssue, location: string): ValidationIssue {
+  const result: ValidationIssue = {
+    code: value.code,
+    severity: value.severity,
+    message: value.message,
+    location,
+  };
+  if (value.rule) result.rule = value.rule;
+  result.protocol = "verify.commands";
+  result.protocolVersion = "1.0";
+  if (value.expected) result.expected = value.expected;
+  if (value.fixExample) result.fixExample = value.fixExample;
+  if (value.detail?.tried) result.received = value.detail.tried.slice(0, 8).join("、");
+  return result;
 }
 
-function hasExecutableOnPath(name: string, cwd: string): boolean {
-  const isWindows = process.platform === "win32";
-  const extensions = isWindows
-    ? ["", ".exe", ".cmd", ".bat", ".com", ...(process.env.PATHEXT ?? "").split(";").filter(Boolean)]
-    : [""];
-  const candidates: string[] = [];
-  if (name.includes("/") || name.includes("\\") || /^[A-Za-z]:/.test(name)) {
-    const full = path.isAbsolute(name) ? name : path.resolve(cwd, name);
-    for (const ext of extensions) candidates.push(ext && !full.toLowerCase().endsWith(ext.toLowerCase()) ? `${full}${ext}` : full);
-  } else {
-    const pathEnv = process.env.PATH ?? "";
-    for (const dir of pathEnv.split(path.delimiter).filter(Boolean)) {
-      for (const ext of extensions) {
-        const candidate = path.join(dir, name);
-        candidates.push(ext && !candidate.toLowerCase().endsWith(ext.toLowerCase()) ? `${candidate}${ext}` : candidate);
-      }
-    }
-  }
-  return candidates.some((candidate) => {
-    try {
-      return existsSync(candidate);
-    } catch {
-      return false;
-    }
-  });
+export interface CommandCheckOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
 }
 
 /**
- * Structured issues for one command entry; empty means well-formed and resolvable. Pure except for
- * the best-effort PATH / path resolution of the executable head.
+ * Structured issues for one command entry (errors + warnings); empty means well-formed and
+ * resolvable. Pure except for best-effort PATH/filesystem resolution; never executes the command.
  */
 export function validateVerificationCommandIssues(
   name: string,
   command: string | undefined,
   cwd: string,
+  options: CommandCheckOptions = {},
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const add = (code: IssueCode, params?: Record<string, string | number>): void => {
@@ -110,32 +73,15 @@ export function validateVerificationCommandIssues(
     add("ERR-CFG-002", { name });
     return issues;
   }
-  if (/[\r\n\0]/.test(text)) {
-    add("ERR-CFG-003", { name });
-    return issues;
-  }
-  if (/^[|&;<>]/.test(text)) {
-    add("ERR-CFG-004", { name });
-    return issues;
-  }
-  // Balanced quotes: an unterminated quote cannot be parsed into a command line.
-  if ((text.match(/"/g)?.length ?? 0) % 2 !== 0 || (text.match(/'/g)?.length ?? 0) % 2 !== 0) {
-    add("ERR-CFG-005", { name });
-    return issues;
-  }
-  const head = executableHead(text);
-  if (!head || !firstCommandToken(text)) {
-    add("ERR-CFG-006", { name });
-    return issues;
-  }
-  if (/[$`(){}]/.test(head)) {
-    add("ERR-CFG-007", { name, head });
-    return issues;
-  }
-  const bare = path.basename(head).toLowerCase().replace(/\.(exe|cmd|bat|com)$/i, "");
-  if (SHELL_BUILTINS.has(bare)) return issues;
-  if (!hasExecutableOnPath(head, cwd)) {
-    add("ERR-CFG-008", { name, head });
+  const resolution = resolveCommand(text, {
+    cwd,
+    platform: options.platform,
+    env: options.env,
+    slot: name,
+    name,
+  });
+  for (const entry of [...resolution.errors, ...resolution.warnings]) {
+    issues.push(toValidationIssue(entry, "config.commands"));
   }
   return issues;
 }
@@ -145,18 +91,22 @@ export function validateVerificationCommand(
   name: string,
   command: string | undefined,
   cwd: string,
+  options: CommandCheckOptions = {},
 ): string[] {
-  return validateVerificationCommandIssues(name, command, cwd).map((entry) => entry.message);
+  return validateVerificationCommandIssues(name, command, cwd, options)
+    .filter((entry) => entry.severity === "error")
+    .map((entry) => entry.message);
 }
 
-/** Structured issues for every configured command entry. */
+/** Structured issues for every configured command entry (errors + warnings). */
 export function validateVerificationCommandsIssues(
   commands: Record<string, string>,
   cwd: string,
+  options: CommandCheckOptions = {},
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   for (const [name, command] of Object.entries(commands)) {
-    issues.push(...validateVerificationCommandIssues(name, command, cwd));
+    issues.push(...validateVerificationCommandIssues(name, command, cwd, options));
   }
   if (Object.keys(commands).length === 0) {
     issues.push(issue("ERR-CFG-009", undefined, "config.commands"));
@@ -164,12 +114,15 @@ export function validateVerificationCommandsIssues(
   return issues;
 }
 
-/** Validate every configured command entry; returns all errors (name + format + executable). */
+/** Validate every configured command entry; returns all error messages (warnings excluded). */
 export function validateVerificationCommands(
   commands: Record<string, string>,
   cwd: string,
+  options: CommandCheckOptions = {},
 ): string[] {
-  return validateVerificationCommandsIssues(commands, cwd).map((entry) => entry.message);
+  return validateVerificationCommandsIssues(commands, cwd, options)
+    .filter((entry) => entry.severity === "error")
+    .map((entry) => entry.message);
 }
 
 /** Structured required-slot issues for `req_dev_start`. */

@@ -13,6 +13,7 @@ import type {
 import { CHECKLISTS } from "./constants.js";
 import { executionMode, sha256, findSection } from "./util.js";
 import { isWorkflowV2, workflowVersionOf } from "./workflow-version.js";
+import { sectionModeForState } from "./section-matcher.js";
 import { readArtifact } from "./store.js";
 import {
   buildDesignRegistry,
@@ -129,6 +130,7 @@ export function deriveApplicabilityFacts(
     deps.registry ??
     buildDesignRegistry({
       mode,
+      sectionMode: sectionModeForState(state),
       clarificationMarkdown: stripped.clarification,
       p1Markdown: stripped["design-p1"],
       p2Markdown: stripped["design-p2"],

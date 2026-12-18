@@ -21,7 +21,9 @@ import { readArtifact, requirementDir } from "./store.js";
 import { executionMode } from "./util.js";
 import { isUiRequirement } from "./ui-design.js";
 import { escalationAcceptsKey } from "./escalation-match.js";
-import { issue, pushIssue, type ValidationIssue } from "./issues.js";
+import { issue, pushIssue, type IssueMeta, type ValidationIssue } from "./issues.js";
+import { getProtocol, protocolRules } from "./protocol-registry.js";
+import { sectionModeForState, withSectionMode } from "./section-matcher.js";
 import { PathError, resolveInside } from "./paths.js";
 import { readEvidenceLog } from "./archive.js";
 import { redactSecrets } from "./redact.js";
@@ -45,6 +47,45 @@ export interface SmokeLogAnalysis {
   issues: ValidationIssue[];
 }
 
+interface SmokeRules {
+  markers: { http: string; asset: string; summary: string; browser: string };
+  outputSections: string[];
+  http: { statusValue: string };
+  asset: { statusValue: string; bytesMin: number };
+  summary: { countEqualsAssetLines: boolean };
+  browser: {
+    viewport: { width: number; height: number; fractionSeparators: string[] };
+    interactionMinChars: number;
+  };
+}
+
+const SMOKE_RULES = protocolRules<SmokeRules>("smoke.log");
+
+function markerPattern(marker: string): RegExp {
+  return new RegExp(`\\b${marker}\\b`);
+}
+
+function outputHeaderPattern(): RegExp {
+  const sections = (SMOKE_RULES.outputSections ?? ["stdout", "stderr"]).join("|");
+  return new RegExp(`^## (?:${sections})\\s*$`);
+}
+
+function viewportPattern(): RegExp {
+  const { width, height, fractionSeparators } = SMOKE_RULES.browser.viewport;
+  const separators = (fractionSeparators ?? ["x", "×"]).map((sep) => sep.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("");
+  return new RegExp(`viewport\\s*=\\s*${width}\\s*[${separators}]\\s*${height}`, "i");
+}
+
+/** First valid example line for a marker (single source: protocol registry examples). */
+function validExampleLine(marker: string): string {
+  const examples = getProtocol("smoke.log")?.examples.valid ?? [];
+  for (const example of examples) {
+    const line = example.text.split("\n").find((item) => item.startsWith(marker));
+    if (line) return line;
+  }
+  return marker;
+}
+
 function lineValue(line: string, key: string): string {
   const match = new RegExp(`\\b${key}\\s*=\\s*([^\\s]+)`, "i").exec(line);
   return (match?.[1] ?? "").trim();
@@ -55,13 +96,17 @@ function lineValue(line: string, key: string): string {
  * command containing marker text must not satisfy its own assertions. When the standard
  * `## stdout` / `## stderr` blocks are present, markers are read from those blocks only.
  */
-function outputPortion(text: string): string {
+function outputPortionLines(text: string): Array<{ line: string; lineNo: number }> {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
-  if (!lines.some((line) => /^## (?:stdout|stderr)\s*$/.test(line))) return lines.join("\n");
-  const kept: string[] = [];
+  const header = outputHeaderPattern();
+  if (!lines.some((line) => header.test(line))) {
+    return lines.map((line, index) => ({ line, lineNo: index + 1 }));
+  }
+  const kept: Array<{ line: string; lineNo: number }> = [];
   let inOutput = false;
-  for (const line of lines) {
-    if (/^## (?:stdout|stderr)\s*$/.test(line)) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (header.test(line)) {
       inOutput = true;
       continue;
     }
@@ -69,9 +114,9 @@ function outputPortion(text: string): string {
       inOutput = false;
       continue;
     }
-    if (inOutput) kept.push(line);
+    if (inOutput) kept.push({ line, lineNo: index + 1 });
   }
-  return kept.join("\n");
+  return kept;
 }
 
 /** Parse one smoke evidence log and report every protocol violation deterministically. */
@@ -81,54 +126,212 @@ export function analyzeSmokeLog(text: string): SmokeLogAnalysis {
     warnings: [],
     issues: [],
   };
-  const add = (code: Parameters<typeof issue>[0], params?: Record<string, string | number>): void => {
-    pushIssue(sink, code, params, "smoke 日志");
+  const markers = SMOKE_RULES.markers;
+  const validLines = {
+    http: validExampleLine(markers.http),
+    asset: validExampleLine(markers.asset),
+    summary: validExampleLine(markers.summary),
+    browser: validExampleLine(markers.browser),
   };
+  const rawText = text.replace(/\r\n/g, "\n");
+  const lowerMarkers = [markers.http, markers.asset, markers.summary, markers.browser]
+    .map((marker) => marker.toLowerCase())
+    .filter((marker) => new RegExp(`\\b${marker}\\b`).test(rawText));
+  const headerOnly =
+    rawText !== outputPortionLines(text).map((entry) => entry.line).join("\n") &&
+    [markers.http, markers.asset, markers.summary].some((marker) => markerPattern(marker).test(rawText));
+  const missingRule = (): string =>
+    lowerMarkers.length > 0 ? "smoke.marker.case" : headerOnly ? "smoke.output.section" : "";
+  const add = (
+    code: Parameters<typeof issue>[0],
+    params?: Record<string, string | number>,
+    meta?: IssueMeta,
+  ): void => {
+    pushIssue(sink, code, params, "smoke 日志", {
+      protocol: "smoke.log",
+      protocolVersion: "1.0",
+      ...(meta ?? {}),
+    });
+  };
+  const lineLocation = (lineNo: number): string => `smoke.log:L${lineNo}`;
   const errors = sink.errors;
-  const lines = outputPortion(text).split("\n");
+  const output = outputPortionLines(text);
+  const lines = output.map((entry) => entry.line);
+  const lineNumbers = new Map<string, number>();
+  for (const entry of output) {
+    if (!lineNumbers.has(entry.line)) lineNumbers.set(entry.line, entry.lineNo);
+  }
+  const locationOf = (line: string): string => lineLocation(lineNumbers.get(line) ?? 0);
 
-  const httpLines = lines.filter((line) => /\bSMOKE_HTTP_OK\b/.test(line));
-  if (httpLines.length === 0) add("ERR-SMOKE-010");
+  const httpLines = lines.filter((line) => markerPattern(markers.http).test(line));
+  if (httpLines.length === 0) {
+    add("ERR-SMOKE-010", undefined, {
+      rule: missingRule() || "smoke.http.missing",
+      expected: `至少一行 ${markers.http}`,
+      received: "(未找到)",
+      fixExample: validLines.http,
+    });
+  }
   for (const line of httpLines) {
     const status = lineValue(line, "status");
     const mime = lineValue(line, "mime");
     const excerpt = redactSecrets(line.trim().slice(0, 120));
-    if (status !== "200") add("ERR-SMOKE-011", { line: excerpt });
-    if (!mime) add("ERR-SMOKE-012", { line: excerpt });
+    if (status !== SMOKE_RULES.http.statusValue) {
+      add(
+        "ERR-SMOKE-011",
+        { line: excerpt },
+        {
+          rule: "smoke.http.status",
+          location: locationOf(line),
+          expected: `status=${SMOKE_RULES.http.statusValue}（字段值不得带引号）`,
+          received: status || "(缺失)",
+          fixExample: validLines.http,
+        },
+      );
+    }
+    if (!mime) {
+      add(
+        "ERR-SMOKE-012",
+        { line: excerpt },
+        {
+          rule: "smoke.http.mime",
+          location: locationOf(line),
+          expected: "mime=<非空 MIME 类型>",
+          received: "(缺失)",
+          fixExample: validLines.http,
+        },
+      );
+    }
   }
 
-  const assetLines = lines.filter((line) => /\bSMOKE_ASSET_OK\b/.test(line));
-  const summaryLines = lines.filter((line) => /\bSMOKE_ASSETS_OK\b/.test(line));
-  if (summaryLines.length === 0) add("ERR-SMOKE-013");
-  if (assetLines.length === 0) add("ERR-SMOKE-014");
+  const assetLines = lines.filter((line) => markerPattern(markers.asset).test(line));
+  const summaryLines = lines.filter((line) => markerPattern(markers.summary).test(line));
+  if (summaryLines.length === 0) {
+    add("ERR-SMOKE-013", undefined, {
+      rule: missingRule() || "smoke.summary.missing",
+      expected: `至少一行 ${markers.summary}`,
+      received: "(未找到)",
+      fixExample: validLines.summary,
+    });
+  }
+  if (assetLines.length === 0) {
+    add("ERR-SMOKE-014", undefined, {
+      rule: missingRule() || "smoke.asset.missing",
+      expected: `至少一行 ${markers.asset}`,
+      received: "(未找到)",
+      fixExample: validLines.asset,
+    });
+  }
   for (const line of assetLines) {
     const status = lineValue(line, "status");
     const mime = lineValue(line, "mime");
-    const bytes = Number.parseInt(lineValue(line, "bytes"), 10);
+    const bytesRaw = lineValue(line, "bytes");
+    const bytes = Number.parseInt(bytesRaw, 10);
     const excerpt = redactSecrets(line.trim().slice(0, 120));
-    if (status !== "200") add("ERR-SMOKE-015", { line: excerpt });
-    if (!mime) add("ERR-SMOKE-016", { line: excerpt });
-    if (!Number.isFinite(bytes) || bytes <= 0) add("ERR-SMOKE-017", { line: excerpt });
+    if (status !== SMOKE_RULES.asset.statusValue) {
+      add(
+        "ERR-SMOKE-015",
+        { line: excerpt },
+        {
+          rule: "smoke.asset.status",
+          location: locationOf(line),
+          expected: `status=${SMOKE_RULES.asset.statusValue}`,
+          received: status || "(缺失)",
+          fixExample: validLines.asset,
+        },
+      );
+    }
+    if (!mime) {
+      add(
+        "ERR-SMOKE-016",
+        { line: excerpt },
+        {
+          rule: "smoke.asset.mime",
+          location: locationOf(line),
+          expected: "mime=<非空 MIME 类型>",
+          received: "(缺失)",
+          fixExample: validLines.asset,
+        },
+      );
+    }
+    if (!Number.isFinite(bytes) || bytes < (SMOKE_RULES.asset.bytesMin ?? 1)) {
+      add(
+        "ERR-SMOKE-017",
+        { line: excerpt },
+        {
+          rule: "smoke.asset.bytes",
+          location: locationOf(line),
+          expected: `bytes=<整数 ≥ ${SMOKE_RULES.asset.bytesMin ?? 1}>`,
+          received: bytesRaw || "(缺失)",
+          fixExample: validLines.asset,
+        },
+      );
+    }
   }
   for (const line of summaryLines) {
     const count = Number.parseInt(lineValue(line, "count"), 10);
     const excerpt = redactSecrets(line.trim().slice(0, 120));
     if (!Number.isFinite(count)) {
-      add("ERR-SMOKE-018", { line: excerpt });
-    } else if (count !== assetLines.length) {
-      add("ERR-SMOKE-019", { count, lines: assetLines.length });
+      add(
+        "ERR-SMOKE-018",
+        { line: excerpt },
+        {
+          rule: "smoke.summary.count",
+          location: locationOf(line),
+          expected: "count=<n>",
+          received: "(缺失)",
+          fixExample: validLines.summary,
+        },
+      );
+    } else if (SMOKE_RULES.summary.countEqualsAssetLines && count !== assetLines.length) {
+      add(
+        "ERR-SMOKE-019",
+        { count, lines: assetLines.length },
+        {
+          rule: "smoke.summary.count",
+          location: locationOf(line),
+          expected: `count=${assetLines.length}（与 ${markers.asset} 明细行数一致）`,
+          received: `count=${count}`,
+          fixExample: validLines.summary,
+        },
+      );
     }
   }
 
-  const browserLines = lines.filter((line) => /\bSMOKE_BROWSER_OK\b/.test(line));
+  const browserLines = lines.filter((line) => markerPattern(markers.browser).test(line));
+  const viewportRe = viewportPattern();
   let validBrowser = 0;
   for (const line of browserLines) {
-    const viewportOk = /viewport\s*=\s*1280\s*[x×]\s*800/i.test(line);
+    const viewportOk = viewportRe.test(line);
     const interaction = /\binteraction\s*=\s*(\S.*)$/i.exec(line)?.[1]?.trim() ?? "";
     const excerpt = redactSecrets(line.trim().slice(0, 120));
-    if (!viewportOk) add("ERR-SMOKE-020", { line: excerpt });
-    if (interaction.length < 2) add("ERR-SMOKE-021", { line: excerpt });
-    if (viewportOk && interaction.length >= 2) validBrowser += 1;
+    if (!viewportOk) {
+      add(
+        "ERR-SMOKE-020",
+        { line: excerpt },
+        {
+          rule: "smoke.browser.viewport",
+          location: locationOf(line),
+          expected: `viewport=${SMOKE_RULES.browser.viewport.width}x${SMOKE_RULES.browser.viewport.height}`,
+          received: lineValue(line, "viewport") || "(缺失)",
+          fixExample: validLines.browser,
+        },
+      );
+    }
+    if (interaction.length < (SMOKE_RULES.browser.interactionMinChars ?? 2)) {
+      add(
+        "ERR-SMOKE-021",
+        { line: excerpt },
+        {
+          rule: "smoke.browser.interaction",
+          location: locationOf(line),
+          expected: `interaction=<至少 ${SMOKE_RULES.browser.interactionMinChars ?? 2} 个字符的动作>`,
+          received: interaction || "(缺失)",
+          fixExample: validLines.browser,
+        },
+      );
+    }
+    if (viewportOk && interaction.length >= (SMOKE_RULES.browser.interactionMinChars ?? 2)) validBrowser += 1;
   }
 
   return {
@@ -153,18 +356,24 @@ export function isFrontendAssetPath(file: string): boolean {
 
 function designRegistryForState(state: RequirementState) {
   const mode = executionMode(state);
-  if (mode === "simple") {
+  const sectionMode = sectionModeForState(state);
+  const build = () => {
+    if (mode === "simple") {
+      return buildDesignRegistry({
+        mode,
+        sectionMode,
+        simpleDesignMarkdown: readArtifact(state.controlDir, state.id, "simple-design") ?? "",
+      });
+    }
     return buildDesignRegistry({
       mode,
-      simpleDesignMarkdown: readArtifact(state.controlDir, state.id, "simple-design") ?? "",
+      sectionMode,
+      clarificationMarkdown: readArtifact(state.controlDir, state.id, "clarification") ?? "",
+      p1Markdown: readArtifact(state.controlDir, state.id, "design-p1") ?? "",
+      p2Markdown: readArtifact(state.controlDir, state.id, "design-p2") ?? "",
     });
-  }
-  return buildDesignRegistry({
-    mode,
-    clarificationMarkdown: readArtifact(state.controlDir, state.id, "clarification") ?? "",
-    p1Markdown: readArtifact(state.controlDir, state.id, "design-p1") ?? "",
-    p2Markdown: readArtifact(state.controlDir, state.id, "design-p2") ?? "",
-  });
+  };
+  return withSectionMode(sectionMode, build);
 }
 
 export interface SmokeRequirement {

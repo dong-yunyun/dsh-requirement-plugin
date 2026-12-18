@@ -28,7 +28,11 @@ export type IssueDomain =
   | "ESC"
   | "NFR"
   | "CHG"
-  | "GEN";
+  | "GEN"
+  | "PROTO"
+  | "EXEC"
+  | "DES"
+  | "IMPL";
 
 export interface IssueCodeDefinition {
   domain: IssueDomain;
@@ -270,6 +274,33 @@ export const ISSUE_CODES = {
   "ERR-CHG-001": { domain: "CHG", severity: "error", summary: "变更分类规则摘要变化，旧证据需复核", messageKey: "chg.rulesDigest" },
   "ERR-CHG-003": { domain: "CHG", severity: "error", summary: "拒绝以需求级接受项把行为类路径降级为文档类", messageKey: "chg.downgradeRejected" },
   "ERR-CHG-004": { domain: "CHG", severity: "error", summary: "slots 模式证据缺少槽位指纹", messageKey: "chg.missingFingerprints" },
+
+  // ---------------------------------------------------------------- protocol registry / preflight (TODO 88/89/90)
+  "ERR-PROTO-001": { domain: "PROTO", severity: "error", summary: "协议定义缺失/非法（注册表或生成物）", messageKey: "proto.missing" },
+  "ERR-PROTO-002": { domain: "PROTO", severity: "error", summary: "协议示例与校验器行为不一致（drift）", messageKey: "proto.drift" },
+  "ERR-PROTO-003": { domain: "PROTO", severity: "error", summary: "协议/协议版本不支持或已废弃", messageKey: "proto.unsupported" },
+  "ERR-PROTO-004": { domain: "PROTO", severity: "error", summary: "预检请求非法（未知协议/未知交付件/输入缺失）", messageKey: "proto.badRequest" },
+  "ERR-PROTO-005": { domain: "PROTO", severity: "error", summary: "预检结果与提交/门禁结果不一致（内部不变量）", messageKey: "proto.inconsistent" },
+  "ERR-PROTO-010": { domain: "PROTO", severity: "error", summary: "必需章节多重匹配/歧义", messageKey: "proto.sectionAmbiguous" },
+  "ERR-PROTO-011": { domain: "PROTO", severity: "error", summary: "标题层级/编号无法识别或疑似不匹配", messageKey: "proto.sectionUnrecognized" },
+  "ERR-PROTO-020": { domain: "PROTO", severity: "error", summary: "文件清单简写基目录歧义", messageKey: "proto.filelistAmbiguous" },
+  "ERR-PROTO-021": { domain: "PROTO", severity: "error", summary: "文件清单目录/通配项无匹配", messageKey: "proto.filelistNoMatch" },
+  "ERR-PROTO-030": { domain: "PROTO", severity: "error", summary: "验证命令文法不可解析", messageKey: "proto.commandGrammar" },
+
+  // ---------------------------------------------------------------- design file-list paths (TODO 78/90b)
+  "ERR-DES-006": { domain: "DES", severity: "error", summary: "设计交付文件路径非法/越界/占位", messageKey: "des.badPath" },
+  "ERR-DES-007": { domain: "DES", severity: "error", summary: "设计交付文件路径类型冲突", messageKey: "des.pathType" },
+  "ERR-IMPL-001": { domain: "IMPL", severity: "error", summary: "设计声明了文件清单但无可解析的合法文件", messageKey: "impl.noValidFiles" },
+
+  // ---------------------------------------------------------------- command resolution / probe (TODO 93)
+  "ERR-EXEC-001": { domain: "EXEC", severity: "error", summary: "可执行工具未解析（含已尝试路径/候选/修复示例）", messageKey: "exec.notFound" },
+  "ERR-EXEC-002": { domain: "EXEC", severity: "error", summary: "包装器本体未解析", messageKey: "exec.wrapperNotFound" },
+  "ERR-EXEC-003": { domain: "EXEC", severity: "error", summary: "包装器内本地脚本不存在", messageKey: "exec.scriptMissing" },
+  "ERR-EXEC-004": { domain: "EXEC", severity: "error", summary: "package.json script 不存在", messageKey: "exec.scriptNameMissing" },
+  "ERR-EXEC-005": { domain: "EXEC", severity: "error", summary: "shell/应用别名不可用或平台不支持", messageKey: "exec.aliasUnavailable" },
+  "ERR-EXEC-010": { domain: "EXEC", severity: "error", summary: "探针失败（无法 spawn/不可执行）", messageKey: "exec.probeFailed" },
+  "ERR-EXEC-011": { domain: "EXEC", severity: "warning", summary: "探针超时/工具不支持版本参数（best-effort）", messageKey: "exec.probeBestEffort" },
+  "ERR-EXEC-020": { domain: "EXEC", severity: "warning", summary: "配置命令/脚本硬编码具体 shell 路径", messageKey: "exec.hardcodedShell" },
 
   // ---------------------------------------------------------------- generic / reserved future codes
   "ERR-GEN-001": { domain: "GEN", severity: "error", summary: "通用校验错误（迁移期未标注码的遗留错误）", messageKey: "gen.unknown" },

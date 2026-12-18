@@ -46,6 +46,11 @@ import {
 } from "../validation.js";
 import { deriveBlockedReasons } from "../blocked-on.js";
 import { isLegacyRequirement, isWorkflowV2, legacyWorkflowWarning } from "../workflow-version.js";
+import {
+  protocolStateNotices,
+  protocolsForRole,
+  renderProtocolAppendix,
+} from "../protocol-registry.js";
 import { nfrTableForState } from "../nfr-registry.js";
 import { redactSecrets } from "../redact.js";
 
@@ -124,6 +129,9 @@ export function statusText(state: RequirementState): string {
   let checkText = "";
   const blockedReasons = deriveBlockedReasons(state);
   const legacyWarning = legacyWorkflowWarning(state);
+  const protocolNotices = protocolStateNotices(state).warnings.filter(
+    (item) => item !== legacyWarning,
+  );
   try {
     const check = canAdvance(state);
     checkText = check.ok
@@ -184,6 +192,7 @@ export function statusText(state: RequirementState): string {
     `- 下一阶段：${nextStage(state) ?? "(无)"}`,
     blockedReasons.length ? `- 等待真人：${blockedReasons.join("、")}` : "",
     legacyWarning ? `- 警告：${legacyWarning}` : "",
+    ...protocolNotices.map((item) => `- 协议提示：${item}`),
     "",
     "## 门禁",
     checkText,
@@ -567,9 +576,18 @@ export function briefText(state: RequirementState, role: Role): string {
     }
   }
 
+  const authorProtocols = protocolsForRole(role);
+  if (authorProtocols.length > 0) {
+    instructions.push(
+      `机器校验协议（作者速查见下方附录）：${authorProtocols.map((id) => `\`${id}\``).join("、")}；完整文法/逐字 valid+invalid 示例可调用 req_protocol(id=...)，提交前可用 req_preflight 一次列出全部文法/结构问题；干跑可用 req_artifact(dryRun=true)。`,
+    );
+  }
   const roleFiles = relevantArtifacts(state, role);
   const blockedReasons = deriveBlockedReasons(state);
   const legacyWarning = legacyWorkflowWarning(state);
+  const protocolNotices = protocolStateNotices(state).warnings.filter(
+    (item) => item !== legacyWarning,
+  );
   return redactSecrets([
     `# 角色简报：${ROLE_LABEL[role]}（${role}）`,
     "",
@@ -579,6 +597,7 @@ export function briefText(state: RequirementState, role: Role): string {
     `- 流程版本：${isLegacyRequirement(state) ? "legacy（v1，旧规则兼容）" : "v2（当前规则）"}`,
     ...(blockedReasons.length ? [`- 等待真人：${blockedReasons.join("、")}`] : []),
     ...(legacyWarning ? [`- 警告：${legacyWarning}`] : []),
+    ...protocolNotices.map((item) => `- 协议提示：${item}`),
     ...(String(role).includes("reviewer")
       ? [
           "- 评审清单（J1）：核心项禁止 NA；可 NA 项由插件按结构化适用性事实（ApplicabilityFacts）判定，必须填写 naReason 与引用结构化事实的 applicabilityBasis（如 facts:uiRequirement=no 或 factsDigest 前缀）；批准要求全部 required 项 pass；v2 高风险项零发现时建议提供 counterEvidence 反证说明。",
@@ -608,6 +627,8 @@ export function briefText(state: RequirementState, role: Role): string {
     "",
     template ? "## 交付件模板" : "",
     template ?? "",
+    "",
+    renderProtocolAppendix(authorProtocols),
     "",
     "## 禁止事项",
     "- 不要新增未在澄清件中的功能。",

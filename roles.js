@@ -406,9 +406,25 @@ export function isRequirementPreset(preset) {
   return typeof preset === 'string' && Object.hasOwn(ROLE_BY_PRESET, preset)
 }
 
+/**
+ * Machine-check protocol / preflight hint appended to every persona. The full per-role protocol
+ * appendix is rendered from spec/protocols by the plugin brief; this static pointer only tells the
+ * agent where to look and which read-only tools exist.
+ */
+const PROTOCOL_HINT = [
+  '',
+  '## 机器校验协议与预检（作者视图）',
+  '- 提交任何交付件前，先看简报附录「机器校验协议（作者速查）」（由 `spec/protocols/*.json` 单一来源渲染）。',
+  '- 完整文法、逐字 valid/invalid 示例与错误码：调用只读工具 `req_protocol(id="smoke.log" | "artifact.sections" | "design.filelist" | "verify.commands")`；不传 id 列目录。',
+  '- 提交前可用 `req_preflight`（或 `req_artifact(dryRun=true)`）一次列出全部文法/结构问题（`ERR-PROTO-*`/`ERR-DES-*`/`ERR-EXEC-*`），不要逐条试错；`req_preflight` 只读、不写状态。',
+  '- 新需求（workflowVersion=2）按新规则校验：章节支持 H2～H4 与常见编号（禁止任意子串匹配、歧义报错）；文件清单支持同目录简写/目录列/`dir:`/`glob:`；命令支持引号路径、环境变量前缀与允许的包装器，注入操作符仍被拒绝。旧需求按 legacy 兼容并给出 warning。',
+].join('\n')
+
 /** Persona text for one role. */
 export function personaFor(role) {
-  return roleEntry(role)?.persona ?? ''
+  const entry = roleEntry(role)
+  if (!entry) return ''
+  return `${entry.persona}${PROTOCOL_HINT}`
 }
 
 /** Preset id that owns a role, or undefined for an unknown role. */

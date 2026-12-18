@@ -10,6 +10,10 @@
   `{{checklistList:XX}}` 占位符。
 - `partials/`、`briefs/`、`personas/`：可选片段与文本；其中硬编码的清单范围必须与当前计算范围一致，
   否则 `validateSpec` 直接拒绝（旧范围会被拦截）。
+- `protocols/*.json`：机器校验协议的唯一手写源（`smoke.log`、`artifact.sections`、`design.filelist`、
+  `verify.commands` 与引用登记协议）；`node scripts/gen-protocols.mjs` 生成 `src/generated/protocols.ts` 与
+  `docs/PROTOCOLS.md`，`--check` 进 `npm run check`/CI。协议的 `grammar.rules` 同时是校验器常量来源，
+  `examples.valid/invalid` 由双向 drift 测试（`test/protocols-registry.test.mjs`）对照真实解析器。
 
 ## 修改流程
 

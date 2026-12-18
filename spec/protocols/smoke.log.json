@@ -1,0 +1,181 @@
+{
+  "id": "smoke.log",
+  "version": "1.0",
+  "status": "active",
+  "appliesTo": [
+    "req_verify(names=[\"smoke\"]) evidence log",
+    "smoke evidence gate (development/code_review/test_code_review/testing/ga_analysis)"
+  ],
+  "owner": "src/smoke.ts",
+  "summary": "界面类交付的真实入口冒烟日志协议：页面 GET、静态资源逐项、资源汇总计数与可选浏览器视口/交互。标记大小写敏感，每行独立，key=value 以空白分隔、顺序任意、值不含空格且不剥引号；标准证据日志只解析 ## stdout / ## stderr 输出段。",
+  "grammar": {
+    "rules": {
+      "markerCaseSensitive": true,
+      "markers": {
+        "http": "SMOKE_HTTP_OK",
+        "asset": "SMOKE_ASSET_OK",
+        "summary": "SMOKE_ASSETS_OK",
+        "browser": "SMOKE_BROWSER_OK"
+      },
+      "outputSections": ["stdout", "stderr"],
+      "http": {
+        "present": true,
+        "requiredFields": ["status", "mime"],
+        "statusValue": "200",
+        "urlRequired": false
+      },
+      "asset": {
+        "present": true,
+        "requiredFields": ["status", "mime", "bytes"],
+        "statusValue": "200",
+        "bytesMin": 1
+      },
+      "summary": {
+        "present": true,
+        "requiredFields": ["count"],
+        "countEqualsAssetLines": true,
+        "allowZeroWhenNoAssets": false
+      },
+      "browser": {
+        "optional": true,
+        "viewport": { "width": 1280, "height": 800, "fractionSeparators": ["x", "×"] },
+        "interactionMinChars": 2
+      },
+      "value": {
+        "separator": "whitespace",
+        "quotedValuesUnsupported": true,
+        "order": "any"
+      }
+    },
+    "lines": [
+      "SMOKE_HTTP_OK url=<url> status=200 mime=<mime>",
+      "SMOKE_ASSET_OK url=<asset> status=200 mime=<mime> bytes=<n>   (bytes > 0; 每条静态资源明细一行)",
+      "SMOKE_ASSETS_OK count=<n>                                    (count 必须等于 SMOKE_ASSET_OK 明细行数)",
+      "SMOKE_BROWSER_OK viewport=1280x800 interaction=<动作>         (可选；interaction 至少 2 个字符)"
+    ],
+    "fieldOrder": "none",
+    "lexical": [
+      "标记必须大写：SMOKE_HTTP_OK / SMOKE_ASSET_OK / SMOKE_ASSETS_OK / SMOKE_BROWSER_OK；小写标记不被识别。",
+      "字段 key=value 以空白分隔，顺序任意；值不能含空格；引号不会被剥离（status=\"200\" 不是 200）。",
+      "status 必须严格为字符串 200；mime 必须非空；bytes 解析为整数后必须 > 0；count 必须等于 SMOKE_ASSET_OK 行数。",
+      "标准证据日志的头部（command:/cwd:）不参与解析：存在 ## stdout 或 ## stderr 时只解析这两个输出段。",
+      "viewport 须为 1280x800（分隔符可为 x 或 ×）；interaction 取 interaction= 后整行文本，至少 2 字符。"
+    ]
+  },
+  "examples": {
+    "valid": [
+      {
+        "id": "smoke.full",
+        "title": "完整 smoke 日志（含浏览器行）",
+        "text": "SMOKE_HTTP_OK url=http://127.0.0.1:4173/index.html status=200 mime=text/html\nSMOKE_ASSET_OK url=/assets/app.css status=200 mime=text/css bytes=1200\nSMOKE_ASSET_OK url=/assets/app.js status=200 mime=text/javascript bytes=4200\nSMOKE_ASSETS_OK count=2\nSMOKE_BROWSER_OK viewport=1280x800 interaction=click:#submit",
+        "explanation": "HTTP 一行、资源明细两行、汇总 count=2、浏览器行合法。"
+      },
+      {
+        "id": "smoke.stdout-block",
+        "title": "命令日志里的 stdout 输出段",
+        "text": "# smoke\ncommand: node build/smoke.mjs\n## stdout\nSMOKE_HTTP_OK url=/ status=200 mime=text/html\nSMOKE_ASSET_OK url=/app.js status=200 mime=application/javascript bytes=10\nSMOKE_ASSETS_OK count=1\n## stderr",
+        "explanation": "只有 ## stdout / ## stderr 段参与解析；无浏览器行时需真人接受 smoke:browser。"
+      }
+    ],
+    "invalid": [
+      {
+        "id": "smoke.http.status",
+        "title": "HTTP status 不是 200",
+        "text": "SMOKE_HTTP_OK url=/ status=204 mime=text/html\nSMOKE_ASSET_OK url=/app.js status=200 mime=application/javascript bytes=10\nSMOKE_ASSETS_OK count=1",
+        "expectCode": "ERR-SMOKE-011",
+        "expectRule": "smoke.http.status",
+        "explanation": "status 必须严格等于 200。"
+      },
+      {
+        "id": "smoke.http.missing-mime",
+        "title": "HTTP 行缺少 mime",
+        "text": "SMOKE_HTTP_OK url=/ status=200\nSMOKE_ASSET_OK url=/app.js status=200 mime=application/javascript bytes=10\nSMOKE_ASSETS_OK count=1",
+        "expectCode": "ERR-SMOKE-012",
+        "expectRule": "smoke.http.mime",
+        "explanation": "HTTP 行必须带非空 mime= 字段。"
+      },
+      {
+        "id": "smoke.asset.bytes-zero",
+        "title": "资源 bytes=0",
+        "text": "SMOKE_HTTP_OK url=/ status=200 mime=text/html\nSMOKE_ASSET_OK url=/app.js status=200 mime=application/javascript bytes=0\nSMOKE_ASSETS_OK count=1",
+        "expectCode": "ERR-SMOKE-017",
+        "expectRule": "smoke.asset.bytes",
+        "explanation": "bytes 必须是大于 0 的整数。"
+      },
+      {
+        "id": "smoke.summary.count-mismatch",
+        "title": "汇总 count 与明细行数不一致",
+        "text": "SMOKE_HTTP_OK url=/ status=200 mime=text/html\nSMOKE_ASSET_OK url=/app.css status=200 mime=text/css bytes=10\nSMOKE_ASSET_OK url=/app.js status=200 mime=application/javascript bytes=10\nSMOKE_ASSETS_OK count=1",
+        "expectCode": "ERR-SMOKE-019",
+        "expectRule": "smoke.summary.count",
+        "explanation": "count 必须等于 SMOKE_ASSET_OK 行数。"
+      },
+      {
+        "id": "smoke.marker.lowercase",
+        "title": "小写标记不被识别",
+        "text": "smoke_http_ok url=/ status=200 mime=text/html\nSMOKE_ASSET_OK url=/app.js status=200 mime=application/javascript bytes=10\nSMOKE_ASSETS_OK count=1",
+        "expectCode": "ERR-SMOKE-010",
+        "expectRule": "smoke.marker.case",
+        "explanation": "标记大小写敏感，必须写 SMOKE_HTTP_OK。"
+      },
+      {
+        "id": "smoke.browser.viewport",
+        "title": "浏览器视口不是 1280x800",
+        "text": "SMOKE_HTTP_OK url=/ status=200 mime=text/html\nSMOKE_ASSET_OK url=/app.js status=200 mime=application/javascript bytes=10\nSMOKE_ASSETS_OK count=1\nSMOKE_BROWSER_OK viewport=1440x900 interaction=click button",
+        "expectCode": "ERR-SMOKE-020",
+        "expectRule": "smoke.browser.viewport",
+        "explanation": "视口必须为 1280x800（x 或 ×）。"
+      },
+      {
+        "id": "smoke.browser.interaction",
+        "title": "浏览器交互描述过短",
+        "text": "SMOKE_HTTP_OK url=/ status=200 mime=text/html\nSMOKE_ASSET_OK url=/app.js status=200 mime=application/javascript bytes=10\nSMOKE_ASSETS_OK count=1\nSMOKE_BROWSER_OK viewport=1280x800 interaction=x",
+        "expectCode": "ERR-SMOKE-021",
+        "expectRule": "smoke.browser.interaction",
+        "explanation": "interaction 至少 2 个字符。"
+      },
+      {
+        "id": "smoke.http.quoted-status",
+        "title": "字段值带引号",
+        "text": "SMOKE_HTTP_OK url=/ status=\"200\" mime=text/html\nSMOKE_ASSET_OK url=/app.js status=200 mime=application/javascript bytes=10\nSMOKE_ASSETS_OK count=1",
+        "expectCode": "ERR-SMOKE-011",
+        "expectRule": "smoke.http.status",
+        "explanation": "值不剥引号，status=\"200\" 不等于 200；直接写 status=200。"
+      },
+      {
+        "id": "smoke.output.header-only",
+        "title": "标记只出现在命令头部/非输出段",
+        "text": "# smoke\ncommand: echo SMOKE_HTTP_OK url=/ status=200 mime=text/html SMOKE_ASSET_OK url=/a.js status=200 mime=text/javascript bytes=1 SMOKE_ASSETS_OK count=1\n## stdout\n(no smoke markers)",
+        "expectCode": "ERR-SMOKE-010",
+        "expectRule": "smoke.output.section",
+        "explanation": "存在 ## stdout 时只解析输出段，命令头部里的标记不算。"
+      }
+    ]
+  },
+  "errorCodes": [
+    "ERR-SMOKE-001",
+    "ERR-SMOKE-002",
+    "ERR-SMOKE-010",
+    "ERR-SMOKE-011",
+    "ERR-SMOKE-012",
+    "ERR-SMOKE-013",
+    "ERR-SMOKE-014",
+    "ERR-SMOKE-015",
+    "ERR-SMOKE-016",
+    "ERR-SMOKE-017",
+    "ERR-SMOKE-018",
+    "ERR-SMOKE-019",
+    "ERR-SMOKE-020",
+    "ERR-SMOKE-021",
+    "ERR-SMOKE-030",
+    "ERR-SMOKE-031",
+    "ERR-SMOKE-032",
+    "ERR-SMOKE-033",
+    "ERR-SMOKE-034",
+    "ERR-SMOKE-035"
+  ],
+  "sourceValidator": {
+    "module": "src/smoke.ts",
+    "symbols": ["analyzeSmokeLog", "smokeEvidenceIssues", "smokeEvidenceBlockers"]
+  }
+}

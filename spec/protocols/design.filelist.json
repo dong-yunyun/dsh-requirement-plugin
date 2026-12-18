@@ -1,0 +1,166 @@
+{
+  "id": "design.filelist",
+  "version": "1.0",
+  "status": "active",
+  "appliesTo": [
+    "design-p2 module table 路径 column",
+    "design-p2 / simple-design 界面元素映射表 文件 column",
+    "design-p2 / simple-design 交付文件清单 文件路径 column",
+    "preflight fileList input"
+  ],
+  "owner": "src/design-paths.ts, src/design-registry.ts, src/reconcile.ts",
+  "summary": "设计交付文件清单路径协议：一行可写多条路径（、，,;；与空白分隔；反引号包裹可含空格）；表格「目录」列或同目录省略前缀简写以最近/唯一目录限定为基目录，多目录歧义报 ERR-PROTO-020；dir: 目录项、glob: 显式通配（无匹配 ERR-PROTO-021）、无扩展名/点文件/长扩展名合法；绝对路径/盘符/UNC/.. /URL/控制字符/占位符保留 rawPath 报 ERR-DES-006，不清洗不截断。",
+  "grammar": {
+    "rules": {
+      "separators": ["、", "，", ",", ";", "；", " "],
+      "backtickToken": true,
+      "directoryColumnAliases": ["目录", "基目录", "所在目录"],
+      "dirPrefix": "dir:",
+      "globPrefix": "glob:",
+      "allowGlob": true,
+      "allowDirectories": true,
+      "allowDotfiles": true,
+      "allowNoExtension": true,
+      "placeholderPatterns": ["src/...", "<path>", "...", "*"],
+      "forbidden": ["absolute", "drive", "unc", "url", "dotdot", "control", "placeholder"],
+      "shorthand": {
+        "enabled": true,
+        "singleDirectoryInherits": true,
+        "multipleDirectoriesAmbiguous": true,
+        "rootWithoutDirectoryWarns": true,
+        "code": "ERR-PROTO-020"
+      },
+      "globNoMatchCode": "ERR-PROTO-021",
+      "invalidPathCode": "ERR-DES-006",
+      "typeConflictCode": "ERR-DES-007"
+    },
+    "lines": [
+      "一行多路径：src/ui/a.css, b.css / src/ui/a.css、src/ui/b.css / `src/my ui/a.css`（反引号整体为一个 token）。",
+      "目录列：表格「目录 / 基目录 / 所在目录」列作为该行裸文件名的基目录；目录本身也按仓库内相对目录校验。",
+      "同目录省略前缀简写：单元格内遇到目录限定路径（src/ui/a.css、dir:src/ui/、src/ui/）后，后续裸文件名继承该目录；多目录限定后出现裸 token 报 ERR-PROTO-020 并给全路径样例。",
+      "目录项：dir:src/ui/ 或尾部 /；reconcile 检查目录存在且非空。",
+      "通配：仅 glob:src/ui/*.css / glob:src/**/*.vue 生效；未加 glob: 的 * 按占位符报错；reconcile 在代码目录展开且至少匹配 1 个文件，否则 ERR-PROTO-021。",
+      "无扩展名（Dockerfile/Makefile）、点文件（.nvmrc/.env.example）、长扩展名（x.configuration）与反引号带空格路径均合法。",
+      "非法/逃逸：绝对路径（/、\\、C:）、UNC、URL、任何 .. 段、空段、NUL/控制字符、尾点/尾空白 → ERR-DES-006，保留 rawPath 与 resolvedPath（若可解析）展示，不清洗不截断。",
+      "占位符（src/...、<path>、...、未加 glob: 的 *）不进入 files：enforced 报错、legacy 警告，绝不静默。"
+    ],
+    "fieldOrder": "none",
+    "lexical": [
+      "路径统一用 / 分隔；反斜杠转为 / 前先识别盘符/UNC/.. 等非法形态。",
+      "rawPath 保留作者原始写法，resolvedPath 为仓库相对路径。"
+    ]
+  },
+  "examples": {
+    "valid": [
+      {
+        "id": "filelist.shorthand-single-dir",
+        "title": "同目录省略前缀简写",
+        "text": "src/ui/a.css, b.css",
+        "explanation": "解析为 src/ui/a.css 与 src/ui/b.css（同一单元格只有一个目录限定）。"
+      },
+      {
+        "id": "filelist.directory-column",
+        "title": "目录列显式基目录",
+        "text": "a.css, b.css",
+        "directory": "src/ui",
+        "explanation": "有目录列时，裸文件名以目录列为基目录（src/ui/a.css、src/ui/b.css）。"
+      },
+      {
+        "id": "filelist.dir-prefix",
+        "title": "显式目录项",
+        "text": "dir:src/ui/",
+        "explanation": "目录项 src/ui，reconcile 检查目录存在且非空。"
+      },
+      {
+        "id": "filelist.dotfile-and-no-ext",
+        "title": "点文件与无扩展名",
+        "text": "Dockerfile, .nvmrc, Makefile",
+        "explanation": "无扩展名/点文件均按合法文件路径登记。"
+      },
+      {
+        "id": "filelist.backtick-space",
+        "title": "反引号带空格路径",
+        "text": "`src/my ui/a.css`",
+        "explanation": "反引号整体视为一个路径 token。"
+      }
+    ],
+    "invalid": [
+      {
+        "id": "filelist.dotdot",
+        "title": "包含 .. 逃逸",
+        "text": "../x.ts",
+        "expectCode": "ERR-DES-006",
+        "expectRule": "filelist.outside",
+        "explanation": "任何 .. 段都非法，不清洗。"
+      },
+      {
+        "id": "filelist.absolute",
+        "title": "绝对路径",
+        "text": "/etc/foo.ts",
+        "expectCode": "ERR-DES-006",
+        "expectRule": "filelist.absolute",
+        "explanation": "绝对路径非法，不得截断成 etc/foo.ts。"
+      },
+      {
+        "id": "filelist.drive",
+        "title": "盘符路径",
+        "text": "C:\\x\\y.ts",
+        "expectCode": "ERR-DES-006",
+        "expectRule": "filelist.drive",
+        "explanation": "盘符路径非法，不得截断成 y.ts。"
+      },
+      {
+        "id": "filelist.url",
+        "title": "URL 不是路径",
+        "text": "https://x/a.css",
+        "expectCode": "ERR-DES-006",
+        "expectRule": "filelist.url",
+        "explanation": "URL 片段不得当作交付文件路径。"
+      },
+      {
+        "id": "filelist.ambiguous-shorthand",
+        "title": "多目录后裸 token 歧义",
+        "text": "src/ui/a.css, src/api/b.ts, c.ts",
+        "expectCode": "ERR-PROTO-020",
+        "expectRule": "filelist.shorthand.base",
+        "explanation": "c.ts 的基目录不唯一；请写全路径 src/ui/c.ts 或 src/api/c.ts。"
+      },
+      {
+        "id": "filelist.placeholder",
+        "title": "占位符未替换",
+        "text": "src/...",
+        "expectCode": "ERR-DES-006",
+        "expectRule": "filelist.placeholder",
+        "explanation": "模板占位符不得静默通过，请替换为真实相对路径。"
+      },
+      {
+        "id": "filelist.raw-star-placeholder",
+        "title": "未加 glob: 的通配符",
+        "text": "*.css",
+        "expectCode": "ERR-DES-006",
+        "expectRule": "filelist.placeholder",
+        "explanation": "裸 * 仍按占位符报错；需要通配请写 glob:src/ui/*.css。"
+      },
+      {
+        "id": "filelist.glob-no-match",
+        "title": "glob 无匹配",
+        "text": "glob:src/ui/__no_such_dir__/*.css",
+        "expectCode": "ERR-PROTO-021",
+        "expectRule": "filelist.glob.match",
+        "expectContext": "globNoMatch",
+        "explanation": "glob 至少匹配 1 个文件，否则 ERR-PROTO-021。"
+      }
+    ]
+  },
+  "errorCodes": [
+    "ERR-DES-006",
+    "ERR-DES-007",
+    "ERR-PROTO-020",
+    "ERR-PROTO-021",
+    "ERR-IMPL-001"
+  ],
+  "sourceValidator": {
+    "module": "src/design-paths.ts",
+    "symbols": ["parsePathCell", "validateDeclaredPath", "expandGlob"]
+  }
+}

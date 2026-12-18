@@ -1,0 +1,23 @@
+{
+  "id": "tc.evidence-map",
+  "version": "1.0",
+  "status": "active",
+  "reference": true,
+  "appliesTo": ["test-plan 设计条目覆盖矩阵", "test-report 计划 vs 实际执行 / 证据映射"],
+  "owner": "src/review-evidence.ts + docs/2026-12-18-nfr-test-evidence-design.md (I6/TODO 47)",
+  "summary": "测试用例 TC 身份、人工映射与证据引用协议：本设计只登记 id/版本与校验器位置；TC-ID 命名、JUnit/JSON/TAP 映射口径归 I6/TODO 47，证据引用格式归 J1/OPT-02。",
+  "grammar": {
+    "rules": { "registered": true },
+    "lines": [
+      "TC-ID 形如 TC-NNN，唯一且不复用；测试计划覆盖矩阵按设计条目 ID 与 TC 映射。",
+      "证据 ID 形如 EV-NNN，必须可核查（文件/章节/行号/实体 ID/指纹）。",
+      "未执行/未覆盖项必须由已 resolved 升级的 acceptedItems 精确键接受（禁止子串）。"
+    ]
+  },
+  "examples": { "valid": [], "invalid": [] },
+  "errorCodes": ["ERR-TEST-003", "ERR-TEST-008", "ERR-TEST-012", "ERR-TEST-013", "ERR-TEST-033", "ERR-TEST-034", "ERR-TEST-035"],
+  "sourceValidator": {
+    "module": "src/review-evidence.ts",
+    "symbols": ["isVerifiableEvidence", "validateNaReason"]
+  }
+}

@@ -30,6 +30,8 @@ import {
 } from "../validation.js";
 import { parseNfrRows, nfrCurrentEntries, syncNfrIdLedger } from "../nfr-registry.js";
 import { renderArtifact } from "../artifact-render.js";
+import { formatPreflightReport, preflightArtifact } from "../protocol-preflight.js";
+import { protocolSummaryLine } from "../protocol-registry.js";
 import {
   diffArtifactSemantics,
   formatSemanticDiffs,
@@ -380,9 +382,6 @@ function validateSubmission(
     }
   }
   const validation = validateArtifact(input.kind, content, state);
-  if (validation.errors.length > 0) {
-    throw new Error(formatValidation(validation));
-  }
   return { validation, content };
 }
 
@@ -401,9 +400,26 @@ export async function artifactAction(
   const entry = loadState(controlDir, id);
   if (input.dryRun) {
     // dry-run is read-only: validate against the current state without taking the write lock.
+    // Never fail-fast: failures return the full preflight report (same implementation as submit).
     const prepared = validateSubmission(entry, context, input);
     const structured = parseStructuredArtifact(prepared.content, input.kind).present;
-    return `校验通过（dry-run，未写入）。\n- 格式：${structured ? "structured（payload schemaVersion=1）" : "markdown（遗留）"}\n${formatValidation(prepared.validation)}`;
+    const report = preflightArtifact(entry, input.kind, prepared.content, { state: entry });
+    if (!report.ok) {
+      const errors = report.issues.filter((item) => item.severity === "error").length;
+      const body = formatPreflightReport(report).split("\n").slice(1).join("\n");
+      return `预检未通过（dry-run，未写入，共 ${errors} 项）：\n${body}`;
+    }
+    return [
+      "校验通过（dry-run，未写入）。",
+      `- 格式：${structured ? "structured（payload schemaVersion=1）" : "markdown（遗留）"}`,
+      formatValidation(prepared.validation),
+      "",
+      `协议：${protocolSummaryLine(report.protocols.map((item) => item.id))}`,
+      `rulesDigest：${report.rulesDigest}`,
+      ...(report.issues.length
+        ? ["提示：", ...report.issues.map((item) => `- [${item.code}] ${item.message}`)]
+        : []),
+    ].join("\n");
   }
   const entryStage = entry.stage;
   let rollback: (() => void) | undefined;
@@ -427,6 +443,10 @@ export async function artifactAction(
       }
       const prepared = validateSubmission(current, context, input);
       const { validation, content } = prepared;
+      const report = preflightArtifact(current, input.kind, prepared.content, { state: current });
+      if (!report.ok) {
+        throw new Error(formatPreflightReport(report));
+      }
       if (
         input.kind === "clarification" &&
         current.scope.frozen &&

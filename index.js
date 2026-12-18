@@ -16,7 +16,7 @@
 
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, rmSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import * as service from './lib/service/index.js'
@@ -28,6 +28,11 @@ import {
 } from './lib/store.js'
 import { deriveBlockedReasons } from './lib/blocked-on.js'
 import { legacyWorkflowWarning, isLegacyRequirement } from './lib/workflow-version.js'
+import {
+  protocolDirectoryStatus,
+  protocolStateNotices,
+} from './lib/protocol-registry.js'
+import { validateVerificationCommandIssues } from './lib/config-check.js'
 import { configureRedaction, redactSecrets } from './lib/redact.js'
 import { setStateLockOptions } from './lib/state-lock.js'
 import { auditAllTrackedDeliverables, isGitRepo, currentBranch, isWorkingTreeClean } from './lib/git.js'
@@ -355,9 +360,43 @@ function toolDefinitions(config) {
       run: (args, call) => service.getStatus(call.controlDir, args.requirementId, call.sessionID),
     }),
     tool({
+      toolName: 'req_protocol',
+      description:
+        '查看机器校验协议的作者视图（文法、必填字段、逐字 valid/invalid 示例、错误码、校验器位置），单一来源 spec/protocols/*.json。只读，可在任何阶段/角色调用，不写状态。不传 id 时列出全部协议 id 与版本；协议缺失/已废弃显式提示（ERR-PROTO-003）。',
+      parameters: params({
+        id: str('协议 id，例如 smoke.log / artifact.sections / design.filelist / verify.commands（省略则列目录）'),
+        requirementId: requirementIdParam,
+      }),
+      run: (args, call) =>
+        service.protocolView(args.id, args.requirementId, call.controlDir),
+    }),
+    tool({
+      toolName: 'req_preflight',
+      description:
+        '文法级预检（只读）：一次收集所有独立文法/结构问题（不 fail-fast），每条含 code/severity/protocol/版本/rule/location/expected/received/fixExample；不写盘/不改 state/不发事件/不执行命令。支持交付件 kind+content、smoke 日志、文件清单单元格、verify 命令配置；与 req_artifact(dryRun=true)、真实提交和 scripts/protocol-check.mjs 使用同一实现与 rulesDigest。',
+      parameters: params({
+        requirementId: requirementIdParam,
+        kind: enumOf(ARTIFACT_KINDS, '交付件种类（与 content 一起提供）'),
+        content: str('交付件 Markdown 全文（与 kind 一起提供）'),
+        smokeLog: str('smoke 证据日志全文'),
+        fileList: obj({
+          cell: str('文件清单单元格内容，例如 src/ui/a.css, b.css'),
+          directory: str('表格「目录」列/基目录（可选）'),
+          allowGlob: bool('是否允许 glob: 通配（默认 true）'),
+        }, ['cell']),
+        commands: {
+          type: 'object',
+          description: '待预检的验证命令配置（槽位→命令字符串，如 {"smoke":"npm run smoke"}）',
+          additionalProperties: { type: 'string' },
+        },
+        protocol: str('协议 id（可选；用于查询/引用）'),
+      }),
+      run: (args, call) => service.preflightAction(call.controlDir, args),
+    }),
+    tool({
       toolName: 'req_brief',
       description:
-        '取指定角色在当前阶段的简报：任务、输入文件、检查清单、交付件模板、门禁与禁止事项，以及委派用的 preset id。主控在调起角色前调用。',
+        '取指定角色在当前阶段的简报：任务、输入文件、检查清单、交付件模板、机器校验协议作者速查（由协议注册表渲染）、门禁与禁止事项，以及委派用的 preset id。主控在调起角色前调用。',
       parameters: params(
         { requirementId: requirementIdParam, role: enumOf(ROLE_IDS, '角色 id') },
         ['role'],
@@ -381,12 +420,14 @@ function toolDefinitions(config) {
           targeted: str('缺陷局部回归命令（受影响测试）：可含 {targets} 占位，req_verify(scope="targeted", targets=[...]) 时替换为测试路径/名称；autoDetect 识别 package.json 的 test:targeted / test:affected'),
         }),
         redetect: bool('重新自动探测命令'),
+        probe: bool('只读探针试运行（默认 false）：仅执行 --version/--help 等只读参数并带超时；failed 拒绝且不写 state；结果写入 state.commandProbes 并记 command.probe 事件'),
       }),
       run: (args, call) =>
         service.configureCommands(call.controlDir, call.service, {
           requirementId: args.requirementId,
           commands: args.commands,
           redetect: args.redetect,
+          probe: args.probe,
         }),
     }),
     tool({
@@ -428,7 +469,7 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_artifact',
       description:
-        '校验并提交本阶段交付件。kind 由当前阶段决定，只有该阶段作者角色能提交。dryRun=true 只校验不写入。content 与 data 至少提供其一：只传 content 时保持 Markdown 校验（可带 ```json req-artifact 结构块，需与正文完整语义一致）；只传 data 时由插件按 kind 单向渲染 Markdown+结构块并写生成标记；两者同传时按完整语义模型深比对（不一致 ERR-ART-007）。',
+        '校验并提交本阶段交付件。kind 由当前阶段决定，只有该阶段作者角色能提交。dryRun=true 只校验不写入：通过返回“校验通过（dry-run，未写入）”，失败返回完整预检报告（不 fail-fast、不抛首个错误，含 code/expected/fixExample 与协议版本/rulesDigest）。真实提交与 dryRun 使用同一预检实现。content 与 data 至少提供其一：只传 content 时保持 Markdown 校验（可带 ```json req-artifact 结构块，需与正文完整语义一致）；只传 data 时由插件按 kind 单向渲染 Markdown+结构块并写生成标记；两者同传时按完整语义模型深比对（不一致 ERR-ART-007）。提交前也可先调用 req_preflight 或 req_protocol 查看文法。',
       parameters: params(
         {
           requirementId: requirementIdParam,
@@ -867,6 +908,47 @@ function makeBannerSource(config) {
 
 // --------------------------------------------------------------------------- self check
 
+/** Scan build/ scripts for hardcoded absolute shell paths; returns migration hints (read-only). */
+function scanBuildScriptsForHardcodedShell(codeDir) {
+  const out = []
+  const root = path.join(codeDir, 'build')
+  if (!existsSync(root)) return out
+  const shellPattern = /(powershell\.exe|pwsh\.exe|cmd\.exe|\/bin\/bash|\/usr\/bin\/bash)/i
+  const walk = (dir, depth) => {
+    if (depth > 2) return
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (entry.name === 'node_modules' || entry.name === '.git') continue
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(full, depth + 1)
+        continue
+      }
+      if (!entry.isFile()) continue
+      if (!/\.(ps1|sh|bat|cmd|mjs|js)$/i.test(entry.name)) continue
+      try {
+        if (statSync(full).size > 256 * 1024) continue
+        const text = readFileSync(full, 'utf8')
+        const match = shellPattern.exec(text)
+        if (match) {
+          out.push(
+            `- ${path.relative(codeDir, full)} 含硬编码 shell 路径「${match[0]}」（ERR-EXEC-020 warning）；建议改用 Node 入口（node build/build.mjs）或通过 ComSpec/SHELL 探测跨平台入口。`,
+          )
+        }
+      } catch {
+        // ignore unreadable script
+      }
+    }
+  }
+  walk(root, 0)
+  return out
+}
+
 function doctorText(call, config, args = {}) {
   const lines = ['# req_doctor', '']
   const preset = presetOf(call.agentRef)
@@ -902,6 +984,9 @@ function doctorText(call, config, args = {}) {
     lines.push(`- 执行模式：${active.mode === 'simple' ? '简易（simple）' : '标准（standard）'}`)
     lines.push(`- 流程版本：${isLegacyRequirement(active) ? 'legacy（v1，旧规则兼容）' : 'v2（当前规则）'}`)
     if (isLegacyRequirement(active)) lines.push(`- 警告：${legacyWorkflowWarning(active)}`)
+    for (const notice of protocolStateNotices(active).warnings) {
+      if (notice !== legacyWorkflowWarning(active)) lines.push(`- 协议提示：${notice}`)
+    }
     lines.push(`- 代码目录：${active.codeDir}`)
     lines.push(`- 代码目录是 git 仓库：${isGitRepo(active.codeDir) ? '是' : '否'}`)
     if (isGitRepo(active.codeDir)) {
@@ -915,7 +1000,33 @@ function doctorText(call, config, args = {}) {
     if (Object.keys(active.config.commands).length === 0) {
       lines.push('- 警告：没有构建/测试命令，开发门禁无法通过。请调用 `req_config`。')
     }
+    // TODO 93: command resolution warnings (e.g. hardcoded shell path) + latest probes.
+    const commandWarnings = Object.entries(active.config.commands).flatMap(([slot, command]) =>
+      validateVerificationCommandIssues(slot, command, active.codeDir)
+        .filter((entry) => entry.severity === 'warning')
+        .map((entry) => `- 命令警告 [${slot}]：${entry.message}`),
+    )
+    if (commandWarnings.length) {
+      lines.push('', '## 命令解析警告', ...commandWarnings)
+    }
+    const probes = Object.values(active.commandProbes ?? {})
+    if (probes.length) {
+      lines.push('', '## 最近命令探针（只读）')
+      for (const probe of probes) {
+        lines.push(
+          `- ${probe.slot ?? '(command)'}：${probe.probe}${probe.version ? ` version=${probe.version}` : ''}${probe.cached ? '（缓存）' : ''} at=${probe.at}${probe.resolvedPath ? ` → ${probe.resolvedPath}` : ''}`,
+        )
+      }
+    } else {
+      lines.push('- 命令探针：尚未执行（req_config(probe=true) 或 req_dev_start 会自动安全探测）')
+    }
+    // TODO 93: scan generated build scripts for hardcoded absolute shell paths (migration hint).
+    const shellWarnings = scanBuildScriptsForHardcodedShell(active.codeDir)
+    if (shellWarnings.length) {
+      lines.push('', '## 生成脚本 shell 无关提示（ERR-EXEC-020）', ...shellWarnings)
+    }
   }
+  lines.push('', '## 机器校验协议目录（spec/protocols 单一来源）', ...protocolDirectoryStatus())
   if (args?.full === true) {
     const repo = active?.codeDir ?? call.controlDir
     lines.push('', '## 全仓交付物卫生审计（req_doctor --full）')

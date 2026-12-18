@@ -333,6 +333,24 @@ export interface Evidence {
   changeClassVersion?: string;
 }
 
+/** Safe read-only command probe result (TODO 93); stored per slot on the state. */
+export interface CommandProbeResult {
+  slot?: string;
+  command: string;
+  /** Resolved executable path (or undefined when the command did not resolve). */
+  resolvedPath?: string;
+  executableExists: boolean;
+  probe: "ok" | "best-effort" | "failed" | "skipped" | "timeout";
+  probeArg?: string;
+  version?: string;
+  durationMs: number;
+  at: string;
+  output?: string;
+  error?: string;
+  cached?: boolean;
+  notes?: string[];
+}
+
 /** NFR-ID ledger entry (TODO 52 / H2): IDs are never reused, indicator text may be polished. */
 export interface NfrIdLedgerEntry {
   id: string;
@@ -555,6 +573,10 @@ export interface RequirementState {
   changeFingerprintMode?: "legacy" | "slots";
   /** Operator-only change classification overrides (never written by AI tools). */
   changeClasses?: { runtimePaths?: string[] };
+  /** Protocol id→version recorded at creation (TODO 88); absent on legacy requirements. */
+  protocolVersions?: Record<string, string>;
+  /** Latest safe command probe per slot (TODO 93); absent until a probe runs. */
+  commandProbes?: Record<string, CommandProbeResult>;
   /** NFR-ID ledger (TODO 52); absent on legacy states = legacy indicator matching. */
   nfrIdLedger?: NfrIdLedger;
   gaAnalysis: GaAnalysis;

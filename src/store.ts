@@ -36,6 +36,7 @@ import {
   stateFile,
 } from "./requirement-paths.js";
 import { nextRequirementIdFromDirectory } from "./requirement-ids.js";
+import { activeProtocolVersions } from "./protocol-registry.js";
 
 export {
   artifactFile,
@@ -372,6 +373,7 @@ export function createRequirementState(input: {
     workflowVersion: CURRENT_WORKFLOW_VERSION,
     escalationRefMode: "structured",
     changeFingerprintMode: "slots",
+    protocolVersions: activeProtocolVersions(),
     id: input.id,
     title: input.title,
     description: input.description,

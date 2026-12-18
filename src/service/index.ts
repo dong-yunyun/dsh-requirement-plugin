@@ -43,6 +43,7 @@ export {
   isArtifactInScope,
   reviewerBaseline,
 } from "./common.js";
+export { preflightAction, protocolView, roleProtocolAppendix } from "./preflight.js";
 export {
   DOC_FILES,
   DOC_SUPPLEMENTS,

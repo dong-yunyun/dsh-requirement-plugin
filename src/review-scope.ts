@@ -22,6 +22,7 @@ import { executionMode } from "./util.js";
 import { changedFilesAll, isGitRepo, reviewScopeFingerprint } from "./git.js";
 import { escalationAcceptsKey } from "./escalation-match.js";
 import { isLegacyRequirement } from "./workflow-version.js";
+import { sectionModeForState } from "./section-matcher.js";
 
 export type ReviewScopeStage = "code_review" | "test_code_review";
 
@@ -180,9 +181,10 @@ export function designDeclaredFilesResult(state: RequirementState): DesignDeclar
   const present = Object.values(inputs).some((value) => (value ?? "").trim().length > 0);
   if (!present) return { files: [], errors: [], present: false };
   try {
+    const sectionMode = sectionModeForState(state);
     const registry = simple
-      ? buildDesignRegistry({ mode: "simple", ...inputs })
-      : buildDesignRegistry({ mode: "standard", ...inputs });
+      ? buildDesignRegistry({ mode: "simple", sectionMode, ...inputs })
+      : buildDesignRegistry({ mode: "standard", sectionMode, ...inputs });
     const files = [...new Set(registry.files.map((file) => normalized(file.path)).filter(Boolean))];
     return { files, errors: [...registry.errors], present: true };
   } catch (error) {

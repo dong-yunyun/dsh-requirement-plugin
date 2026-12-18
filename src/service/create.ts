@@ -29,7 +29,9 @@ import {
   isWorkingTreeClean,
 } from "../git.js";
 import { briefText, statusText, assertRole, assertLeadSession } from "./common.js";
-import { validateVerificationCommands } from "../config-check.js";
+import { validateVerificationCommandsIssues } from "../config-check.js";
+import { probeConfiguredCommands } from "../command-probe.js";
+import type { CommandProbeResult } from "../types.js";
 
 export interface CreateInput {
   description: string;
@@ -308,10 +310,55 @@ export function getBrief(
 export async function configureCommands(
   controlDir: string,
   context: { agent: string; sessionID: string },
-  input: { requirementId?: string; commands?: Record<string, string>; redetect?: boolean },
+  input: {
+    requirementId?: string;
+    commands?: Record<string, string>;
+    redetect?: boolean;
+    probe?: boolean | "auto";
+  },
 ): Promise<string> {
   assertRole(context, [ROLE.lead]);
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
+  const entry = loadState(controlDir, id);
+  assertLeadSession(entry, context);
+  const submitted = input.commands ?? {};
+  let probeResults: CommandProbeResult[] = [];
+  let warnings: string[] = [];
+  if (!input.redetect) {
+    for (const [name, command] of Object.entries(submitted)) {
+      if (!name.trim() || !String(command ?? "").trim()) {
+        throw new Error("命令名和命令内容不能为空。");
+      }
+    }
+    // TODO 93: validate grammar + static resolution BEFORE any state mutation/write.
+    const issues = validateVerificationCommandsIssues(submitted, entry.codeDir);
+    const errors = issues.filter((entry) => entry.severity === "error");
+    warnings = issues.filter((entry) => entry.severity === "warning").map((entry) => entry.message);
+    if (errors.length > 0) {
+      throw new Error(`验证配置自检未通过：\n- ${errors.map((item) => item.message).join("\n- ")}`);
+    }
+    // Optional safe read-only probe (req_config(probe=true)): failed -> reject and write nothing;
+    // best-effort/timeout are warnings and still written.
+    if (input.probe === true || input.probe === "auto") {
+      probeResults = await probeConfiguredCommands(submitted, {
+        cwd: entry.codeDir,
+        previous: entry.commandProbes,
+      });
+      const failed = probeResults.filter((result) => result.probe === "failed");
+      if (failed.length > 0) {
+        throw new Error(
+          `命令探针失败（未写入配置）：\n- ${failed
+            .map((result) => `[${result.slot}] ${result.error ?? "无法执行"}`)
+            .join("\n- ")}`,
+        );
+      }
+      warnings.push(
+        ...probeResults
+          .filter((result) => result.probe === "best-effort" || result.probe === "timeout")
+          .map((result) => `[${result.slot}] 探针 best-effort：${result.error ?? result.probe}`),
+      );
+    }
+  }
   return withState(
     controlDir,
     id,
@@ -322,23 +369,47 @@ export async function configureCommands(
         state.config.commands = autoDetectCommands(state.codeDir);
         state.config.autoDetected = true;
       } else {
-        const commands = input.commands ?? {};
-        for (const [name, command] of Object.entries(commands)) {
-          if (!name.trim() || !command.trim()) {
-            throw new Error("命令名和命令内容不能为空。");
-          }
+        for (const [name, command] of Object.entries(submitted)) {
           state.config.commands[name] = command.trim();
         }
         state.config.autoDetected = false;
-      }
-      // IMP-0027: command self-check on configuration (known slot, parseable, executable present).
-      if (!input.redetect) {
-        const errors = validateVerificationCommands(input.commands ?? {}, state.codeDir);
-        if (errors.length > 0) {
-          throw new Error(`验证配置自检未通过：\n- ${errors.join("\n- ")}`);
+        if (probeResults.length > 0) {
+          state.commandProbes = { ...(state.commandProbes ?? {}) };
+          for (const result of probeResults) {
+            if (result.slot) state.commandProbes[result.slot] = result;
+            appendEvent(controlDir, id, {
+              at: result.at,
+              actor: context.agent,
+              action: "command.probe",
+              stage: state.stage,
+              revision: state.revision,
+              detail: {
+                slot: result.slot ?? null,
+                executable: result.command,
+                resolvedPath: result.resolvedPath ?? null,
+                result: result.probe,
+                version: result.version ?? null,
+                cached: result.cached === true,
+              },
+            });
+          }
         }
       }
-      return `已更新构建/测试命令：\n${JSON.stringify(state.config.commands, null, 2)}`;
+      return [
+        `已更新构建/测试命令：`,
+        JSON.stringify(state.config.commands, null, 2),
+        ...(warnings.length ? ["", "警告：", ...warnings.map((line) => `- ${line}`)] : []),
+        ...(probeResults.length
+          ? [
+              "",
+              "命令探针：",
+              ...probeResults.map(
+                (result) =>
+                  `- ${result.slot ?? "(command)"}：${result.probe}${result.version ? ` version=${result.version}` : ""}${result.cached ? "（缓存）" : ""}`,
+              ),
+            ]
+          : []),
+      ].join("\n");
     },
   );
 }

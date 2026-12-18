@@ -16,6 +16,8 @@ import { executionMode } from "./util.js";
 import { escalationAcceptsKey } from "./escalation-match.js";
 import { issue, type ValidationIssue } from "./issues.js";
 import { PathError, resolveInside } from "./paths.js";
+import { sectionModeForState, withSectionMode } from "./section-matcher.js";
+import { expandGlob } from "./design-paths.js";
 
 /** Stages whose gate reconciles the design declaration against the code directory. */
 export const RECONCILE_STAGES: Stage[] = [
@@ -30,14 +32,17 @@ export const RECONCILE_STAGES: Stage[] = [
 /** Build the registry of the requirement's execution mode from the artifacts currently on disk. */
 export function designRegistryForState(state: RequirementState): DesignRegistry {
   const mode = executionMode(state);
+  const sectionMode = sectionModeForState(state);
   if (mode === "simple") {
     return buildDesignRegistry({
       mode,
+      sectionMode,
       simpleDesignMarkdown: readArtifact(state.controlDir, state.id, "simple-design") ?? "",
     });
   }
   return buildDesignRegistry({
     mode,
+    sectionMode,
     clarificationMarkdown: readArtifact(state.controlDir, state.id, "clarification") ?? "",
     p1Markdown: readArtifact(state.controlDir, state.id, "design-p1") ?? "",
     p2Markdown: readArtifact(state.controlDir, state.id, "design-p2") ?? "",
@@ -65,10 +70,15 @@ export interface ReconciliationResult {
 
 /** Check every file the design declares against the code directory (or human-accepted omission). */
 export function reconciliationBlockers(state: RequirementState): ReconciliationResult {
+  return withSectionMode(sectionModeForState(state), () =>
+    reconciliationBlockersInMode(state),
+  );
+}
+
+function reconciliationBlockersInMode(state: RequirementState): ReconciliationResult {
   const result: ReconciliationResult = { blockers: [], warnings: [] };
   if (!RECONCILE_STAGES.includes(state.stage)) return result;
   const registry = designRegistryForState(state);
-  if (registry.files.length === 0) return result;
   const issues: ValidationIssue[] = [];
   const addBlocker = (
     code: Parameters<typeof issue>[0],
@@ -79,8 +89,48 @@ export function reconciliationBlockers(state: RequirementState): ReconciliationR
     issues.push(value);
     result.blockers.push(value.message);
   };
+  // Invalid declared paths are fail-closed (never silently dropped).
+  for (const invalid of registry.invalidFiles ?? []) {
+    for (const value of invalid.issues) {
+      if (value.severity !== "error") continue;
+      issues.push(value);
+      result.blockers.push(value.message);
+    }
+  }
+  // A design that declares a file list but yields no valid path (and did not state 不适用) must
+  // not pass silently (ERR-IMPL-001).
+  if (
+    registry.fileListDeclared &&
+    registry.files.length === 0 &&
+    !registry.fileListNotApplicable
+  ) {
+    addBlocker(
+      "ERR-IMPL-001",
+      {
+        detail: "设计声明了交付文件清单，但没有解析出任何合法路径，且未声明不适用（请写真实仓库相对路径，或显式写「无交付文件 / 不适用：无交付文件」）。",
+      },
+      "design.filelist",
+    );
+  }
+  if (registry.files.length === 0) {
+    if (issues.length > 0) result.issues = issues;
+    return result;
+  }
   for (const entry of registry.files) {
     const location = `${entry.source}/${entry.section}`;
+    if (entry.kind === "glob") {
+      const matches = expandGlob(state.codeDir, entry.path);
+      if (matches.length === 0) {
+        addBlocker(
+          "ERR-PROTO-021",
+          {
+            detail: `通配 ${entry.path} 在代码目录未匹配到任何文件（rawPath: ${entry.rawPath ?? entry.path}）`,
+          },
+          location,
+        );
+      }
+      continue;
+    }
     let status: "ok" | "missing" | "empty";
     try {
       status = fileState(state.codeDir, entry.path);
@@ -104,9 +154,13 @@ export function reconciliationBlockers(state: RequirementState): ReconciliationR
       result.warnings.push(value.message);
       continue;
     }
+    const displayPath =
+      entry.rawPath && entry.rawPath !== entry.path
+        ? `${entry.path}（原始写法：${entry.rawPath}）`
+        : entry.path;
     addBlocker(
       status === "missing" ? "ERR-DEV-021" : "ERR-DEV-022",
-      { path: entry.path, source: entry.source, section: entry.section },
+      { path: displayPath, source: entry.source, section: entry.section },
       location,
     );
   }

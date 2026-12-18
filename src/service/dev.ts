@@ -4,6 +4,7 @@ import { runShellCommand } from "../shell-run.js";
 import type { Defect, RequirementState, Role, Severity, Stage } from "../types.js";
 import { ROLE, STAGE_META } from "../constants.js";
 import {
+  appendEvent,
   loadState,
   nextDefectId,
   nextEvidenceId,
@@ -36,8 +37,11 @@ import { assertLeadSession, assertRole, assertStage } from "./common.js";
 import {
   missingRequiredCommands,
   validateVerificationCommand,
-  validateVerificationCommands,
+  validateVerificationCommandIssues,
+  validateVerificationCommandsIssues,
 } from "../config-check.js";
+import { probeConfiguredCommands } from "../command-probe.js";
+import type { CommandProbeResult } from "../types.js";
 import { nfrIndicatorsFor } from "../gates.js";
 import { redactSecrets } from "../redact.js";
 import type { VerificationCommandName } from "../types.js";
@@ -87,6 +91,30 @@ export function baselineCommandNames(commands: Record<string, string>): string[]
   );
 }
 
+function appendEventForProbe(
+  controlDir: string,
+  id: string,
+  actor: string,
+  state: RequirementState,
+  result: CommandProbeResult,
+): void {
+  appendEvent(controlDir, id, {
+    at: result.at,
+    actor,
+    action: "command.probe",
+    stage: state.stage,
+    revision: state.revision,
+    detail: {
+      slot: result.slot ?? null,
+      executable: result.command,
+      resolvedPath: result.resolvedPath ?? null,
+      result: result.probe,
+      version: result.version ?? null,
+      cached: result.cached === true,
+    },
+  });
+}
+
 interface VerifyRunExtra {
   /** `global` marks a non-targeted command as a global verification (functional/test do too). */
   scope?: "targeted" | "global";
@@ -133,7 +161,22 @@ export function applyTargets(command: string, targets: string[], cwd?: string): 
   if (targets.length === 0) {
     throw new Error("scope=targeted 需要非空的 targets（受影响测试路径/名称）。");
   }
-  const rendered = targets.map(formatTarget).join(" ");
+  // Report every unsafe target in one pass (no fail-fast), preserving the single-target messages.
+  const renderedTargets: string[] = [];
+  const targetErrors: string[] = [];
+  for (const target of targets) {
+    try {
+      renderedTargets.push(formatTarget(target));
+    } catch (error) {
+      targetErrors.push((error as Error).message);
+    }
+  }
+  if (targetErrors.length > 0) {
+    throw new Error(
+      `targeted 的测试目标存在 ${targetErrors.length} 个非法/不安全项：\n- ${targetErrors.join("\n- ")}`,
+    );
+  }
+  const rendered = renderedTargets.join(" ");
   const synthesized = command.includes("{targets}")
     ? command.split("{targets}").join(rendered)
     : `${command} ${rendered}`;
@@ -394,10 +437,16 @@ export async function startDevelopment(
     }
     // IMP-0027: self-check verification configuration before running any baseline command.
     const missing = missingRequiredCommands(state.config.commands);
-    const configErrors = validateVerificationCommands(state.config.commands, state.codeDir);
+    const configIssues = validateVerificationCommandsIssues(state.config.commands, state.codeDir);
+    const configErrors = configIssues
+      .filter((entry) => entry.severity === "error")
+      .map((entry) => entry.message);
+    const configWarnings = configIssues
+      .filter((entry) => entry.severity === "warning")
+      .map((entry) => entry.message);
     if (missing.length > 0 || configErrors.length > 0) {
       throw new Error(
-        `验证配置自检未通过：\n- ${[...missing, ...configErrors].join("\n- ")}`,
+        `验证配置自检未通过：\n- ${[...missing, ...configErrors, ...configWarnings].join("\n- ")}`,
       );
     }
     let baseCommit = state.baseCommit;
@@ -425,12 +474,58 @@ export async function startDevelopment(
       baseCommit,
       commandNames,
       configSnapshot,
+      allCommands: { ...state.config.commands },
+      previousProbes: state.commandProbes,
       fingerprint,
       expectedFailures: [...expectedFailures],
       reason,
+      configWarnings,
     };
   });
   if (pre.kind === "already") return pre.text;
+
+  const recordProbes = (state: RequirementState, probes: CommandProbeResult[]): void => {
+    state.commandProbes = { ...(state.commandProbes ?? {}) };
+    for (const result of probes) {
+      if (result.slot) state.commandProbes[result.slot] = result;
+      appendEventForProbe(controlDir, id, context.agent, state, result);
+    }
+  };
+
+  // TODO 93: safe read-only probe before the baseline runs (never executes the configured command).
+  const probes = await probeConfiguredCommands(pre.allCommands, {
+    cwd: pre.codeDir,
+    previous: pre.previousProbes,
+    force: true,
+  });
+  const failedProbes = probes.filter((result) => result.probe === "failed");
+  if (failedProbes.length > 0) {
+    const message = await withState(
+      controlDir,
+      id,
+      { actor: context.agent, action: "development.start" },
+      (state) => {
+        if (context.agent === ROLE.lead) assertLeadSession(state, context);
+        recordProbes(state, probes);
+        state.baselineTriage = {
+          completed: false,
+          configOk: false,
+          failures: [],
+          reason: "命令探针失败（配置不可执行），未运行基线",
+          triagedAt: nowIso(),
+        };
+        return [
+          "命令探针失败：配置的验证命令无法安全探测为可执行，未运行基线。",
+          ...failedProbes.map(
+            (result) =>
+              `- [${result.slot ?? "?"}] ${result.command}：${result.error ?? result.probe}`,
+          ),
+          '请修复命令配置（req_config）或安装工具后重新执行 req_dev_start；可用 req_protocol("verify.commands") 查看文法和示例。',
+        ].join("\n");
+      },
+    );
+    throw new Error(message);
+  }
 
   const plans: CommandPlan[] = pre.commandNames.map((name) => ({
     name,
@@ -468,6 +563,7 @@ export async function startDevelopment(
             throw commandChangedError("验证配置");
           }
         }
+        recordProbes(state, probes);
         state.baseCommit = state.baseCommit ?? pre.baseCommit;
         const currentSnapshot = verificationSnapshot(state, state.baseCommit);
         if (currentSnapshot !== pre.fingerprint) {
@@ -519,6 +615,9 @@ export async function startDevelopment(
           `- 分支：${state.branch}`,
           `- base commit：${state.baseCommit}`,
           `- 基线命令：${pre.commandNames.length ? pre.commandNames.join("、") : "无（开发门禁会因缺少命令失败）"}`,
+          ...(pre.configWarnings.length
+            ? ["", "配置警告：", ...pre.configWarnings.map((line) => `- ${line}`)]
+            : []),
           ...baseline.map(
             (item) =>
               `- 基线 ${item.id} ${item.name} exit=${item.exitCode}${
@@ -678,8 +777,20 @@ export async function verify(
         const configured = state.config.commands[name];
         if (!configured) {
           throw new Error(
-            `未配置 ${name} 命令。已配置：${Object.keys(state.config.commands).join("、") || "(无)"}。请由主控调用 req_config。`,
+            [
+              `未配置 ${name} 命令。已配置：${Object.keys(state.config.commands).join("、") || "(无)"}。请由主控调用 req_config。`,
+              `- 原命令：(缺失)`,
+              `- 期望：req_config(commands={${JSON.stringify(name)}:"<单条可解析命令>"})`,
+              `- 示例：req_config(commands={${JSON.stringify(name)}:"node --test \\"test/*.test.mjs\\""})`,
+              `- 协议：verify.commands@1.0（示例见 req_protocol("verify.commands")）`,
+            ].join("\n"),
           );
+        }
+        if (["build", "unit", "functional", "lint", "nfr", "smoke", "targeted"].includes(name)) {
+          for (const issue of validateVerificationCommandIssues(name, configured, state.codeDir)) {
+            if (issue.severity !== "error") continue;
+            throw new Error(`验证命令不可执行（运行阶段复检）：\n- ${issue.message}`);
+          }
         }
         return {
           name,

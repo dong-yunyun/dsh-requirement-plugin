@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import type { RequirementState } from "./types.js";
+import { findSectionMode, parseSectionsMode } from "./section-matcher.js";
 
 /**
  * Execution mode of a requirement; states created before the field existed are standard.
@@ -114,41 +115,21 @@ export interface MarkdownSection {
   body: string;
 }
 
+/**
+ * Parse sections in the active section mode (TODO 90a):
+ * - legacy (default): old level-2 `##` sections with the old normalizer;
+ * - enforced: H2–H4 heading tree with numbering/fence/blockquote handling (see section-matcher).
+ */
 export function parseSections(markdown: string): MarkdownSection[] {
-  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
-  const sections: MarkdownSection[] = [];
-  let current: MarkdownSection | undefined;
-  for (const line of lines) {
-    const match = /^##\s+(.+?)\s*$/.exec(line);
-    if (match) {
-      if (current) sections.push(current);
-      current = {
-        title: match[1],
-        normalized: normalizeTitle(match[1]),
-        body: "",
-      };
-      continue;
-    }
-    if (current) current.body += `${line}\n`;
-  }
-  if (current) sections.push(current);
-  return sections;
+  return parseSectionsMode(markdown) as MarkdownSection[];
 }
 
+/** Find one section in the active section mode (legacy substring first-match vs enforced exact). */
 export function findSection(
   markdown: string,
   names: string[],
 ): MarkdownSection | undefined {
-  const sections = parseSections(markdown);
-  const normalizedNames = names.map(normalizeTitle);
-  return sections.find((section) =>
-    normalizedNames.some(
-      (name) =>
-        section.normalized === name ||
-        section.normalized.startsWith(name) ||
-        section.normalized.includes(name),
-    ),
-  );
+  return findSectionMode(markdown, names) as MarkdownSection | undefined;
 }
 
 export interface MarkdownTable {

@@ -34,6 +34,10 @@ const DOMAINS = new Set([
   "NFR",
   "CHG",
   "GEN",
+  "PROTO",
+  "EXEC",
+  "DES",
+  "IMPL",
 ]);
 
 test("every issue code matches ERR-<DOMAIN>-NNN, its domain and has a message template", () => {
