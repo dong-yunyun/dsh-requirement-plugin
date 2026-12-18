@@ -964,6 +964,35 @@ export interface Defect {
   affectedTests?: string[];
   /** Free-text impact analysis for the fix. */
   impactAnalysis?: string;
+  /** Fix batch this defect is attached to (TODO 26/14). */
+  batchId?: string;
+  /** Targeted-only verification timestamp (defect state: local-verified) under batch regression. */
+  localVerifiedAt?: string;
+  /** Timestamp the batch global evidence covered this defect (defect state: globally-verified). */
+  batchGlobalVerifiedAt?: string;
+  /**
+   * Suggested impact derived from this defect's own fix diff (TODO 16/F5). Suggestion only: a
+   * `local` suggestion never takes effect until the developer or tester explicitly confirms it.
+   */
+  impactSuggestion?: {
+    suggestedScope: "local" | "global";
+    affectedTests: string[];
+    reasons: string[];
+    uncertain?: boolean;
+    changedFiles?: string[];
+    derivedBy?: string;
+    derivedAt: string;
+  };
+  impactConfirmedBy?: string;
+  impactConfirmedAt?: string;
+  /** Independent confirmation of the execution-path NFR scope (TODO 15/F6). */
+  executionPathConfirmedBy?: string;
+  executionPathConfirmedAt?: string;
+  executionPathConfirmed?: boolean;
+  /** Per-defect pre-fix snapshot id (process artifact under .requirements/<id>/cache, TODO 16). */
+  snapshotId?: string;
+  /** Files changed by this defect's own fix diff (not base..HEAD cumulative). */
+  changedFiles?: string[];
   /**
    * Whether the fix touches a critical execution path (performance/资源敏感). When true (or when
    * the requirement declares NFR indicators) a passing post-fix `nfr` evidence is required before
@@ -1003,6 +1032,8 @@ export interface ChangeRequest {
   /** Append-only supersede chain (TODO 67/J4). */
   reportedImpact?: ChangeImpact;
   effectiveImpact?: ChangeImpact;
+  /** Source guard captured when a CR opens (TODO 26/F10): wording shortcut only while unchanged. */
+  guard?: import("./change-batch.js").ChangeRequestGuard;
   supersededPacketVersion?: number;
   packetVersionAfter?: number;
   packetChange?: PacketChangeAssessment;
@@ -1564,6 +1595,22 @@ export interface RequirementState {
   testBasisDeliveries?: TestBasisDelivery[];
   testDesignIsolationFallback?: TestDesignIsolationFallback;
   testDesignLeftShift?: boolean;
+  /** Policy snapshot captured at creation (TODO 49): later host config changes do not affect it. */
+  testDesignLeftShiftPolicy?: "off" | "risk";
+  /** Requirement-level policy profile (TODO 18/28); absent = host config or `strict`. */
+  policy?: import("./policy.js").RequirementPolicy;
+  /** Change batches (TODO 26/14): absent on legacy states, synthesized read-only when needed. */
+  changeBatches?: import("./change-batch.js").ChangeBatch[];
+  /** Auto-rendered defect regression report (TODO 17/F8): hash+version of the generated section. */
+  defectReportRenderHash?: string;
+  defectReportVersion?: number;
+  defectReportRender?: {
+    artifactHash?: string;
+    sectionHash: string;
+    renderHash: string;
+    version: number;
+    at: string;
+  };
   /** NFR applicability challenge mode (TODO 50); absent = legacy. Written `enforced` for new requirements. */
   nfrApplicabilityMode?: NfrApplicabilityMode;
   nfrApplicability?: NfrApplicabilityRecord;

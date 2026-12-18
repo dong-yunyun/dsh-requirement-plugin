@@ -8,6 +8,7 @@ import type {
 } from "../types.js";
 import { ROLE, STAGE_META } from "../constants.js";
 import {
+  appendEvent,
   loadState,
   readArtifact,
   resolveRequirementId,
@@ -102,6 +103,12 @@ import {
   appendArtifactRecord,
   invalidateDownstreamAppendOnly,
 } from "../history.js";
+import {
+  captureChangeRequestGuard,
+  classifyChangeRequestImpact,
+  collectChangeBatches,
+  openOrJoinBatch,
+} from "../change-batch.js";
 
 /** Resolved escalations and the items the human explicitly accepted, for the GA document. */
 function acceptedEscalationLines(state: RequirementState): string[] {
@@ -249,6 +256,34 @@ export async function changeAction(
         // design revision (invalid until re-verified or explicitly reused at CR close).
         closeImplementationInput(state, "change-request", context.agent, change.id);
         state.developmentStartedAt = undefined;
+        if (impact === "wording") {
+          // TODO 26/F10: record the source guard and open the cr-wording batch; any code/source
+          // change after this point upgrades the CR to scope/full-rework at close time.
+          change.guard = captureChangeRequestGuard(state);
+          const crBatch = openOrJoinBatch(
+            state,
+            "cr-wording",
+            state.stage,
+            [
+              {
+                ref: change.id,
+                kind: "change-request",
+                status: "open",
+                addedAt: openedAt,
+              },
+            ],
+            "local",
+            context.agent,
+          );
+          appendEvent(state.controlDir, state.id, {
+            at: nowIso(),
+            actor: context.agent,
+            action: "batch.opened",
+            stage: state.stage,
+            revision: state.revision,
+            detail: { batchId: crBatch.id, kind: "cr-wording", items: [change.id] },
+          });
+        }
         state.changes.push(change);
         // A simple-mode change reopens the merged design stage; the mode itself is preserved.
         const simple = state.mode === "simple";
@@ -289,6 +324,25 @@ export async function changeAction(
       if (input.changeId && input.changeId !== change.id) {
         throw new Error(`当前未关闭的变更是 ${change.id}，不是 ${input.changeId}。`);
       }
+      // TODO 26/F10: wording CR fast lane is valid only while the code fingerprint and source diff
+      // hash are unchanged since it opened; any source change upgrades it to scope/full-rework.
+      if (change.impact === "wording" && change.guard) {
+        const classified = classifyChangeRequestImpact(state, change);
+        if (classified.upgraded) {
+          change.effectiveImpact = "scope";
+          appendEvent(state.controlDir, state.id, {
+            at: nowIso(),
+            actor: context.agent,
+            action: "change.impact-upgraded",
+            stage: state.stage,
+            revision: state.revision,
+            detail: { changeId: change.id, changed: classified.changed, from: "wording", to: "scope" },
+          });
+          throw new Error(
+            `[ERR-BATCH-001] 措辞 CR ${change.id} 自开启后代码来源发生变化（${classified.changed.join("、")}），已自动升级为 scope/full-rework；不得按措辞快车道关闭，须走完整变更流程。`,
+          );
+        }
+      }
       const simple = state.mode === "simple";
       if (!simple && !state.scope.frozen) throw new Error("变更后的范围尚未重新冻结。");
       const review = simple ? simpleReviewApproved(state) : clarificationReviewApproved(state);
@@ -319,6 +373,26 @@ export async function changeAction(
       change.status = "closed";
       change.closedAt = nowIso();
       change.note = input.note ?? change.note;
+      {
+        const batch = collectChangeBatches(state).find(
+          (entry) => entry.kind === "cr-wording" && entry.items.some((item) => item.ref === change.id),
+        );
+        const writeBatch = state.changeBatches?.find((entry) => entry.id === batch?.id) ?? batch;
+        const item = writeBatch?.items.find((entry) => entry.ref === change.id);
+        if (item) item.status = "closed";
+        if (writeBatch) {
+          writeBatch.closedAt = change.closedAt;
+          writeBatch.status = "closed";
+          appendEvent(state.controlDir, state.id, {
+            at: nowIso(),
+            actor: context.agent,
+            action: "batch.closed",
+            stage: state.stage,
+            revision: state.revision,
+            detail: { batchId: writeBatch.id, kind: "cr-wording", items: [change.id] },
+          });
+        }
+      }
       const from = state.stage;
       const target: Stage =
         change.resumeStage ?? (simple ? "development" : "design_p1");

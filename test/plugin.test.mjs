@@ -51,7 +51,7 @@ function runtimeEvents() {
     .map((line) => JSON.parse(line))
 }
 
-const TOOL_COUNT = 30
+const TOOL_COUNT = 31
 const COMMAND_NAMES = [
   'req-new',
   'req-status',

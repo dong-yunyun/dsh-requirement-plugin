@@ -27,7 +27,8 @@ import {
 } from "../store.js";
 import { withStateLock } from "../state-lock.js";
 import { artifactHash, currentReviewHash, executionMode } from "../gates.js";
-import { git, isGitRepo } from "../git.js";
+import { git, isGitRepo, changedFiles } from "../git.js";
+import { effectiveTestReportForState } from "../report-render.js";
 import { nowIso, sha256, truncate } from "../util.js";
 import { listImprovements } from "../improvements.js";
 import { assertRole, isArtifactInScope, reviewerBaseline } from "./common.js";
@@ -780,6 +781,47 @@ export function buildReviewMaterial(
     ].join("\n"),
   );
 
+  // TODO 26/OPT-08: rework delta header (only when an earlier round requested changes; the
+  // existing review hash semantics are unchanged — this is navigation on top of the full material).
+  if (stage === "code_review" || stage === "test_code_review") {
+    const priorRequests = state.reviews.some(
+      (review) =>
+        review.stage === stage &&
+        (review.submissions.some((submission) => submission.decision === "changes_requested") ||
+          review.findings.length > 0),
+    );
+    if (priorRequests) {
+      const openFindings = state.reviews
+        .filter((review) => review.stage === stage)
+        .flatMap((review) => review.findings)
+        .filter((finding) => finding.status === "open" || finding.status === "disputed")
+        .map((finding) => finding.id);
+      let deltaFiles: string[] = [];
+      let note = "";
+      try {
+        const scope = reviewScopeForState(state, stage);
+        const changed = state.baseCommit ? changedFiles(state.codeDir, state.baseCommit) : [];
+        deltaFiles = changed.filter((file) => scope.included.includes(file));
+        if (deltaFiles.length === 0) {
+          deltaFiles = scope.included;
+          note = "（无法从 git diff 判定增量，列出当前范围内全部文件并注明）";
+        }
+      } catch {
+        note = "（git 不可用，无法判定增量；请以完整材料为准）";
+      }
+      blocks.push(
+        [
+          "## 返工增量（上一轮评审以来）",
+          "",
+          `- 未闭环意见：${openFindings.length ? openFindings.join("、") : "无"}`,
+          `- 自上次评审后变化的范围内文件：${deltaFiles.length ? deltaFiles.slice(0, 50).join("、") : "无"}${note}`,
+          "- 说明：返工增量只是导航；下方仍包含当前完整范围材料与 diff，评审哈希口径不变。",
+          "",
+        ].join("\n"),
+      );
+    }
+  }
+
   // TODO 24 / OPT-06: deterministic review navigation (locator only, never a substitute).
   try {
     const nav = buildReviewNavigation(state, stage, reviewer);
@@ -856,7 +898,12 @@ export function buildReviewMaterial(
   for (const source of designated) {
     const file = path.basename(artifactFile(state.controlDir, state.id, source.kind));
     sources.push(file);
-    blocks.push(section(`${source.title}（${file}）`, readArtifact(state.controlDir, state.id, source.kind)));
+    let content = readArtifact(state.controlDir, state.id, source.kind);
+    // TODO 17/F8: review material and testing gates consume the same auto-rendered §9 view.
+    if (source.kind === "test-report" && typeof content === "string" && isWorkflowV2(state)) {
+      content = effectiveTestReportForState(content, state);
+    }
+    blocks.push(section(`${source.title}（${file}）`, content));
   }
 
   if (stage === "code_review") {

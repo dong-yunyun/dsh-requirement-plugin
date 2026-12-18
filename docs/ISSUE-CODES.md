@@ -405,4 +405,7 @@
 | `ERR-NFR-056` | error | NFR | 仅证据汇总缺范围/授权/残余风险或声称独立验证通过 | `[ERR-NFR-056] 仅证据汇总缺范围/授权/残余风险或声称独立验证通过：{detail}` |
 | `ERR-NFR-057` | error | NFR | 高风险 NFR 缺 GA 上线后监控/告警/观察期/回滚 | `[ERR-NFR-057] 高风险 NFR 缺 GA 上线后监控/告警/观察期/回滚：{detail}` |
 | `ERR-IMPL-040` | error | IMPL | 实现输入/设计版本绑定不一致 | `[ERR-IMPL-040] 实现输入/设计版本绑定不一致：{detail}` |
+| `ERR-POL-001` | error | POL | 策略档位非法/无授权放宽/缺原因 | `[ERR-POL-001] 策略档位变更被拒：{detail}` |
+| `ERR-BATCH-001` | error | BATCH | 变更批次非法状态/全局证据未覆盖/措辞 CR 夹带源码改动 | `[ERR-BATCH-001] 变更批次状态非法：{detail}` |
+| `ERR-ART-023` | error | ART | 测试报告自动生成的缺陷回归章节被手改 | `[ERR-ART-023] 自动生成的缺陷回归章节与声明摘要不一致（禁止手改）：{detail}` |
 | `ERR-GEN-001` | error | GEN | 通用校验错误（迁移期未标注码的遗留错误） | `校验错误：{message}` |

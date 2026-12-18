@@ -71,6 +71,9 @@ import {
   confirmationTrustLabel,
   highRiskAcceptanceWithoutHost,
 } from "../confirmations.js";
+import { buildMetrics, renderMetricsSummary } from "../metrics.js";
+import { renderNextActions, summarizeNext } from "../next-actions.js";
+import { renderBatchBrief } from "../change-batch.js";
 
 export interface ActorContext {
   agent: string;
@@ -154,14 +157,36 @@ export function statusText(state: RequirementState): string {
   const protocolNotices = protocolStateNotices(state).warnings.filter(
     (item) => item !== legacyWarning,
   );
+  let gateCheck: { ok: boolean; to?: Stage; blockers: string[] } | undefined;
   try {
     const check = canAdvance(state);
+    gateCheck = check;
     checkText = check.ok
       ? `门禁：通过，可推进到 ${check.to ?? "(终态)"}`
       : `门禁阻塞：\n${check.blockers.map((item) => `- ${item}`).join("\n")}`;
   } catch (error) {
     checkText = `门禁检查失败：${(error as Error).message}`;
   }
+  // TODO 28/OPT-10: executable next actions (+ machine-readable json block) and metrics summary.
+  let metrics: ReturnType<typeof buildMetrics> | undefined;
+  try {
+    metrics = buildMetrics(state);
+  } catch {
+    metrics = undefined;
+  }
+  const nextSection = gateCheck
+    ? renderNextActions(
+        summarizeNext(state, gateCheck, metrics
+          ? {
+              gateBlocks: metrics.gateBlocks,
+              verification: metrics.verification,
+              defects: metrics.defects,
+              rework: metrics.rework,
+            }
+          : undefined),
+      )
+    : "";
+  const metricsSection = metrics ? renderMetricsSummary(metrics) : "";
   const openQuestions = state.questions.filter(
     (question) => question.blocking && question.status === "open",
   );
@@ -302,12 +327,16 @@ export function statusText(state: RequirementState): string {
           .join("\n")
       : "- 暂无",
     "",
+    nextSection,
+    "",
     "## 下一步",
     nextRoles.length
       ? `调用 req_brief 获取 ${nextRoles.join("、")} 的角色简报；完成后由主控调用 req_advance。`
       : reviewDone
         ? "评审已通过：请主控调用 req_advance 推进到下一阶段。"
         : "需求已结束。",
+    "",
+    metricsSection,
   ]
     .filter(Boolean)
     .join("\n"));
@@ -489,7 +518,11 @@ function relevantArtifacts(state: RequirementState, role: Role): string[] {
     });
 }
 
-export function briefText(state: RequirementState, role: Role): string {
+export function briefText(
+  state: RequirementState,
+  role: Role,
+  options?: { batchId?: string },
+): string {
   const stage = state.stage;
   const meta = STAGE_META[stage];
   const isReviewer = (meta.reviewers ?? []).includes(role);
@@ -759,6 +792,7 @@ export function briefText(state: RequirementState, role: Role): string {
     "- 澄清阶段：不得自行替需求提出人决定技术栈，但必须把「预期编码技术栈」列为对提出人的阻塞问题（含 2–4 个候选与推荐项理由）并记录答复。",
     "- 设计/开发阶段：必须遵循澄清件（简易模式为 design-simple.md §1.1）已确认的技术栈，偏离必须写明理由并经评审。",
     "- 不要把项目细节写入通用改进项。",
+    ...(options?.batchId ? ["", renderBatchBrief(state, options.batchId, role)] : []),
   ]
     .filter((line) => line !== "")
     .join("\n"));

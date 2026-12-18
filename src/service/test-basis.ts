@@ -5,6 +5,7 @@ import type { RequirementState, Role, TestBasisDelivery } from "../types.js";
 import { loadState, resolveRequirementId, withState } from "../store.js";
 import { nowIso } from "../util.js";
 import { testDesignIsolationEnforced, testDesignPhaseFor } from "../constants.js";
+import { leftShiftInProgress } from "../test-design-leftshift.js";
 import { assertDesignIsolationAssignment } from "../test-design-assignment.js";
 import type { IsolationPolicyRuntime } from "../isolation-policy.js";
 import {
@@ -87,9 +88,12 @@ export async function testBasisInput(
           "[ERR-REV-021] 旧需求（legacy）不启用隔离 assignment 与 req_test_basis；请走旧流程（或由 lead req_test_design(enable_isolation)）。",
         );
       }
-      if (current.stage !== "test_design" || testDesignPhaseFor(current) !== "design-isolation") {
+      if (
+        !leftShiftInProgress(current) &&
+        (current.stage !== "test_design" || testDesignPhaseFor(current) !== "design-isolation")
+      ) {
         throw new Error(
-          `[ERR-REV-021] req_test_basis 仅在 enforced 的 test_design(design-isolation) 阶段可用（当前 ${current.stage}/${testDesignPhaseFor(current)}）。`,
+          `[ERR-REV-021] req_test_basis 仅在 enforced 的 test_design(design-isolation) 阶段（或已 start_left_shift 的 development 左移阶段）可用（当前 ${current.stage}/${testDesignPhaseFor(current)}）。`,
         );
       }
       const assignment = assertDesignIsolationAssignment(current, context, runtime);

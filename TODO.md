@@ -212,7 +212,7 @@
 
 ### 14. 取消每缺陷强制全局验证，改为批次级全局（P1，2026-12-18 新增）
 
-- 状态：待修
+- 状态：已完成（2026-12-19，第 4 波）。实现位置：`src/change-batch.ts`（批次模型/`joinableDefectBatch`/`recordBatchGlobalEvidence`/`batchGlobalState`/`batchGlobalEvidenceBlockers`）、`src/service/dev.ts`（`defectRegressionLayeredBlocker`/`globalVerifyPreflightBlocker`/`defectRequiresNfrEvidence` 接受 policy 参数；缺陷 verify 记 `localVerifiedAt`/`batchGlobalVerifiedAt`；`req_verify` 全局证据绑定 `batchId/coveredDefects/fingerprint` 并完成批次）、`src/service/review.ts` 入口、`src/gates.ts`（testing/ga_analysis 批次全局出口检查）。默认策略 `strict` 保持旧行为；`balanced`/`light` 下局部非 blocker verify 仅需当前指纹 targeted 证据，批次全局一次；F7 语义（未完成全局批次合并新 fix、完成后新 fix 开新批、指纹变化旧证据失效但不改批次 ID）已实现。测试：`test/wave4-change-batch-policy.test.mjs`（策略授权、balanced 局部 targeted→批次全局一次、多缺陷共享、完成后新批、全局证据校验、指纹失效）。边界：默认仍 `strict`；完整评审/测试流程集成未新增。
 - 问题：当前 `src/service/dev.ts` 的 `defectRegressionLayeredBlocker` 对局部修复也要求在 targeted 后执行一次全局验证；`globalVerifyPreflightBlocker` 还在同一缺陷轮次拒绝第二次全局运行；每个缺陷各自触发全量，且与 testing 出口门禁已有的全局证据要求重复，缺陷修复成本过高。
 - 修复要求：
   - 局部修复的 `req_defect(action="verify")` 只要求：修复后当前代码指纹、覆盖缺陷 `linkedCase` 与 `affectedTests` 的通过 targeted 证据；不再要求 verify 前存在全局证据。
@@ -225,7 +225,7 @@
 
 ### 15. 缺陷回归按影响面/严重级别分层，收窄 NFR 与 smoke 触发（P1，2026-12-18 新增）
 
-- 状态：待修
+- 状态：部分完成（2026-12-19，第 4 波）。实现位置：`src/service/dev.ts`（`defectRequiresNfrEvidence(state, defect, policy)`：strict=旧行为；非 strict 按执行路径/显式 affectedNfrIds/否定语境感知的影响分析触发，缺分析/无法判定默认需要 NFR；`verify` 接收测试独立确认 `executionPathConfirmed` 并记录 `executionPathConfirmedBy/At`；局部带具体非执行路径影响分析可豁免；blocker 保留严格全套）、`src/change-batch.ts`（`reworkRequirement` 按影响面/严重级别分层：local=targated-only、global=scoped-reverify、blocker=full-rework；`executionPathHitText` 否定语境；`requiresSmokeFromDefect` 按本缺陷 changedFiles 的前端/静态资源或页面消费契约（api/route/controller/template/view/...）触发 smoke）、`src/defect-impact.ts`（记录 `changedFiles`）。测试：`test/wave4-change-batch-policy.test.mjs`（NFR 收窄正反例、返工矩阵含 blocker 不走轻量）。边界/剩余：非 strict 档位的 `defectRequiresNfrEvidence` 对局部但未提供影响分析的缺陷仍默认需要 NFR（F6 保守）；smoke 触发基于本缺陷 `changedFiles` 路径启发式（无 AST/页面消费契约解析），非 strict 下每缺陷 smoke 不再强制但界面类需求 testing/GA 出口仍强制；`reworkRequirement` 的 smoke/nfr 命令作为建议未在 verify 前强制单独拦截（nfr 在 defect verify 拦截，smoke 由 testing 出口拦截）。
 - 问题：`defectRequiresNfrEvidence` 只要需求存在任一 NFR 指标就要求缺陷修复后跑 nfr 证据，文案/样式/无关局部逻辑修复也触发重验证；所有缺陷同一标准，缺少风险分级。
 - 修复要求（分层策略）：
   - 局部（单模块、不触碰契约/共享状态/构建配置）：复现用例 + 受影响测试 targeted；不需要每缺陷全局、NFR、smoke、重审文档。
@@ -240,7 +240,7 @@
 
 ### 16. 自动推导缺陷影响面与受影响测试，轻量修复回合（P2，2026-12-18 新增）
 
-- 状态：待修
+- 状态：部分完成（2026-12-19，第 4 波）。实现位置：`src/defect-impact.ts`（`captureCodeSnapshot/diffCodeSnapshots/saveDefectSnapshot/loadDefectSnapshot/suggestAffectedTests/deriveDefectImpact`；缺陷 add 时保存独立基线快照于过程目录，fix 时以本缺陷前后快照独立 diff 推导 `impactSuggestion`，排除过程产物路径；单模块/非契约/共享状态/构建配置/入口/非 blocker/测试可交叉确认才建议 local；blocker/契约/共享状态/构建配置/跨模块/无 diff/无法确认测试→global）、`src/service/dev.ts`（fix 保存 `impactSuggestion`/`changedFiles`，`confirmImpact=true` 或显式 `impactScope`/`affectedTests` 才确认 local 并记录 `impactConfirmedBy/At`，默认仍 global；verify 也可确认开发留下的 local 建议；局部 targeted 默认从 linkedCase/测试引用交叉建议 `affectedTests` 并在确认后采用）、`index.js`（`confirmImpact` 参数）、`src/service/common.ts`/`req_brief(batchId)` 批次上下文。测试：`test/wave4-change-batch-policy.test.mjs`（独立 diff 非累计、仅建议不自动生效、confirm 后 local、blocker/共享契约/无 diff 归 global）。边界/剩余：受影响测试结合 TC 映射、测试文件 import/引用与 diff，未做 AST 级调用图；轻量修复回合仅提供批次简报/确认与既有 `req_defect`/`req_verify` 批量入口，未新增独立的「一次调度多缺陷」服务/工具（测试可用同一批次顺序 add/fix/verify，`req_brief(batchId)` 提供上下文）；人工 `impactAnalysis` 在整体不确定/全局时仍按既有规则可填。
 - 问题：`req_defect(fix)` 需手工填写 `impactScope`/`affectedTests`/`impactAnalysis`；tester→developer→tester 多角色往返、主控多次调度和简报，固定成本高。
 - 修复要求：
   - 自动推导必须使用本缺陷修复前后提交/工作区快照的独立 diff（第三轮评审 F5），不得用 `base..HEAD` 累计 diff；自动结果只能作为建议，`local` 必须由开发/测试确认；无法证明影响面时归 `global`。
@@ -253,7 +253,7 @@
 
 ### 17. 缺陷报告自动生成与轻量重提（P2，2026-12-18 新增）
 
-- 状态：待修
+- 状态：部分完成（2026-12-19，第 4 波）。实现位置：`src/report-render.ts`（`renderDefectRegressionSection` 从 state.defects+state.evidence 单向渲染 §9 与全部非基线证据汇总表，带 version/renderHash/contentHash 自动标记；`applyDefectRegressionSection`；`extractDefectRegressionSection`/`parseDefectSectionMarker`；`defectSectionIntegrityBlockers` 手改 `ERR-ART-023`；`effectiveTestReportForState`；`syncDefectReportState` 语义变化更新 hash/version；`computeDefectRenderHash`）、`src/service/clarify.ts`（v2 提交 test-report 自动注入/替换 §9 并拒手改；记录 `defectReportRender`）、`src/gates.ts`（testing/ga_analysis 校验/证据检查/评审材料统一使用 `effectiveTestReportForState` 且检查手改）、`src/service/review-input.ts`（材料读取自动渲染视图）、`src/store.ts`（`withStateDecision` 同步渲染 hash/version）、`src/validation-cache.ts`（facts 纳入 changeBatches/defectReport* 使缓存按语义失效）、`spec/protocols/artifact.sections.json`（登记自动章节标题）。测试：`test/wave4-change-batch-policy.test.mjs`（自动渲染含全部缺陷/证据、标记、手改被拒、state 变化使 hash/version 变化并使旧报告重新渲染）。边界/剩余：自动区在提交时替换；门禁与评审使用同状态渲染视图，若磁盘报告未重提仍以 state 渲染为准（保守允许状态变化后的旧磁盘报告不阻断，但测试/评审看到的是新渲染）；未新增「只提交变更附录」的独立交付件形态；validation 持久缓存仍默认关闭（接口与 facts 已纳入）。
 - 问题：每轮缺陷修复都要重写/重新提交整份 test-report（§9 缺陷回归验证等），testing 门禁每次全量重新校验测试报告与测试计划（覆盖矩阵、契约接线、未覆盖风险、清理、异步终态等）并重复解析大段 Markdown。
 - 修复要求：
   - 缺陷回归验证章节由插件从 `state.defects` + `state.evidence` 自动渲染到报告/状态视图；测试角色只在批次结束提交一次汇总或仅提交变更附录，不每缺陷重写整份交付件。
@@ -265,7 +265,7 @@
 
 ### 18. 缺陷策略档位与度量（P3，2026-12-18 新增）
 
-- 状态：待修
+- 状态：已完成（2026-12-19，第 4 波；与 TODO 28 共用 policy/metrics 实现）。实现位置：`src/policy.ts`、`src/service/policy.ts`（`req_policy` show/set；默认 strict；仅 lead；reason≥4；放宽（含首次 strict→balanced/light）必须宿主受信任配置基线或 resolved 且 acceptedItems 精确含 `policy:<新档位>` 的升级（escalationId），否则 `ERR-POL-001`；收紧可直接；同值无事件；`policy.changed` 审计含 from/to/gateFrom/gateTo/escalationId/reason/setBy）、`index.js`（`CONFIG_DEFAULTS.policy='strict'`、`req_policy` schema、非法配置 `ERR-CFG-020`、`req_config` 不暴露 policy）、`src/service/dev.ts`（缺陷函数接受 policy 参数，默认 strict）、`src/metrics.ts`（每缺陷 commands/globalRuns/roleTurns/fixToVerifyMs、门禁失败按 code、阶段耗时/评审轮次/返工/验证次数；写 `.requirements/<id>/metrics.json` 过程产物不入 git）。测试：`test/wave4-change-batch-policy.test.mjs`（默认 strict、非法值/缺 reason/非 lead 拒绝、首次 strict→balanced 无授权拒绝、已有 resolved+acceptedItems 精确 policy:<档位> 放行、仅可收紧、同值无事件、审计字段、度量字段与 metrics.json、gate.blocked）。边界：未在本波切换默认 `balanced`（仍 `strict`，符合修订决策）；`gateProfile` 仅存储/展示，不改变门禁行为；`req_metrics` 未新增独立工具，度量通过 `req_status` 摘要/JSON 块与 `metrics.json` 提供。
 - 修复要求：
   - 插件配置 `defectPolicy: "light" | "balanced" | "strict"`，**默认保持 `strict`（= 当前旧行为）**；默认切 `balanced` 只能在 TODO 18 落地 PR 中显式开启并附回归测试（与已修订的 OPT-10 对齐）。
   - **取消“首次设置”旁路**：任何相对当前有效档位更宽松的设置（包括首次 `strict→balanced`/`strict→light`）必须由受信任的人工配置或已 resolved 且 `acceptedItems` 含 `policy:<档位>` 的人工升级授权；AI/主控不得自行降档，只能收紧；非法值拒绝；配置变更记审计事件。
@@ -375,7 +375,7 @@
 
 ### 26. OPT-08 统一变更批次与返工快车道（P1，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-19，第 4 波）。实现位置：`src/change-batch.ts`（完整类型与 `collectChangeBatches`（legacy 只读合成）、`joinableDefectBatch`、`openOrJoinBatch`、`recordBatchGlobalEvidence`、`batchGlobalState`、`closeBatchIfDone`/`closeReworkBatchIfDone`、`classifyChangeRequestImpact`（F10 guard 自动升级）、`reworkRequirement`（矩阵唯一判定函数）、`batchView`/`renderBatchBrief`；`kindForStage`）、`src/service/dev.ts`（fix 加入/新建批次并事件、verify/reject 同步 item、证据绑定）、`src/service/review.ts`（`changes_requested` 开/加入 `review-rework`/`test-rework` 批次；finding close/waive 与 observation dispose 同步 item 并关闭批次）、`src/service/ga.ts`（wording CR 开 `cr-wording` 批次并记录 `guard`；close 时分类，源码变化自动升级并阻断、写 `change.impact-upgraded`）、`src/service/common.ts`/`src/service/create.ts`/`index.js`（`req_brief(batchId)` 追加批次段，不传时输出逐字不变）、`src/service/review-input.ts`（返工轮追加「返工增量（上一轮评审以来）」且不改 `reviewHash` 口径）、`src/types.ts`（`changeBatches?`/`guard?`/evidence `batchId?/coveredDefects?`）。测试：`test/wave4-change-batch-policy.test.mjs`（批次合并/新批次/全局覆盖/legacy 合成/返工矩阵/措辞 CR guard 升级与文案/批次简报/证据校验）。边界/剩余：批次事件与 hooks 已接线，但 `req_review_submit`/`req_finding` 的 review-rework/test-rework 批次关闭与返工增量材料仅通过纯函数/单元覆盖，未新增完整 code_review 流程集成测试；评审材料返工增量列出当前范围内变化文件/未闭环意见（git 不可用时列全部范围文件并注明），未生成独立 delta diff 文本；`cr-wording` 关闭阻断路径未做自动迁移为 scope CR；旧 state 合成批次不写 state（只读）。
 - 问题/目标：缺陷修复、评审返工、测试返工与措辞 CR 之间没有统一的批次模型与 delta 简报；`req_brief` 每轮重发完整上下文，返工材料无增量视图；设计与 TODO 第 14～18 项对接：新增 `src/change-batch.ts`（`ChangeBatch{kind: defect|review-rework|test-rework|cr-wording, items, openedAt/closedAt, evidenceIds, scopeImpact}`、`collectChangeBatches`（旧 state 只读合成）、`reworkRequirement` 返工矩阵），`req_defect`/`req_review_submit`/`req_change` 自动开/关批次并记事件；`req_brief(batchId)` 追加本轮 delta/未闭环项/需改章节/必需命令；代码评审与测试评审返工材料追加「返工增量」；措辞 CR 不要求代码验证；角色边界与门禁不变。
 - 设计：docs/2026-12-18-plugin-optimization-design.md#opt-08-统一变更批次与返工快车道（§4.8 OPT-08 统一变更批次与返工快车道）
 - 验收要点：
@@ -395,7 +395,7 @@
 
 ### 28. OPT-10 状态可执行提示、度量与策略档位（P2，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-19，第 4 波；与 TODO 18 共用实现）。实现位置：`src/next-actions.ts`（`NextAction/NextActionSummary/BLOCKER_ACTION_MAP/nextActionsFor/summarizeNext/renderNextActions`；按错误码/文案映射域到 `{role,tool,argsHint,blockerCode}`，无阻塞给 `req_advance`；未知兜底 req-lead+req_status）；`src/service/common.ts`（`statusText` 在「## 下一步」前插入「## 可执行下一步」+ 可解析 `json req-status` 块并保留原门禁/未决/证据/下一步详细段落；末尾追加 `## 度量摘要`；`briefText` 可选 batchId）、`src/gates.ts`（`formatAdvanceCheck(check, state?)` 追加「下一步」）、`src/service/review.ts`（`req_advance` 被门禁拒绝写 `gate.blocked{codes}` 事件）、`src/metrics.ts`（`buildMetrics/readMetrics/refreshMetrics/recordMetricEvent/renderMetricsSummary`；`withStateDecision` best-effort 写 `.requirements/<id>/metrics.json` 不入 git）、`src/policy.ts`+`src/service/policy.ts`+`req_policy`（默认 strict、放宽授权/审计，详见第 18 项）、`index.js`（`CONFIG_DEFAULTS.policy/testDesignLeftShift`、`req_policy`、`req_brief.batchId`、`req_defect.confirmImpact/executionPathConfirmed`）。测试：`test/wave4-change-batch-policy.test.mjs`（阻塞码映射与兜底、无阻塞 req_advance、status JSON 解析、gate.blocked、度量派生/摘要、policy 与授权/审计）。边界/剩余：nextActions 基于门禁阻塞文案的 code/正则映射（`AdvanceCheck` 未带结构化 items，未知文案兜底）；`req_status` 每次读取事件文件派生度量；持久验证缓存仍默认关闭。
 - 问题/目标：`req_status`/`formatAdvanceCheck` 只有人类文案；没有度量；缺陷/返工策略没有档位；设计 `src/next-actions.ts`（`nextActions[{role,tool,argsHint,blockerCode}]`、`req_status` 增加「可执行下一步」与 `json req-status` 块，保留详细列表）、`src/metrics.ts`（阶段耗时、评审/返工轮次、门禁失败按错误码、缺陷修复成本、验证命令次数；写 `metrics.json` 过程目录，不入 git）、策略档位 `policy`（`src/service/policy.ts` + `req_policy` 工具：`defectPolicy: light|balanced|strict`，**默认 `strict` = 当前旧行为**，待 TODO 18 落地再切 `balanced`；收紧/首次设置需 lead + reason，降档必须引用真人 `resolved` 且 `acceptedItems` 含 `policy:<新档位>` 的升级，变更记事件/审计；`dev.ts` 的缺陷判定函数接受 policy 参数，默认 strict）。
 - 设计：docs/2026-12-18-plugin-optimization-design.md#opt-10-状态可执行提示度量与策略档位（§4.10 OPT-10 状态可执行提示、度量与策略档位）
 - 验收要点：
@@ -685,7 +685,7 @@
 
 ### 49. 可选：高风险需求测试设计左移策略（P2，2026-12-18 新增，非本方案前置）
 
-- 状态：待实施（已设计，可直接开工；可选，不作为第 44～48 项的前置依赖）
+- 状态：部分完成（2026-12-19，第 4 波）。实现位置：`index.js`（`CONFIG_DEFAULTS.testDesignLeftShift='off'`、非法值 `ERR-CFG-020`、`req_test_design` action `start_left_shift`）；`src/service/create.ts`（创建时快照 `state.testDesignLeftShiftPolicy`）；`src/test-design-leftshift.ts`（`leftShiftPolicyOf/leftShiftDesignText/leftShiftEligible`（hotfix / REQ P0 / release-blocker）/`leftShiftActive/leftShiftInProgress/syncLeftShiftEligibility`，`store.withStateDecision` 同步资格且不清除已开启左移）；`src/service/test-design.ts`（`start_left_shift`：仅 lead、`development` 且 `developmentStartedAt` 未设置、`simple_review`/`design_p2_review` approved、enforced、创建时 risk 且高风险；置 `testDesignLeftShift=true` 与 `testDesignPhase="design-isolation"`，stage 保持 development；`open_design_assignment`/`bindIsolationOnAgentCreated` 允许 development 左移阶段）；`src/service/test-basis.ts`（左移阶段允许 `req_test_basis`）；`src/service/clarify.ts`（`allowedArtifacts("development")` 左移追加 `test-plan` 并允许隔离 req-tester 提交；提交即冻结并转 `test-implementation`）；`src/service/review.ts`（进入 `test_design` 时已有冻结且 `frozenPlanBlockers` 为空保持 `test-implementation`，否则 `ERR-TEST-031` 要求 reopen_plan）；`src/gates.ts`（development 已冻结/左移中检查 `frozenPlanBlockers`）；`src/constants.ts`/模板/简报未改（复用既有隔离流程）。测试：`test/test-design-leftshift.test.mjs`（默认 off/strict 配置、资格 hotfix/P0/release-blocker、risk+P0 可左移并置 phase、非 lead/缺 reason/普通需求/开发已开始拒绝、重复左移拒绝、默认 off 不变）。边界/剩余：资格判定基于设计件文本（REQ P0 行 / `release-blocker` 字样 / hotfix），未做完整表格结构化解析；`testDesignLeftShift` 布尔值在 state 同步/设计提交后更新；左移后 `open_design_assignment`/隔离工具层策略/冻结计划全流程复用既有实现但未新增完整集成测试（未验证 Host 工具层策略在 development 左移阶段的运行时施加时序）；`start_left_shift` 不原子打开 assignment（需后续 `open_design_assignment`）。
 - 问题/目标：I5 的全量左移会改变所有需求节奏与成本；只为高风险需求提供可选策略：设计冻结后、开发前由现有 `req-tester` 的隔离 assignment 先产出设计测试点目录/冻结测试计划，普通需求仍按本方案默认时机（`development → code_review → test_design`）。默认关闭，不是本方案的验收前置。
 - 修复要求（与设计 §3.7 一致）：
   - 配置 `testDesignLeftShift: "off" | "risk"`（`CONFIG_DEFAULTS` 默认 `"off"`；只允许 lead 显式配置；非法值 `ERR-CFG-020`）；`leftShiftEligible(state)`：任一 REQ 优先级 P0，或 NFR 行优先级 `release-blocker`，或 `type="hotfix"`；创建时按配置+资格写 `state.testDesignLeftShift`，后续配置变更不影响在途需求。

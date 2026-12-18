@@ -519,4 +519,7 @@ export const ISSUE_MESSAGES: Record<string, string> = {
   "test3.flaky": "[ERR-TEST-042] flaky/quarantine/无限重试未登记分类或未获接受：{detail}",
   "des3.staleDesign": "[ERR-DES-052] 设计交付件已变化未走提交/变更流程：{detail}",
   "impl3.binding": "[ERR-IMPL-040] 实现输入/设计版本绑定不一致：{detail}",
+  "pol.denied": "[ERR-POL-001] 策略档位变更被拒：{detail}",
+  "batch.invalid": "[ERR-BATCH-001] 变更批次状态非法：{detail}",
+  "art.defectAutoTampered": "[ERR-ART-023] 自动生成的缺陷回归章节与声明摘要不一致（禁止手改）：{detail}",
 };

@@ -71,6 +71,12 @@ import {
 } from "../scope-binding.js";
 import { isWorkflowV2 } from "../workflow-version.js";
 import {
+  applyDefectRegressionSection,
+  defectSectionIntegrityBlockers,
+  renderDefectRegressionSection,
+} from "../report-render.js";
+import { leftShiftInProgress } from "../test-design-leftshift.js";
+import {
   appendAnswer,
   disposeQuestion,
   validateQuestionDraft,
@@ -798,7 +804,15 @@ function allowedArtifacts(state: RequirementState): ArtifactKind[] {
     case "design_p2_review":
       return ["design-p2"];
     case "development":
-      return ["dev-report", "agents-guide", "hotfix-note"];
+      return [
+        "dev-report",
+        "agents-guide",
+        "hotfix-note",
+        // TODO 49: optional left shift allows the isolated req-tester to submit test-plan here.
+        ...(leftShiftInProgress(state) || (state.testDesignLeftShift && state.testDesignPhase === "design-isolation")
+          ? ["test-plan" as const]
+          : []),
+      ];
     case "code_review":
       // Rework after a code-review finding updates the development report in place, and a CR-10
       // finding about the repository guide must be closable by re-submitting agents-guide here.
@@ -840,11 +854,16 @@ function validateSubmission(
   input: { kind: ArtifactKind; content?: string; data?: unknown },
   runtime?: IsolationPolicyRuntime,
 ): { validation: ReturnType<typeof validateArtifact>; content: string } {
-  const author = STAGE_META[state.stage].author;
+  const leftShiftPlan = input.kind === "test-plan" && leftShiftInProgress(state);
+  const author = leftShiftPlan ? ROLE.tester : STAGE_META[state.stage].author;
   if (!author) throw new Error(`当前阶段 ${state.stage} 不接收交付件。`);
   assertRole(context, [author]);
-  assertStageAuthor(state, context.agent as typeof author);
-  if (input.kind === "test-plan" && testDesignIsolationEnforced(state) && state.stage === "test_design") {
+  if (!leftShiftPlan) assertStageAuthor(state, context.agent as typeof author);
+  if (
+    input.kind === "test-plan" &&
+    testDesignIsolationEnforced(state) &&
+    (state.stage === "test_design" || leftShiftPlan)
+  ) {
     if (testDesignPhaseFor(state) === "test-implementation") {
       throw new Error(
         "[ERR-TEST-075] 测试计划已冻结（当前为 test-implementation 子阶段）：测试实现者不得修改/重新提交 test-plan；如需修改请主控 req_test_design(reopen_plan)。",
@@ -904,6 +923,13 @@ function validateSubmission(
       }
       content = renderArtifact(input.kind, data as never);
     }
+  }
+  if (input.kind === "test-report" && isWorkflowV2(state)) {
+    // TODO 17/F8: §9 is auto-rendered from state.defects + state.evidence; hand-edited auto
+    // sections (contentHash mismatch) are rejected, fresh submissions get the rendered section.
+    const tampered = defectSectionIntegrityBlockers(state, content);
+    if (tampered.length > 0) throw new Error(tampered.join("\n"));
+    content = applyDefectRegressionSection(content, state).markdown;
   }
   const validation = validateArtifact(input.kind, content, state);
   return { validation, content };
@@ -1126,6 +1152,19 @@ export async function artifactAction(
             : {}),
         };
         appendArtifactRecord(current, record);
+        if (input.kind === "test-report" && isWorkflowV2(current)) {
+          // TODO 17/F8: store the rendered section hash/version alongside the submitted report.
+          const rendered = renderDefectRegressionSection(current);
+          current.defectReportRenderHash = rendered.renderHash;
+          current.defectReportVersion = current.defectReportVersion ?? 1;
+          current.defectReportRender = {
+            artifactHash: written.sha256,
+            sectionHash: rendered.contentHash,
+            renderHash: rendered.renderHash,
+            version: rendered.version,
+            at: nowIso(),
+          };
+        }
         if (
           input.kind === "clarification" ||
           input.kind === "design-p1" ||

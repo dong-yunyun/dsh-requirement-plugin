@@ -72,6 +72,10 @@ import { contractRuntimeBlockers } from "./contract-runtime.js";
 import { contentReconciliationBlockers } from "./implementation-reconcile.js";
 import { buildImplementationMatrix, implementationMatrixBlockers } from "./implementation-matrix.js";
 import { validateDevReportFacts } from "./dev-facts.js";
+import { batchGlobalEvidenceBlockers } from "./change-batch.js";
+import { nextActionsFor } from "./next-actions.js";
+import { defectSectionIntegrityBlockers, effectiveTestReportForState } from "./report-render.js";
+import { leftShiftInProgress } from "./test-design-leftshift.js";
 
 // `executionMode` lives in `util` so the validator can share it without importing `gates`.
 export { executionMode };
@@ -757,6 +761,14 @@ function canAdvanceInner(state: RequirementState): AdvanceCheck {
     }
     case "development": {
       if (!state.developmentStartedAt) out.blockers.push("尚未调用 req_dev_start 开始开发。");
+      // TODO 49: with a left-shifted frozen plan (or an in-progress left-shift plan), development
+      // exit checks the frozen plan consistency (design changes invalidate it).
+      if (
+        testDesignIsolationEnforced(state) &&
+        (state.testPlanFrozenHash || leftShiftInProgress(state))
+      ) {
+        out.blockers.push(...frozenPlanBlockers(state));
+      }
       if (state.implementationMatrixMode === "enforced") {
         const report = readArtifactForGate(state, "dev-report");
         if (report !== undefined) {
@@ -827,7 +839,12 @@ function canAdvanceInner(state: RequirementState): AdvanceCheck {
       agentsGuideConsistency(state, out);
       // TODO 60/I4: a prior code/test review approval must still match the current scope hash.
       out.blockers.push(...formatEvidenceBlockers(staleReviewBlockers(state, "testing")));
-      const content = requireArtifact(state, "test-report", out);
+      const rawContent = requireArtifact(state, "test-report", out);
+      const content = rawContent ? effectiveTestReportForState(rawContent, state) : rawContent;
+      if (rawContent) {
+        // TODO 17/F8: validate the state-rendered view so §9 always matches state defects/evidence.
+        out.blockers.push(...defectSectionIntegrityBlockers(state, rawContent));
+      }
       if (content) {
         const check = validateArtifact("test-report", content, state);
         out.blockers.push(...check.errors);
@@ -844,6 +861,7 @@ function canAdvanceInner(state: RequirementState): AdvanceCheck {
       if (state.baseCommit) {
         try {
           const current = codeFingerprintForGate(state);
+          out.blockers.push(...batchGlobalEvidenceBlockers(state, current));
           stageEvidenceCheck(state, "testing", out, {
             currentFingerprint: current,
             includeSmoke: false,
@@ -876,7 +894,11 @@ function canAdvanceInner(state: RequirementState): AdvanceCheck {
       }
       // Accepted risks are part of the delivery decision: GA may not proceed while the test report
       // still carries uncovered/unautomated items without a resolved, item-accepting escalation.
-      const report = requireArtifact(state, "test-report", out);
+      const reportRaw = requireArtifact(state, "test-report", out);
+      if (reportRaw) {
+        out.blockers.push(...defectSectionIntegrityBlockers(state, reportRaw));
+      }
+      const report = reportRaw ? effectiveTestReportForState(reportRaw, state) : reportRaw;
       if (report) {
         const check = validateArtifact("test-report", report, state);
         out.blockers.push(...check.errors);
@@ -884,6 +906,7 @@ function canAdvanceInner(state: RequirementState): AdvanceCheck {
       }
       try {
         const current = codeFingerprintForGate(state);
+        out.blockers.push(...batchGlobalEvidenceBlockers(state, current));
         stageEvidenceCheck(state, "ga_analysis", out, {
           currentFingerprint: current,
           includeSmoke: false,
@@ -915,13 +938,22 @@ function canAdvanceInner(state: RequirementState): AdvanceCheck {
   return out;
 }
 
-export function formatAdvanceCheck(check: AdvanceCheck): string {
+export function formatAdvanceCheck(check: AdvanceCheck, state?: RequirementState): string {
   if (check.ok) {
     return `门禁通过，可以推进到 ${check.to ?? "(终态)"}。`;
   }
   const lines = [`门禁未通过，目标阶段 ${check.to ?? "(无)"}：`];
   for (const blocker of check.blockers) lines.push(`- ${blocker}`);
   for (const warning of check.warnings) lines.push(`- 警告：${warning}`);
+  if (state) {
+    const actions = nextActionsFor(state, check);
+    lines.push("下一步：");
+    for (const action of actions) {
+      lines.push(
+        `- ${action.role} → \`${action.tool}\` ${action.argsHint}${action.blockerCode ? `（${action.blockerCode}）` : ""}：${action.summary}`,
+      );
+    }
+  }
   return lines.join("\n");
 }
 

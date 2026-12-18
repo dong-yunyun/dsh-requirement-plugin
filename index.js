@@ -121,6 +121,10 @@ export const CONFIG_DEFAULTS = {
   testDesignIsolation: 'enforced',
   /** TODO 27 / OPT-09: persistent validation cache under .requirements/<id>/cache (default off). */
   validationCache: false,
+  /** TODO 18/28 / OPT-10: host-level default defect policy profile (trusted operator config). */
+  policy: 'strict',
+  /** TODO 49: high-risk test-design left shift (`off` default | `risk`). */
+  testDesignLeftShift: 'off',
 }
 
 const SECTION_ROLE = 'requirement:role'
@@ -306,6 +310,10 @@ function callContext(exec, config, host) {
       sessionID: agent.id,
       hostQuestions,
       callId: exec?.callId,
+      config: {
+        policy: config?.policy,
+        testDesignLeftShift: config?.testDesignLeftShift,
+      },
     },
   }
 }
@@ -434,7 +442,11 @@ function toolDefinitions(config, host) {
       description:
         '取指定角色在当前阶段的简报：任务、输入文件、检查清单、交付件模板、机器校验协议作者速查（由协议注册表渲染）、门禁与禁止事项，以及委派用的 preset id。主控在调起角色前调用。',
       parameters: params(
-        { requirementId: requirementIdParam, role: enumOf(ROLE_IDS, '角色 id') },
+        {
+          requirementId: requirementIdParam,
+          role: enumOf(ROLE_IDS, '角色 id'),
+          batchId: str('可选：变更批次 ID（BATCH-NNN）；显式传入时在简报末尾追加本轮批次 delta/未闭环项/必需命令/需更新交付件'),
+        },
         ['role'],
       ),
       run: (args, call) => {
@@ -515,6 +527,23 @@ function toolDefinitions(config, host) {
           probe: args.probe,
           baselineDeferred: args.baselineDeferred,
         }),
+    }),
+    tool({
+      toolName: 'req_policy',
+      description:
+        '查看/设置缺陷与返工策略档位（TODO 18/28 / OPT-10）。defectPolicy: light|balanced|strict，默认 strict（=旧行为）。show 所有角色可看；set 仅主控 req-lead 且 reason 必填（≥4 字符）。任何放宽（含首次 strict→balanced/light）必须由受信任的宿主人工配置，或已 resolved 且 acceptedItems 精确包含 policy:<新档位> 的真人升级授权（escalationId）；AI/主控不得自行降档，只能收紧；非法值/缺理由被拒（ERR-POL-001）；变更记 policy.changed 审计事件。',
+      parameters: params(
+        {
+          requirementId: requirementIdParam,
+          action: enumOf(['show', 'set'], 'show=查看当前有效档位与来源；set=设置档位'),
+          defectPolicy: enumOf(['light', 'balanced', 'strict'], '缺陷回归策略档位'),
+          gateProfile: enumOf(['light', 'balanced', 'strict'], '门禁档位（预留，仅存储与展示；默认 strict）'),
+          escalationId: str('放宽档位时引用的已 resolved 真人升级记录（其 acceptedItems 必须精确含 policy:<新档位>）'),
+          reason: str('设置原因（≥4 字符；记入审计事件）'),
+        },
+        ['action'],
+      ),
+      run: (args, call) => service.policyAction(call.controlDir, call.service, args),
     }),
     tool({
       toolName: 'req_question',
@@ -626,13 +655,13 @@ function toolDefinitions(config, host) {
     tool({
       toolName: 'req_test_design',
       description:
-        '测试设计 assignment 与计划管理（仅主控）：open_design_assignment=在 test_design 的 design-isolation 阶段为 req-tester 打开隔离 assignment（插件在 Host 工具层用 agent.ctx.tools.restrict 屏蔽继承工具 + agent.ctx.tools.guard 拒绝非白名单插件工具，并用 ctx.tools.getAll(agent) 校验可见工具集；Host 缺少 restrict/guard/getAll 或无法施加/校验时 fail-closed ERR-TEST-073；返回 assignmentId/工具策略快照（插件计算，非 Host 签发证明，无读隔离），主控据此分派 req-tester 子代理，插件在 agent/created 首步前施加策略）；cancel_design_assignment=关闭/中止当前隔离 assignment（释放 restrict/guard disposer；会话失联/策略异常）；reopen_plan=重新打开已冻结测试计划的 design-isolation 阶段（仅 test_design(test-implementation)/test_code_review；reason 必填；清空冻结字段、记录 testPlanReopens、新建隔离 assignment，旧 test_code_review 批准因计划哈希变化自动失效）；enable_isolation=把旧需求切到隔离模式（设计已评审通过且无旧 test-plan 时）；fallback_legacy_isolation=仅在真人 req_escalate 已接受 acceptedItems=["test-design:isolation-unavailable"] 后，把该需求显式切为 legacy（可审计，禁止 AI 自行降级）。',
+        '测试设计 assignment 与计划管理（仅主控）：open_design_assignment=在 test_design 的 design-isolation 阶段为 req-tester 打开隔离 assignment（插件在 Host 工具层用 agent.ctx.tools.restrict 屏蔽继承工具 + agent.ctx.tools.guard 拒绝非白名单插件工具，并用 ctx.tools.getAll(agent) 校验可见工具集；Host 缺少 restrict/guard/getAll 或无法施加/校验时 fail-closed ERR-TEST-073；返回 assignmentId/工具策略快照（插件计算，非 Host 签发证明，无读隔离），主控据此分派 req-tester 子代理，插件在 agent/created 首步前施加策略）；cancel_design_assignment=关闭/中止当前隔离 assignment（释放 restrict/guard disposer；会话失联/策略异常）；reopen_plan=重新打开已冻结测试计划的 design-isolation 阶段（仅 test_design(test-implementation)/test_code_review；reason 必填；清空冻结字段、记录 testPlanReopens、新建隔离 assignment，旧 test_code_review 批准因计划哈希变化自动失效）；enable_isolation=把旧需求切到隔离模式（设计已评审通过且无旧 test-plan 时）；fallback_legacy_isolation=仅在真人 req_escalate 已接受 acceptedItems=["test-design:isolation-unavailable"] 后，把该需求显式切为 legacy（可审计，禁止 AI 自行降级）；start_left_shift=可选高风险测试设计左移（TODO 49）：仅在 development 且开发未开始、设计评审已通过、enforced、创建时宿主配置 testDesignLeftShift=risk 且高 risk（REQ P0 / NFR release-blocker / hotfix）时，把 testDesignPhase 置 design-isolation 并开启左移（后续 open_design_assignment/req_test_basis/test-plan 冻结复用隔离流程，阶段保持 development）。',
       parameters: params(
         {
           requirementId: requirementIdParam,
           action: enumOf(
-            ['open_design_assignment', 'cancel_design_assignment', 'reopen_plan', 'enable_isolation', 'fallback_legacy_isolation'],
-            '动作',
+            ['open_design_assignment', 'cancel_design_assignment', 'reopen_plan', 'enable_isolation', 'fallback_legacy_isolation', 'start_left_shift'],
+            '动作（start_left_shift=高风险需求在开发开始前左移测试设计：需宿主 testDesignLeftShift=risk 且创建时开启、设计评审通过、P0/release-blocker/hotfix；仅 lead，reason 必填）',
           ),
           reason: str('原因（reopen_plan/cancel/fallback 必填，≥4 字符；open/enable 可选）'),
           assignmentId: str('可选：cancel_design_assignment 指定 assignment（缺省当前 active）；必须与 state 中记录一致'),
@@ -884,7 +913,7 @@ function toolDefinitions(config, host) {
     tool({
       toolName: 'req_defect',
       description:
-        '缺陷操作：add（测试）、fix（开发）、verify（测试）、reject（测试，需理由）。fix 须声明影响面：impactScope="local" 时 affectedTests 必填（局部修复须先用 req_verify(scope="targeted", targets=[...]) 跑通过的受影响测试，再执行一次全局验证）；impactScope="global"（缺省/旧缺陷按全局）直接全局验证一次；同一修复轮次（fixedAt+当前指纹）重复全局运行被拒绝，新修复/新指纹开启新一轮。',
+        '缺陷操作：add（测试）、fix（开发）、verify（测试）、reject（测试，需理由）。fix 必须声明/确认影响面：自动推导基于本缺陷修复前后快照的独立 diff（非 base..HEAD），结果仅为建议（suggestedScope/affectedTests），local 必须由开发/测试显式确认（confirmImpact=true 或显式 impactScope/affectedTests），blocker/契约/共享状态/构建配置/无法证明时归 global；默认策略 strict 保持每缺陷局部 targeted 后一次全局；balanced/light 下局部 verify 只要求当前指纹 targeted 证据（覆盖 linkedCase+affectedTests），批次全局证据在 testing/GA 出口要求一次并绑定批次缺陷集合与最终指纹（未完成全局的开放批次内新 fix 加入同批，批次全局完成后新 fix 开新批）；blocker/高风险仍按严格全套，执行路径/无法判定触发 nfr（测试独立确认），前端/页面消费契约触发 smoke。',
       parameters: params(
         {
           requirementId: requirementIdParam,
@@ -899,9 +928,11 @@ function toolDefinitions(config, host) {
           linkedCase: str('关联测试用例'),
           note: str('说明'),
           rejectionReason: str('拒绝理由'),
-          impactScope: enumOf(['local', 'global'], '修复影响面：local=局部修复（须先跑受影响测试 targeted，再全局一次）；global=全局影响（直接全局一次）；缺省按 global'),
-          affectedTests: arr(str(), '局部修复的受影响测试路径/名称清单（impactScope="local" 时必填）'),
-          impactAnalysis: str('影响面分析说明'),
+          impactScope: enumOf(['local', 'global'], '修复影响面：local=局部修复（局部先跑受影响测试 targeted；非 strict 档位下批次全局一次）；global=全局影响；缺省按 global。自动推导仅作建议，local 必须显式确认'),
+          affectedTests: arr(str(), '局部修复的受影响测试路径/名称清单（local 时需非空，或 confirmImpact=true 确认自动推导建议）'),
+          impactAnalysis: str('影响面分析说明（自动推导不确定/全局影响时必填）'),
+          confirmImpact: bool('确认自动推导的影响面建议（仅 local 建议可生效；blocker/契约/共享状态/构建配置不会降档；记录确认人/时间）'),
+          executionPathConfirmed: bool('独立角色（测试）确认修复是否触及执行路径（verify 时使用；不能只信开发自报；无法判定时默认需要 nfr 证据）'),
           touchesExecutionPath: bool(
             '修复是否触及关键执行路径（性能/资源敏感）；为 true 时只触发性能/容量/资源域 NFR 重验，缺陷验证前须有当前指纹下通过、修复后的 nfr 证据',
           ),
@@ -1881,6 +1912,16 @@ export function apply(ctx, rawConfig = {}) {
   if (config.testDesignIsolation !== 'enforced' && config.testDesignIsolation !== 'legacy') {
     throw new Error(
       `[ERR-CFG-020] 配置值非法：testDesignIsolation=${String(config.testDesignIsolation)}（只允许 enforced / legacy）。`,
+    )
+  }
+  if (!['light', 'balanced', 'strict'].includes(config.policy)) {
+    throw new Error(
+      `[ERR-CFG-020] 配置值非法：policy=${String(config.policy)}（只允许 light / balanced / strict；默认 strict）。`,
+    )
+  }
+  if (!['off', 'risk'].includes(config.testDesignLeftShift)) {
+    throw new Error(
+      `[ERR-CFG-020] 配置值非法：testDesignLeftShift=${String(config.testDesignLeftShift)}（只允许 off / risk；默认 off）。`,
     )
   }
   const banner = makeBannerSource(config)

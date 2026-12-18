@@ -11,6 +11,7 @@ import type {
   Severity,
   Stage,
 } from "../types.js";
+import type { ChangeBatch } from "../change-batch.js";
 import type { ChecklistItem } from "../constants.js";
 import {
   checklistForStage,
@@ -90,6 +91,12 @@ import {
 import { frozenPlanBlockers } from "../test-design-state.js";
 import { testTcMappingBlockers } from "../test-tc-map.js";
 import { requirementFile } from "../store.js";
+import {
+  closeReworkBatchIfDone,
+  collectChangeBatches,
+  kindForStage,
+  openOrJoinBatch,
+} from "../change-batch.js";
 
 const VALID_CATEGORIES = new Set<FindingCategory>([
   "completeness",
@@ -597,6 +604,48 @@ export async function reviewSubmit(
         review.observations.push(entry);
         createdObservationIds.push(entry.id);
       }
+      // TODO 26/OPT-08: changes_requested opens/joins the stage's rework batch (review-rework /
+      // test-rework) with this round's findings and observations; closures are synced by
+      // req_finding. Role boundaries and gates are unchanged.
+      const reworkKind = kindForStage(input.stage);
+      if (input.decision === "changes_requested" && reworkKind) {
+        const existing = collectChangeBatches(current).find(
+          (batch) => batch.kind === reworkKind && batch.stage === input.stage && !batch.closedAt,
+        );
+        const batch = openOrJoinBatch(
+          current,
+          reworkKind,
+          input.stage,
+          [
+            ...createdFindingIds.map((ref) => ({
+              ref,
+              kind: "finding" as const,
+              status: "open" as const,
+              addedAt: nowIso(),
+            })),
+            ...createdObservationIds.map((ref) => ({
+              ref,
+              kind: "observation" as const,
+              status: "open" as const,
+              addedAt: nowIso(),
+            })),
+          ],
+          "local",
+          context.agent,
+        );
+        appendEvent(current.controlDir, current.id, {
+          at: nowIso(),
+          actor: reviewer,
+          action: existing && existing.id === batch.id ? "batch.item-added" : "batch.opened",
+          stage: current.stage,
+          revision: current.revision,
+          detail: {
+            batchId: batch.id,
+            kind: batch.kind,
+            items: [...createdFindingIds, ...createdObservationIds],
+          },
+        });
+      }
       let nfrSubmissionFields: Partial<ReviewSubmission> = {};
       if (
         (input.stage === "clarification_review" || input.stage === "simple_review") &&
@@ -841,6 +890,21 @@ export async function reviewSubmit(
   );
 }
 
+function syncReworkBatchItem(
+  state: RequirementState,
+  ref: string,
+  status: "closed" | "rejected",
+): ChangeBatch | undefined {
+  for (const batch of state.changeBatches ?? []) {
+    if (batch.kind === "defect") continue;
+    const item = batch.items.find((entry) => entry.ref === ref);
+    if (!item) continue;
+    item.status = status;
+    if (closeReworkBatchIfDone(batch)) return batch;
+  }
+  return undefined;
+}
+
 export async function findingAction(
   controlDir: string,
   context: { agent: string; sessionID: string },
@@ -888,6 +952,17 @@ export async function findingAction(
         observation.disposedAt = nowIso();
         review.updatedAt = nowIso();
         writeReviewFile(state, review);
+        const closedBatch = syncReworkBatchItem(state, observation.id, "closed");
+        if (closedBatch) {
+          appendEvent(state.controlDir, state.id, {
+            at: nowIso(),
+            actor: actor,
+            action: "batch.closed",
+            stage: state.stage,
+            revision: state.revision,
+            detail: { batchId: closedBatch.id, kind: closedBatch.kind, items: closedBatch.items.map((item) => item.ref) },
+          });
+        }
         return `已处置观察 ${observation.id}：${observation.disposition}`;
       }
       const review = state.reviews.find((entry) =>
@@ -938,6 +1013,19 @@ export async function findingAction(
       }
       review.updatedAt = nowIso();
       writeReviewFile(state, review);
+      if (finding.status === "closed" || finding.status === "waived") {
+        const closedBatch = syncReworkBatchItem(state, finding.id, "closed");
+        if (closedBatch) {
+          appendEvent(state.controlDir, state.id, {
+            at: nowIso(),
+            actor: actor,
+            action: "batch.closed",
+            stage: state.stage,
+            revision: state.revision,
+            detail: { batchId: closedBatch.id, kind: closedBatch.kind, items: closedBatch.items.map((item) => item.ref) },
+          });
+        }
+      }
       return `已处理意见 ${finding.id}：${finding.status}。`;
     },
   );
@@ -1024,7 +1112,25 @@ export async function advance(
         });
       }
       const check = canAdvance(state);
-      if (!check.ok) throw new Error(formatAdvanceCheck(check));
+      if (!check.ok) {
+        // TODO 28/OPT-10: record gate failures by error code (+ first nextAction code).
+        const codes = [
+          ...new Set(
+            check.blockers
+              .map((blocker) => /ERR-[A-Z]+-\d{3}/.exec(blocker)?.[0])
+              .filter((code): code is string => Boolean(code)),
+          ),
+        ];
+        appendEvent(controlDir, id, {
+          at: nowIso(),
+          actor: context.agent,
+          action: "gate.blocked",
+          stage: state.stage,
+          revision: state.revision,
+          detail: { codes: codes.length ? codes : ["GATE"], target: input.to ?? null },
+        });
+        throw new Error(formatAdvanceCheck(check, state));
+      }
       const target = nextStage(state);
       if (!target) throw new Error("当前阶段没有下一阶段。");
       if (input.to && input.to !== target) {
@@ -1048,25 +1154,46 @@ export async function advance(
         state.gaAnalysis.status = "pending";
       }
       if (from === "code_review" && target === "test_design" && testDesignIsolationEnforced(state)) {
-        state.testDesignPhase = "design-isolation";
-        state.testDesignAssignmentId = undefined;
-        state.testPlanFrozenHash = undefined;
-        state.testPlanFrozenAt = undefined;
-        state.testPlanFrozenBy = undefined;
-        state.testPlanFrozenAssignmentId = undefined;
-        state.testPlanFrozenVersion = undefined;
-        state.testPlanFrozenBasisHash = undefined;
-        state.testPlanFrozenCatalogDigest = undefined;
-        state.testPlanFrozenTdpIds = undefined;
-        state.testPlanFrozenTcIds = undefined;
-        appendEvent(controlDir, id, {
-          at: nowIso(),
-          actor: context.agent,
-          action: "test.design.phase.started",
-          stage: target,
-          revision: state.revision,
-          detail: { phase: "design-isolation" },
-        });
+        if (state.testPlanFrozenHash) {
+          // TODO 49: a left-shifted frozen plan that still matches basis/catalog skips planning.
+          const blockers = frozenPlanBlockers(state);
+          if (blockers.length === 0) {
+            state.testDesignPhase = "test-implementation";
+            state.testDesignAssignmentId = undefined;
+            appendEvent(controlDir, id, {
+              at: nowIso(),
+              actor: context.agent,
+              action: "test.design.phase.started",
+              stage: target,
+              revision: state.revision,
+              detail: { phase: "test-implementation", leftShiftFrozen: true },
+            });
+          } else {
+            throw new Error(
+              `[ERR-TEST-031] 左移冻结的测试计划与当前设计/材料不一致，进入 test_design 需主控 req_test_design(reopen_plan) 重新计划：\n- ${blockers.join("\n- ")}`,
+            );
+          }
+        } else {
+          state.testDesignPhase = "design-isolation";
+          state.testDesignAssignmentId = undefined;
+          state.testPlanFrozenHash = undefined;
+          state.testPlanFrozenAt = undefined;
+          state.testPlanFrozenBy = undefined;
+          state.testPlanFrozenAssignmentId = undefined;
+          state.testPlanFrozenVersion = undefined;
+          state.testPlanFrozenBasisHash = undefined;
+          state.testPlanFrozenCatalogDigest = undefined;
+          state.testPlanFrozenTdpIds = undefined;
+          state.testPlanFrozenTcIds = undefined;
+          appendEvent(controlDir, id, {
+            at: nowIso(),
+            actor: context.agent,
+            action: "test.design.phase.started",
+            stage: target,
+            revision: state.revision,
+            detail: { phase: "design-isolation" },
+          });
+        }
       }
       state.stage = target;
       // `blockedOn` is derived (blocked-on.ts) and synced centrally on save; advancing never

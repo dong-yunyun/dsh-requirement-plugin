@@ -52,6 +52,7 @@ export {
   isArtifactInScope,
   reviewerBaseline,
 } from "./common.js";
+export { policyAction } from "./policy.js";
 export { testBasisInput, deliverTestBasisRecord, testBasisPreview } from "./test-basis.js";
 export { testDesignAction, bindIsolationOnAgentCreated } from "./test-design.js";
 export { preflightAction, protocolView, roleProtocolAppendix } from "./preflight.js";

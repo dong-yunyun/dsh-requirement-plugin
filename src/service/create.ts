@@ -71,7 +71,7 @@ export function autoDetectCommands(codeDir: string): Record<string, string> {
 
 export async function createRequirement(
   contextControlDir: string,
-  context: { agent: string; sessionID: string },
+  context: { agent: string; sessionID: string; config?: { testDesignLeftShift?: string } },
   input: CreateInput,
 ): Promise<string> {
   assertRole(context, [ROLE.lead]);
@@ -115,6 +115,11 @@ export async function createRequirement(
         autoDrive: input.autoDrive !== false,
       });
       state.leadSessionID = context.sessionID;
+      // TODO 49: snapshot the host left-shift policy at creation; later config changes do not
+      // affect this requirement.
+      state.testDesignLeftShiftPolicy =
+        context.config?.testDesignLeftShift === "risk" ? "risk" : "off";
+      state.defectReportVersion = state.defectReportVersion ?? 1;
       state.config.commands = commands;
       state.config.autoDetected = true;
       if (baseCommit) state.baseCommit = baseCommit;
@@ -245,6 +250,7 @@ export function getStatus(
   controlDir: string,
   id: string | undefined,
   sessionID?: string,
+  _config?: Record<string, unknown>,
 ): string {
   if (id) return statusText(loadState(controlDir, id));
   const scan = scanStates(controlDir);
@@ -285,7 +291,7 @@ function listRequirementsSync(controlDir: string): string {
 export function getBrief(
   controlDir: string,
   context: { agent: string; sessionID: string },
-  input: { requirementId?: string; role?: string },
+  input: { requirementId?: string; role?: string; batchId?: string },
 ): string {
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
   const state = loadState(controlDir, id);
@@ -296,7 +302,7 @@ export function getBrief(
       `当前 Agent 是 ${context.agent}，不能获取 ${requested} 的简报。请由主控获取并转交。`,
     );
   }
-  return briefText(state, requested);
+  return briefText(state, requested, input.batchId ? { batchId: input.batchId } : undefined);
 }
 
 export async function configureCommands(

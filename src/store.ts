@@ -32,6 +32,9 @@ import {
 } from "./history.js";
 import { CURRENT_WORKFLOW_VERSION } from "./workflow-version.js";
 import { readEventsFull } from "./archive.js";
+import { syncDefectReportState } from "./report-render.js";
+import { refreshMetrics } from "./metrics.js";
+import { syncLeftShiftEligibility } from "./test-design-leftshift.js";
 import {
   artifactFile,
   docsArchiveDir,
@@ -300,7 +303,20 @@ export async function withStateDecision<T>(
     state.revision += 1;
     state.updatedAt = nowIso();
     syncBlockedOn(state);
+    // TODO 17/F8: refresh the auto-rendered defect-report semantic hash/version before saving.
+    try {
+      if (state.workflowVersion === 2) syncDefectReportState(state);
+      syncLeftShiftEligibility(state);
+    } catch {
+      // advisory: report rendering must not block state saves
+    }
     saveState(state);
+    // TODO 28/OPT-10: best-effort metrics cache under .requirements/<id>/metrics.json (not in git).
+    try {
+      refreshMetrics(controlDir, state);
+    } catch {
+      // advisory cache only
+    }
     const detail =
       typeof event.detail === "function" ? event.detail(state) : (event.detail ?? {});
     appendEvent(controlDir, id, {

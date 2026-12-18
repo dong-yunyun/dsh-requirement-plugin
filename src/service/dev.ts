@@ -100,6 +100,26 @@ import {
   stateChangeClassOptions,
   type SlotContext,
 } from "../slot-matrix.js";
+import {
+  batchGlobalState,
+  batchOfDefect,
+  closeBatchIfDone,
+  closeReworkBatchIfDone,
+  collectChangeBatches,
+  joinableDefectBatch,
+  openOrJoinBatch,
+  recordBatchGlobalEvidence,
+  recordDefectEvidence,
+  executionPathHitText,
+  type ChangeBatch,
+} from "../change-batch.js";
+import { effectivePolicy, type EffectivePolicy, type HostPolicyConfig, type PolicyProfile } from "../policy.js";
+import {
+  captureCodeSnapshot,
+  deriveDefectImpact,
+  loadDefectSnapshot,
+  saveDefectSnapshot,
+} from "../defect-impact.js";
 
 interface CommandResult {
   exitCode: number;
@@ -1119,7 +1139,7 @@ export function planRerunFor(
 
 export async function verify(
   controlDir: string,
-  context: { agent: string; sessionID: string },
+  context: { agent: string; sessionID: string; config?: HostPolicyConfig },
   input: {
     requirementId?: string;
     names?: string[];
@@ -1236,7 +1256,11 @@ export async function verify(
       willRunGlobal =
         input.scope === "global" || names.some((name) => name === "functional" || name === "test");
       if (willRunGlobal) {
-        const preflight = globalVerifyPreflightBlocker(state, currentCodeFp);
+        const preflight = globalVerifyPreflightBlocker(
+          state,
+          currentCodeFp,
+          effectivePolicy(state, context.config).defectPolicy,
+        );
         if (preflight) throw new Error(preflight);
       }
       plans = names.map((name) => {
@@ -1377,7 +1401,11 @@ export async function verify(
           throw commandChangedError("代码/状态");
         }
         if (pre.willRunGlobal) {
-          const preflight = globalVerifyPreflightBlocker(current, currentFp);
+          const preflight = globalVerifyPreflightBlocker(
+            current,
+            currentFp,
+            effectivePolicy(current, context.config).defectPolicy,
+          );
           if (preflight) {
             discardCandidates(executed);
             throw new Error(preflight);
@@ -1400,6 +1428,57 @@ export async function verify(
             runBy: evidenceActorFor(context.agent, context.agent, context.sessionID),
           },
         );
+        // TODO 26/14: record targeted evidence on the defect's batch; bind batch-level global
+        // evidence (batchId + coveredDefects + fingerprint) and complete the batch if it covers the
+        // final defect set on the current fingerprint.
+        if (pre.targetedRequested && pre.defectId) {
+          for (const result of results) recordDefectEvidence(current, pre.defectId, result.id);
+        }
+        if (pre.willRunGlobal) {
+          const defectBatches = collectChangeBatches(current)
+            .filter((batch) => batch.kind === "defect")
+            .sort((a, b) => b.openedAt.localeCompare(a.openedAt));
+          const openBatch =
+            defectBatches.find((batch) => !batch.closedAt) ??
+            defectBatches.find(
+              (batch) =>
+                batch.globalFingerprint !== currentFp &&
+                batch.items.some(
+                  (item) =>
+                    item.kind === "defect" &&
+                    current.defects.find((defect) => defect.id === item.ref)?.status !== "rejected",
+                ),
+            );
+          if (openBatch) {
+            const coveredDefects = openBatch.items
+              .filter((item) => item.kind === "defect" && item.status !== "rejected")
+              .map((item) => item.ref);
+            const globalResults: Array<{ id: string; exitCode: number }> = [];
+            for (const result of results) {
+              const evidenceRecord = current.evidence.find((entry) => entry.id === result.id);
+              if (!evidenceRecord || evidenceScope(evidenceRecord) !== "global") continue;
+              evidenceRecord.batchId = openBatch.id;
+              evidenceRecord.coveredDefects = [...coveredDefects];
+              globalResults.push({ id: result.id, exitCode: result.exitCode });
+            }
+            const passing = globalResults.find((entry) => entry.exitCode === 0);
+            if (passing && globalResults.every((entry) => entry.exitCode === 0)) {
+              const wasClosed = Boolean(openBatch.closedAt);
+              try {
+                recordBatchGlobalEvidence(current, openBatch.id, passing.id, currentFp);
+              } catch {
+                // Coverage/fingerprint mismatch keeps the batch open for a fresh batch global run.
+              }
+              if (!wasClosed && openBatch.closedAt) {
+                emitBatchEvent(controlDir, id, current, "batch.closed", {
+                  batchId: openBatch.id,
+                  kind: openBatch.kind,
+                  items: openBatch.items.map((entry) => entry.ref),
+                });
+              }
+            }
+          }
+        }
         if (phase === "pre-fix" && pre.defectId) {
           const defect = current.defects.find((entry) => entry.id === pre.defectId);
           const evidenceId = results.find((item) => item.exitCode !== 0)?.id ?? results[0]?.id;
@@ -1516,6 +1595,7 @@ export interface DefectRegressionSubject {
   impactScope?: "local" | "global";
   linkedCase?: string;
   affectedTests?: string[];
+  severity?: Severity;
 }
 
 /** The subset of a verification evidence record the regression check needs. */
@@ -1680,6 +1760,7 @@ export function defectRegressionLayeredBlocker(
   current: string,
   baseCommit?: string,
   slotCtx?: SlotContext,
+  policy: PolicyProfile = "strict",
 ): string | undefined {
   if (!baseCommit) {
     return "缺少 base commit，无法验证回归。请先在开发入口记录基线（req_dev_start）。";
@@ -1689,6 +1770,15 @@ export function defectRegressionLayeredBlocker(
     !item.baseline &&
     evidenceSlotFresh(item, "functional", current, slotCtx) &&
     (!fixedAt || item.at >= fixedAt);
+  // TODO 14/15: under non-strict policies a local (non-blocker) fix only needs targeted
+  // evidence for defect verify; the batch-level global run is checked separately (batch evidence
+  // at testing exit) and blocker defects keep the strict full suite.
+  if (policy !== "strict" && defect.severity !== "blocker") {
+    if ((defect.impactScope ?? "global") === "local") {
+      return localTargetedBlocker(defect, evidence, current, slotCtx);
+    }
+    return undefined;
+  }
   if ((defect.impactScope ?? "global") === "local") {
     const localBlocker = localTargetedBlocker(defect, evidence, current, slotCtx);
     if (localBlocker) return localBlocker;
@@ -1760,12 +1850,56 @@ export function defectRegressionBlocker(
 export function globalVerifyPreflightBlocker(
   state: RequirementState,
   current: string,
+  policy: PolicyProfile = "strict",
 ): string | undefined {
   let slotCtx: SlotContext | undefined;
   try {
     slotCtx = changeFingerprintMode(state) === "slots" ? slotContextForState(state) : undefined;
   } catch {
     slotCtx = undefined;
+  }
+  if (policy !== "strict") {
+    // Balanced: the batch global run waits until every local defect in the open batch has a
+    // passing targeted evidence for the current fingerprint. Light: no per-batch preflight (the
+    // global evidence is required at the testing exit).
+    if (policy === "balanced") {
+      const batch = joinableDefectBatch(state, state.stage);
+      if (batch) {
+        for (const item of batch.items) {
+          if (item.kind !== "defect") continue;
+          const defect = state.defects.find((entry) => entry.id === item.ref);
+          if (!defect || defect.status !== "fixed") continue;
+          if ((defect.impactScope ?? "global") !== "local") continue;
+          const subject: DefectRegressionSubject = {
+            id: defect.id,
+            fixedAt: defect.fixedAt,
+            impactScope: defect.impactScope,
+            linkedCase: defect.linkedCase,
+            affectedTests: defect.affectedTests,
+            severity: defect.severity,
+          };
+          const localBlocker = localTargetedBlocker(subject, state.evidence, current, slotCtx);
+          if (localBlocker) {
+            return `批次 ${batch.id} 尚有局部缺陷未完成 targeted 验证（${defect.id}）：${localBlocker}；请先完成批次内全部局部 targeted 通过后，再执行一次批次全局验证。`;
+          }
+        }
+      }
+    }
+    // Blocker defects keep the strict per-defect global rule even under balanced/light.
+    for (const defect of state.defects) {
+      if (defect.severity !== "blocker" || defect.status !== "fixed" || !defect.fixedAt) continue;
+      const globals = state.evidence.filter(
+        (item) =>
+          !item.baseline &&
+          evidenceScope(item) === "global" &&
+          evidenceSlotFresh(item, "functional", current, slotCtx) &&
+          item.at >= defect.fixedAt!,
+      );
+      if (globals.length > 0) {
+        return `blocker 缺陷 ${defect.id} 本轮全局验证已执行一次（${globals.map((item) => item.id).join("、")}，修复时间 ${defect.fixedAt}）；拒绝重复执行全局验证。`;
+      }
+    }
+    return undefined;
   }
   for (const defect of state.defects) {
     if (defect.status !== "fixed" || !defect.fixedAt) continue;
@@ -1796,15 +1930,48 @@ export function globalVerifyPreflightBlocker(
   return undefined;
 }
 
-/** Whether verifying this defect requires a post-fix NFR evidence (IMP-0038). */
+/**
+ * Whether verifying this defect requires a post-fix NFR evidence.
+ *
+ * `strict` (default) preserves the legacy rule (touchesExecutionPath, explicit affectedNfrIds or
+ * the requirement having any NFR indicator). Non-strict policies apply F6: NFR is triggered by
+ * touchesExecutionPath / execution-path impact analysis, never by the mere existence of
+ * requirement NFR indicators; when the execution path cannot be determined it defaults to
+ * requiring NFR evidence (and an independent tester confirmation is expected). A local defect with
+ * a concrete non-execution-path impact analysis can be exempted.
+ */
 export function defectRequiresNfrEvidence(
   state: RequirementState,
-  defect: Pick<Defect, "touchesExecutionPath" | "nfrScope" | "affectedNfrIds">,
+  defect: Pick<
+    Defect,
+    | "touchesExecutionPath"
+    | "nfrScope"
+    | "affectedNfrIds"
+    | "impactScope"
+    | "impactAnalysis"
+    | "executionPathConfirmed"
+    | "executionPathConfirmedBy"
+    | "changedFiles"
+  >,
+  policy: PolicyProfile = "strict",
 ): boolean {
   if (defect.touchesExecutionPath === true) return true;
   const explicit = defect.nfrScope?.affectedNfrIds ?? defect.affectedNfrIds;
-  if (Array.isArray(explicit)) return explicit.length > 0;
-  return nfrEvidenceIndicatorsFor(state).length > 0;
+  if (policy === "strict") {
+    if (Array.isArray(explicit)) return explicit.length > 0;
+    return nfrEvidenceIndicatorsFor(state).length > 0;
+  }
+  if (Array.isArray(explicit) && explicit.length > 0) return true;
+  if (defect.executionPathConfirmed === true) return true;
+  if (defect.executionPathConfirmed === false) return false;
+  const analysis = defect.impactAnalysis ?? "";
+  if (executionPathHitText(analysis)) return true;
+  const files = defect.changedFiles ?? [];
+  if (files.some((file) => /(执行路径|关键路径|热路径|性能|吞吐|延迟|内存|CPU|资源敏感)/.test(file))) return true;
+  // Local with a concrete non-execution-path analysis is judged not to touch execution paths;
+  // everything else (global/unknown/missing analysis) conservatively requires NFR evidence.
+  if ((defect.impactScope ?? "global") === "local" && analysis.trim().length > 0) return false;
+  return true;
 }
 
 function acceptedRawItems(state: RequirementState): string[] {
@@ -1881,9 +2048,72 @@ export function defectNfrEvidenceBlocker(
   return undefined;
 }
 
+function emitBatchEvent(
+  controlDir: string,
+  id: string,
+  state: RequirementState,
+  action: string,
+  detail: Record<string, unknown>,
+): void {
+  appendEvent(controlDir, id, {
+    at: nowIso(),
+    actor: "system",
+    action,
+    stage: state.stage,
+    revision: state.revision,
+    detail,
+  });
+}
+
+function defectBatchItem(defect: Defect, status: ChangeBatch["items"][number]["status"], at: string) {
+  return {
+    ref: defect.id,
+    kind: "defect" as const,
+    status,
+    addedAt: at,
+    ...(defect.impactScope ? { suggestedScope: defect.impactScope } : {}),
+    ...(defect.affectedTests ? { affectedTests: defect.affectedTests } : {}),
+  };
+}
+
+function joinDefectBatch(
+  state: RequirementState,
+  defect: Defect,
+  context: { agent: string },
+  controlDir: string,
+  id: string,
+): ChangeBatch {
+  const before = collectChangeBatches(state).find(
+    (batch) => batch.kind === "defect" && !batch.closedAt && !batch.globalCompletedAt,
+  );
+  const batch = openOrJoinBatch(
+    state,
+    "defect",
+    state.stage,
+    [defectBatchItem(defect, "fixed", nowIso())],
+    defect.impactScope ?? "global",
+    context.agent,
+  );
+  defect.batchId = batch.id;
+  if (!before || before.id !== batch.id) {
+    emitBatchEvent(controlDir, id, state, "batch.opened", {
+      batchId: batch.id,
+      kind: "defect",
+      items: [defect.id],
+    });
+  } else {
+    emitBatchEvent(controlDir, id, state, "batch.item-added", {
+      batchId: batch.id,
+      kind: "defect",
+      items: [defect.id],
+    });
+  }
+  return batch;
+}
+
 export async function defectAction(
   controlDir: string,
-  context: { agent: string; sessionID: string },
+  context: { agent: string; sessionID: string; config?: HostPolicyConfig },
   input: {
     requirementId?: string;
     action: "add" | "fix" | "verify" | "reject" | "dispute";
@@ -1900,6 +2130,8 @@ export async function defectAction(
     affectedTests?: string[];
     impactAnalysis?: string;
     touchesExecutionPath?: boolean;
+    confirmImpact?: boolean;
+    executionPathConfirmed?: boolean;
     affectedNfrIds?: string[];
     affectedNfrBasis?: string;
     regressionBudget?: {
@@ -1954,6 +2186,10 @@ export async function defectAction(
           raisedBy: context.agent as Role,
           raisedAt: nowIso(),
         };
+        // TODO 16/F5: capture this defect's own pre-fix snapshot; later impact derivation only
+        // diffs this snapshot against the post-fix snapshot (never base..HEAD).
+        saveDefectSnapshot(controlDir, id, defect.id, captureCodeSnapshot(state.codeDir));
+        defect.snapshotId = defect.id;
         state.defects.push(defect);
         return `已新增缺陷 ${defect.id}（${defect.severity}）：${defect.title}`;
       }
@@ -2023,28 +2259,82 @@ export async function defectAction(
         if (input.affectedTests !== undefined && !Array.isArray(input.affectedTests)) {
           throw new Error("affectedTests 必须是字符串数组。");
         }
-        const affectedTests = [
+        let affectedTests = [
           ...new Set(
             (input.affectedTests ?? [])
               .map((item) => (typeof item === "string" ? item.trim() : ""))
               .filter(Boolean),
           ),
         ];
-        const impactScope = input.impactScope ?? "global";
+        if (input.touchesExecutionPath !== undefined && typeof input.touchesExecutionPath !== "boolean") {
+          throw new Error("touchesExecutionPath 必须是布尔值。");
+        }
+        // TODO 16/F5: per-defect snapshot diff derivation (never base..HEAD cumulative). The result
+        // is a suggestion only; `local` takes effect only after explicit confirmation.
+        const beforeSnapshot = loadDefectSnapshot(controlDir, id, defect.id);
+        const afterSnapshot = captureCodeSnapshot(state.codeDir);
+        const derivation = deriveDefectImpact({
+          state,
+          defect: {
+            id: defect.id,
+            severity: defect.severity,
+            linkedCase: defect.linkedCase,
+            affectedTests: defect.affectedTests,
+          },
+          before: beforeSnapshot,
+          after: afterSnapshot,
+          derivedBy: context.agent,
+        });
+        defect.impactSuggestion = {
+          suggestedScope: derivation.suggestedScope,
+          affectedTests: derivation.affectedTests,
+          reasons: derivation.reasons,
+          uncertain: derivation.uncertain,
+          changedFiles: derivation.changedFiles,
+          derivedBy: derivation.derivedBy,
+          derivedAt: derivation.derivedAt,
+        };
+        defect.changedFiles = derivation.changedFiles;
+        let impactScope: "local" | "global";
+        if (input.impactScope === undefined) {
+          if (input.confirmImpact === true && derivation.suggestedScope === "local") {
+            impactScope = "local";
+            if (affectedTests.length === 0) affectedTests = [...derivation.affectedTests];
+            defect.impactConfirmedBy = context.agent;
+            defect.impactConfirmedAt = nowIso();
+          } else {
+            impactScope = "global";
+            if (input.confirmImpact === true) {
+              defect.impactConfirmedBy = context.agent;
+              defect.impactConfirmedAt = nowIso();
+            }
+          }
+        } else {
+          impactScope = input.impactScope;
+          if (impactScope === "local") {
+            if (input.confirmImpact === true && affectedTests.length === 0) {
+              affectedTests = [...derivation.affectedTests];
+            }
+            if (affectedTests.length === 0) {
+              throw new Error(
+                "局部修复（impactScope=local）必须提供非空 affectedTests（受影响测试路径/名称清单），或用 confirmImpact=true 确认自动推导的受影响测试建议。",
+              );
+            }
+            defect.impactConfirmedBy = context.agent;
+            defect.impactConfirmedAt = nowIso();
+          }
+        }
         if (impactScope === "local" && affectedTests.length === 0) {
           throw new Error(
             "局部修复（impactScope=local）必须提供非空 affectedTests（受影响测试路径/名称清单）。",
           );
-        }
-        if (input.touchesExecutionPath !== undefined && typeof input.touchesExecutionPath !== "boolean") {
-          throw new Error("touchesExecutionPath 必须是布尔值。");
         }
         defect.impactScope = impactScope;
         if (affectedTests.length > 0) defect.affectedTests = affectedTests;
         if (input.impactAnalysis !== undefined) defect.impactAnalysis = input.impactAnalysis.trim();
         if (input.touchesExecutionPath !== undefined) {
           defect.touchesExecutionPath = input.touchesExecutionPath;
-        } else if (input.impactAnalysis && /(执行路径|关键路径|性能|热路径)/.test(input.impactAnalysis)) {
+        } else if (input.impactAnalysis && executionPathHitText(input.impactAnalysis)) {
           defect.touchesExecutionPath = true;
         }
         // H7: affected NFR scope proposed by the developer (tester confirms on verify).
@@ -2193,7 +2483,15 @@ export async function defectAction(
         defect.fixedAt = nowIso();
         defect.verifiedBy = undefined;
         defect.verifiedAt = undefined;
-        return `缺陷 ${defect.id} 已标记修复（影响面：${impactScope === "local" ? `局部，受影响测试 ${affectedTests.join("、")}` : "全局"}），等待测试验证。`;
+        defect.localVerifiedAt = undefined;
+        defect.batchGlobalVerifiedAt = undefined;
+        // Update the per-defect snapshot to the post-fix state for the next repair round.
+        saveDefectSnapshot(controlDir, id, defect.id, afterSnapshot);
+        joinDefectBatch(state, defect, context, controlDir, id);
+        const suggestionLine = defect.impactSuggestion
+          ? `；影响面建议：${defect.impactSuggestion.suggestedScope}${defect.impactConfirmedBy ? "（已确认）" : "（仅建议，未确认不生效）"}`
+          : "";
+        return `缺陷 ${defect.id} 已标记修复（影响面：${impactScope === "local" ? `局部，受影响测试 ${affectedTests.join("、")}` : "全局"}${suggestionLine}），等待测试验证。`;
       }
       if (input.action === "verify") {
         if (defect.status !== "fixed") {
@@ -2216,12 +2514,40 @@ export async function defectAction(
         } catch {
           slotCtx = undefined;
         }
+        const effective = effectivePolicy(state, context.config);
+        // TODO 15/F6: touchesExecutionPath cannot rest on developer self-report; the independent
+        // tester confirmation recorded on verify decides when execution-path scope is uncertain.
+        if (input.executionPathConfirmed !== undefined) {
+          if (typeof input.executionPathConfirmed !== "boolean") {
+            throw new Error("executionPathConfirmed 必须是布尔值。");
+          }
+          defect.executionPathConfirmed = input.executionPathConfirmed;
+          defect.executionPathConfirmedBy = context.agent;
+          defect.executionPathConfirmedAt = nowIso();
+          if (input.executionPathConfirmed === true) defect.touchesExecutionPath = true;
+        }
+        if (input.impactAnalysis !== undefined) defect.impactAnalysis = input.impactAnalysis.trim();
+        // TODO 16: tester may also confirm an automatically suggested local scope.
+        if (
+          input.confirmImpact === true &&
+          !defect.impactConfirmedBy &&
+          defect.impactSuggestion?.suggestedScope === "local" &&
+          (defect.impactScope ?? "global") === "global"
+        ) {
+          defect.impactScope = "local";
+          if ((defect.affectedTests ?? []).length === 0) {
+            defect.affectedTests = [...defect.impactSuggestion.affectedTests];
+          }
+          defect.impactConfirmedBy = context.agent;
+          defect.impactConfirmedAt = nowIso();
+        }
         const blocker = defectRegressionLayeredBlocker(
           defect,
           state.evidence,
           current,
           baseCommit,
           slotCtx,
+          effective.defectPolicy,
         );
         if (blocker) throw new Error(blocker);
         // H7: test role confirms (or expands) the affected NFR scope before NFR evidence is checked.
@@ -2278,6 +2604,16 @@ export async function defectAction(
         const nfrBlockers = defectNfrEvidenceBlockers(state, defect, current, { slotCtx });
         if (nfrBlockers.length > 0) {
           throw new Error(nfrBlockers.map((item) => `[${item.code}] ${item.message}`).join("\n"));
+        }
+        // TODO 15/F6 (non-strict): NFR is triggered by execution-path impact or an undetermined
+        // scope (not by any requirement NFR indicator); require a passing post-fix nfr evidence.
+        if (
+          effective.defectPolicy !== "strict" &&
+          defectRequiresNfrEvidence(state, defect, effective.defectPolicy) &&
+          confirmedIds.length === 0
+        ) {
+          const nfrBlocker = defectNfrEvidenceBlocker(defect, state.evidence, current, true, slotCtx);
+          if (nfrBlocker) throw new Error(`[ERR-NFR-021] ${nfrBlocker}`);
         }
         // I7: red-green chain verification (workflow v2 with a real design flow).
         if (isWorkflowV2(state) && hasDesignArtifacts(state)) {
@@ -2345,6 +2681,32 @@ export async function defectAction(
         defect.status = "verified";
         defect.verifiedBy = context.agent;
         defect.verifiedAt = nowIso();
+        // TODO 14: record defect-level batch state: local-verified (targeted passed) vs
+        // globally-verified (batch global evidence covered this defect + final fingerprint).
+        let batch = batchOfDefect(state, defect.id);
+        if (!batch) {
+          batch = joinDefectBatch(state, defect, context, controlDir, id);
+        }
+        defect.localVerifiedAt = nowIso();
+        defect.batchId = batch.id;
+        const item = batch.items.find((entry) => entry.ref === defect.id && entry.kind === "defect");
+        if (item) {
+          item.localVerifiedAt = defect.localVerifiedAt;
+          const coveredGlobally =
+            Boolean(batch.globalCompletedAt) &&
+            batch.globalFingerprint === current &&
+            (batch.coveredDefectIds ?? []).includes(defect.id);
+          if (coveredGlobally) {
+            item.status = "globally-verified";
+            item.globalVerifiedAt = batch.globalCompletedAt;
+            defect.batchGlobalVerifiedAt = batch.globalCompletedAt;
+          } else {
+            item.status = "local-verified";
+          }
+        }
+        if (batch.globalCompletedAt && batch.globalFingerprint === current) {
+          closeBatchIfDone(state, batch);
+        }
         const all = [...state.evidence]
           .filter(
             (item) =>
@@ -2360,7 +2722,8 @@ export async function defectAction(
           .sort((a, b) => a.at.localeCompare(b.at));
         const local = all.filter((item) => evidenceScope(item) === "targeted").at(-1);
         const global = all.filter((item) => evidenceScope(item) === "global").at(-1);
-        return `缺陷 ${defect.id} 已验证关闭（${defect.impactScope === "local" ? `局部证据 ${local?.id ?? "无"}，` : ""}全局证据 ${global?.id ?? "无"}）。`;
+        defect.localVerifiedAt = defect.localVerifiedAt ?? nowIso();
+        return `缺陷 ${defect.id} 已验证关闭（${defect.impactScope === "local" ? `局部证据 ${local?.id ?? "无"}，` : ""}全局证据 ${global?.id ?? "无"}；批次 ${batch.id} 状态：${defect.batchGlobalVerifiedAt ? "批次全局完成" : "局部已验证"}）。`;
       }
       if (!input.rejectionReason?.trim()) {
         throw new Error("拒绝缺陷必须填写理由。");
@@ -2369,6 +2732,19 @@ export async function defectAction(
       defect.rejectionReason = input.rejectionReason.trim();
       defect.verifiedBy = context.agent;
       defect.verifiedAt = nowIso();
+      {
+        const batch = batchOfDefect(state, defect.id);
+        const item = batch?.items.find((entry) => entry.ref === defect.id && entry.kind === "defect");
+        if (item) item.status = "rejected";
+        if (batch) closeBatchIfDone(state, batch);
+        if (batch?.closedAt) {
+          emitBatchEvent(controlDir, id, state, "batch.closed", {
+            batchId: batch.id,
+            kind: batch.kind,
+            items: batch.items.map((entry) => entry.ref),
+          });
+        }
+      }
       return `缺陷 ${defect.id} 已拒绝，理由已记录。`;
     },
   );

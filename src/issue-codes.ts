@@ -477,6 +477,9 @@ export const ISSUE_CODES = {
   "ERR-NFR-056": { domain: "NFR", severity: "error", summary: "仅证据汇总缺范围/授权/残余风险或声称独立验证通过", messageKey: "nfr3.summary" },
   "ERR-NFR-057": { domain: "NFR", severity: "error", summary: "高风险 NFR 缺 GA 上线后监控/告警/观察期/回滚", messageKey: "nfr3.postRelease" },
   "ERR-IMPL-040": { domain: "IMPL", severity: "error", summary: "实现输入/设计版本绑定不一致", messageKey: "impl3.binding" },
+  "ERR-POL-001": { domain: "POL", severity: "error", summary: "策略档位非法/无授权放宽/缺原因", messageKey: "pol.denied" },
+  "ERR-BATCH-001": { domain: "BATCH", severity: "error", summary: "变更批次非法状态/全局证据未覆盖/措辞 CR 夹带源码改动", messageKey: "batch.invalid" },
+  "ERR-ART-023": { domain: "ART", severity: "error", summary: "测试报告自动生成的缺陷回归章节被手改", messageKey: "art.defectAutoTampered" },
 
   // ---------------------------------------------------------------- generic / reserved future codes
   "ERR-GEN-001": { domain: "GEN", severity: "error", summary: "通用校验错误（迁移期未标注码的遗留错误）", messageKey: "gen.unknown" },
