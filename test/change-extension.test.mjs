@@ -23,8 +23,10 @@ import * as service from "../lib/service/index.js";
 import { saveState } from "../lib/store.js";
 import { TEMPLATES, checklistForStage } from "../lib/constants.js";
 import { checkChangeImpact, validateArtifact } from "../lib/validation.js";
+import { seedTechStackConfirmation } from "./fixtures.mjs";
 
 const lead = { agent: "req-lead", sessionID: "ses_change_lead" };
+const clarifier = { agent: "req-clarifier", sessionID: "ses_change_clarifier" };
 const p1designer = { agent: "req-designer-p1", sessionID: "ses_change_p1" };
 const p2designer = { agent: "req-designer-p2", sessionID: "ses_change_p2" };
 const quality = { agent: "req-quality-reviewer", sessionID: "ses_change_quality" };
@@ -292,6 +294,7 @@ test("reviewSubmit rejects a simple-review checklist without SM-11 and accepts i
   });
   const id = /REQ-\d{8}-\d{3}/.exec(created)[0];
   await service.setMode(project, lead, { requirementId: id, action: "set", mode: "simple" });
+  await seedTechStackConfirmation(service, project, lead, clarifier, id);
   await service.artifactAction(project, p2designer, {
     requirementId: id,
     kind: "simple-design",

@@ -1,5 +1,11 @@
 import { existsSync } from "node:fs";
-import type { ArtifactKind, HotfixAuthorization, QuestionDisposition, RequirementState } from "../types.js";
+import type {
+  ArtifactKind,
+  ConfirmationRecord,
+  HotfixAuthorization,
+  QuestionDisposition,
+  RequirementState,
+} from "../types.js";
 import { ROLE, STAGE_META, AGENTS_MARKER, AGENTS_USER_START, AGENTS_USER_END } from "../constants.js";
 import { syncRequirementDocs } from "../docsync.js";
 import {
@@ -56,6 +62,29 @@ import {
 } from "../scope-binding.js";
 import { isWorkflowV2 } from "../workflow-version.js";
 import {
+  appendAnswer,
+  disposeQuestion,
+  validateQuestionDraft,
+  normalizeOptions,
+  validateQuestionsModel,
+} from "../question-model.js";
+import {
+  ConfirmationError,
+  confirmationTrustLabel,
+  finalizeConfirmation,
+  prepareConfirmation,
+  type PreparedConfirmation,
+} from "../confirmations.js";
+import { resolveHostQuestionsBridge } from "../host-confirmation.js";
+import {
+  currentPacket,
+  packetSummaryLine,
+  recordClarificationPacket,
+  supersedeCurrentPacket,
+} from "../clarification-packet.js";
+import { applyAssessmentToOpenChange, applyChangeInvalidationPlan } from "../change-impact.js";
+import { reportMismatch } from "../packet-change.js";
+import {
   extractUserRegions,
   replaceFirstUserRegion,
   stripAgentsUserRegion,
@@ -93,15 +122,14 @@ function parseHotfixAuthorization(content: string, state: RequirementState): Hot
   if (!confirmationId) return undefined;
   const confirmedBy = field(["确认人", "confirmedBy"]) ?? "";
   const confirmedAt = field(["确认时间", "confirmedAt", "时间"]) ?? "";
-  const sourceText = field(["来源", "source"]) ?? "";
-  const source: HotfixAuthorization["source"] =
-    /主控代录|lead-attested/i.test(sourceText) ? "lead-attested" : "plugin-ask";
   const questionId = field(["确认问题", "questionId", "question"]);
+  // J2: the text of the note can never mint a host-ui-answered credential by itself. A matching
+  // plugin-issued ConfirmationRecord is linked below; otherwise it is recorded as lead-attested.
   return {
     confirmationId,
-    source,
-    trustLevel: source === "plugin-ask" ? "host-ui-answered" : "lead-attested",
-    confirmedBy: confirmedBy || (source === "plugin-ask" ? "UI 客户端（身份未验证）" : ""),
+    source: "lead-attested",
+    trustLevel: "lead-attested",
+    confirmedBy,
     confirmedAt: confirmedAt || nowIso(),
     ...(questionId ? { questionId } : {}),
   };
@@ -126,12 +154,46 @@ function writeTraceability(state: RequirementState): void {
 
 export async function questionAction(
   controlDir: string,
-  context: { agent: string; sessionID: string },
+  context: {
+    agent: string;
+    sessionID: string;
+    hostQuestions?: {
+      probe(): { available: boolean; reason?: string };
+      ask(input: {
+        questions: Array<{
+          id: string;
+          header?: string;
+          question: string;
+          options?: Array<{ label: string; description?: string }>;
+          multiSelect?: boolean;
+        }>;
+        agent?: unknown;
+        signal?: AbortSignal;
+        callId?: string;
+      }): Promise<{ answers: Array<{ id: string; selected: string[]; custom?: string }> }>;
+    };
+    callId?: string;
+  },
   input: {
     action: "add" | "answer" | "dispose";
     requirementId?: string;
-    questions?: Array<{ text: string; why?: string; blocking?: boolean }>;
-    answers?: Array<{ questionId: string; answer: string }>;
+    questions?: Array<{
+      text: string;
+      why?: string;
+      blocking?: boolean;
+      kind?: "general" | "tech-stack" | "scope" | "acceptance";
+      options?: Array<{ optionId?: string; label?: string; rationale?: string }>;
+      recommendedOptionId?: string;
+      recommendedReason?: string;
+      semantic?: boolean;
+    }>;
+    answers?: Array<{
+      questionId: string;
+      answer: string;
+      optionId?: string;
+      confirmedBy?: string;
+      confirmationId?: string;
+    }>;
     questionId?: string;
     disposition?: QuestionDisposition;
     note?: string;
@@ -179,12 +241,13 @@ export async function questionAction(
         if (disposition === "superseded" && !/\bQ-\d{3}\b/.test(note)) {
           throw new Error("[ERR-CLAR-051] superseded 处置的说明必须指出替代问题 ID（Q-NNN）。");
         }
-        question.disposition = disposition;
-        question.dispositionNote = note;
-        question.dispositionBy = context.agent;
-        question.dispositionAt = nowIso();
-        question.dispositionRefs = refs;
-        if (input.confirmedBy?.trim()) question.dispositionConfirmedBy = input.confirmedBy.trim();
+        disposeQuestion(question, {
+          disposition,
+          refs,
+          note,
+          by: context.agent,
+          confirmedBy: input.confirmedBy,
+        });
         state.questionsRevision = (state.questionsRevision ?? 0) + 1;
         writeQa(state);
         return `已登记问题 ${question.id} 的处置：${disposition}（questionsRevision=${state.questionsRevision}）。`;
@@ -192,28 +255,64 @@ export async function questionAction(
     );
   }
   if (input.action === "add") {
-    assertRole(context, [ROLE.clarifier]);
+    // Simple mode lets the merged-design author register a question directly (no clarifier round
+    // trip); the lead still owns the answer step.
+    const allowed = isWorkflowV2(await loadState(controlDir, id))
+      ? [ROLE.clarifier, ROLE.lead, ROLE.designerP2]
+      : [ROLE.clarifier];
+    assertRole(context, allowed);
     return withState(
       controlDir,
       id,
       { actor: context.agent, action: "clarification.questions.add" },
       (state) => {
-        // Simple mode owns no clarifying stage, so a question raised while the merged design is
-        // being written must also be recordable there (otherwise it could never be asked).
-        assertStage(state, ["clarifying", "clarification_review", "simple_design"]);
+        if (context.agent === ROLE.designerP2) {
+          assertStage(state, ["simple_design", "simple_review"]);
+          if ((state.mode ?? "standard") !== "simple") {
+            throw new Error("只有简易模式（simple）的设计人可以登记补充澄清问题。");
+          }
+        } else {
+          // Simple mode owns no clarifying stage, so a question raised while the merged design is
+          // being written must also be recordable there (otherwise it could never be asked).
+          assertStage(state, [
+            "clarifying",
+            "clarification_review",
+            "simple_design",
+            "simple_review",
+          ]);
+        }
         const questions = input.questions ?? [];
         if (questions.length === 0) throw new Error("至少提供一个澄清问题。");
         const addedIds: string[] = [];
         for (const question of questions) {
-          if (!question.text?.trim()) throw new Error("澄清问题不能为空。");
+          const errors = validateQuestionDraft(question, { requireTechOptions: isWorkflowV2(state) });
+          if (errors.length > 0) throw new Error(errors.join("\n"));
           const newId = nextQuestionId(state);
           addedIds.push(newId);
+          const options = normalizeOptions(
+            (question.options ?? []).map((option) => ({
+              optionId: String(option.optionId ?? "").trim(),
+              label: String(option.label ?? "").trim(),
+              ...(option.rationale ? { rationale: option.rationale.trim() } : {}),
+            })),
+          );
           state.questions.push({
             id: newId,
             text: question.text.trim(),
             why: question.why?.trim(),
+            ...(question.kind ? { kind: question.kind } : {}),
             blocking: question.blocking !== false,
             status: "open",
+            revision: 1,
+            ...(options ? { options } : {}),
+            ...(question.recommendedOptionId
+              ? { recommendedOptionId: question.recommendedOptionId.trim() }
+              : {}),
+            ...(question.recommendedReason
+              ? { recommendedReason: question.recommendedReason.trim() }
+              : {}),
+            ...(question.semantic !== undefined ? { semantic: question.semantic } : {}),
+            answerHistory: [],
           });
         }
         state.questionsRevision = (state.questionsRevision ?? 0) + questions.length;
@@ -233,6 +332,27 @@ export async function questionAction(
   }
 
   assertRole(context, [ROLE.lead]);
+  const answers = input.answers ?? [];
+  if (answers.length === 0) throw new Error("至少提供一条回答。");
+  // Prepare confirmations before taking the lock: the Host ask (when a bridge is injected) is
+  // awaited outside the state lock; fallback is explicitly lead-attested.
+  const entry = loadState(controlDir, id);
+  assertLeadSession(entry, context);
+  const pendingAnswers: PreparedConfirmation[] = [];
+  for (const item of answers) {
+    const question = entry.questions.find((entryQuestion) => entryQuestion.id === item.questionId);
+    if (!question) throw new Error(`澄清问题不存在：${item.questionId}`);
+    const pending = await prepareConfirmation(entry, context, {
+      kind: "question-answer",
+      target: { type: "question", ref: item.questionId },
+      questionId: item.questionId,
+      summary: `回答 ${item.questionId}：${question.text}`,
+      answer: item.answer,
+      confirmedBy: item.confirmedBy ?? input.confirmedBy ?? entry.proposer,
+      ...(item.confirmationId ? { confirmationId: item.confirmationId } : {}),
+    });
+    pendingAnswers.push(pending);
+  }
   return withState(
     controlDir,
     id,
@@ -247,42 +367,46 @@ export async function questionAction(
         "simple_design",
         "simple_review",
       ]);
-      const answers = input.answers ?? [];
-      if (answers.length === 0) throw new Error("至少提供一条回答。");
       const ambiguous = /随便|都行|你定|你们定|按你说的|不知道|不确定|无所谓|看情况/;
       const answeredIds: string[] = [];
-      for (const item of answers) {
-        const question = state.questions.find((entry) => entry.id === item.questionId);
+      const trustNotes: string[] = [];
+      for (let index = 0; index < answers.length; index += 1) {
+        const item = answers[index];
+        const pending = pendingAnswers[index];
+        const question = state.questions.find((entryQuestion) => entryQuestion.id === item.questionId);
         if (!question) throw new Error(`澄清问题不存在：${item.questionId}`);
-        const answer = item.answer?.trim();
-        if (!answer) throw new Error(`问题 ${item.questionId} 的回答不能为空。`);
-        if (ambiguous.test(answer)) {
+        const record = finalizeConfirmation(state, context, pending, `question:${question.id}`);
+        const answerText = (record.answer || item.answer || "").trim();
+        if (!answerText) throw new Error(`问题 ${item.questionId} 的回答不能为空。`);
+        if (ambiguous.test(answerText)) {
           throw new Error(
-            `问题 ${item.questionId} 的回答“${answer}”仍然模糊，请向需求提出人追问具体结论。`,
+            `问题 ${item.questionId} 的回答“${answerText}”仍然模糊，请向需求提出人追问具体结论。`,
           );
         }
-        question.status = "answered";
-        question.answer = answer;
-        question.answeredAt = nowIso();
-        // A re-answer invalidates any previous disposition and requires re-disposition.
-        question.disposition = undefined;
-        question.dispositionNote = undefined;
-        question.dispositionBy = undefined;
-        question.dispositionConfirmedBy = undefined;
-        question.dispositionAt = undefined;
-        question.dispositionRefs = undefined;
+        appendAnswer(state, question, {
+          answer: answerText,
+          answeredBy: record.confirmedBy,
+          recordedBy: context.agent,
+          source: record.source === "plugin-ask" ? "plugin-ask" : "lead-recorded",
+          confirmationId: record.confirmationId,
+          optionId: item.optionId,
+          at: record.answeredAt,
+        });
+        trustNotes.push(`${question.id}：${record.source === "plugin-ask" ? "host-ui-answered（不验证回答者身份）" : "主控代录（lead-attested，非独立真人证明）"}`);
         answeredIds.push(question.id);
       }
-      state.questionsRevision = (state.questionsRevision ?? 0) + answers.length;
       invalidateScopeForQuestions(state, answeredIds, "question-answered");
       const open = state.questions.filter(
         (question) => question.blocking && question.status === "open",
       );
+      const modelErrors = validateQuestionsModel(state);
+      if (modelErrors.length > 0) throw new Error(modelErrors.join("\n"));
       writeQa(state);
       const simpleStage = state.stage === "simple_design" || state.stage === "simple_review";
       const stale = state.scope.pendingQuestionChanges ?? [];
       return [
         `已记录 ${answers.length} 条回答。`,
+        `- 确认来源：${trustNotes.join("；")}`,
         `剩余未回答阻塞问题：${open.length}`,
         `问题集版本 questionsRevision=${state.questionsRevision ?? 0}`,
         stale.length
@@ -302,7 +426,26 @@ export async function questionAction(
 
 export async function confirmScope(
   controlDir: string,
-  context: { agent: string; sessionID: string },
+  context: {
+    agent: string;
+    sessionID: string;
+    hostQuestions?: {
+      probe(): { available: boolean; reason?: string };
+      ask(input: {
+        questions: Array<{
+          id: string;
+          header?: string;
+          question: string;
+          options?: Array<{ label: string; description?: string }>;
+          multiSelect?: boolean;
+        }>;
+        agent?: unknown;
+        signal?: AbortSignal;
+        callId?: string;
+      }): Promise<{ answers: Array<{ id: string; selected: string[]; custom?: string }> }>;
+    };
+    callId?: string;
+  },
   input: {
     requirementId?: string;
     confirmedBy?: string;
@@ -314,6 +457,18 @@ export async function confirmScope(
 ): Promise<string> {
   assertRole(context, [ROLE.lead]);
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
+  const entry = loadState(controlDir, id);
+  assertLeadSession(entry, context);
+  assertStage(entry, ["clarifying", "clarification_review"]);
+  const pendingConfirmation = await prepareConfirmation(entry, context, {
+    kind: "scope",
+    target: { type: "scope", ref: id },
+    highRisk: true,
+    summary: `范围冻结确认（需求 ${id}）`,
+    answer: input.note ?? "确认范围冻结",
+    confirmedBy: input.confirmedBy?.trim() || entry.proposer,
+    ...(input.confirmationId?.trim() ? { confirmationId: input.confirmationId.trim() } : {}),
+  });
   return withState(
     controlDir,
     id,
@@ -337,16 +492,20 @@ export async function confirmScope(
       if (clarificationCheck.errors.length > 0) {
         throw new Error(`澄清件未通过校验：\n${formatValidation(clarificationCheck)}`);
       }
-      const feasibilityCheck = validateFeasibility(feasibility);
+      const v2 = isWorkflowV2(state);
+      const feasibilityCheck = validateFeasibility(feasibility, { v2 });
       if (feasibilityCheck.errors.length > 0) {
         throw new Error(`可行性文件未通过校验：\n${formatValidation(feasibilityCheck)}`);
       }
-      const v2 = isWorkflowV2(state);
       const pendingBlockers = pendingQuestionDispositionBlockers(state, clarification);
       if (v2 && pendingBlockers.length > 0) {
         throw new Error(
           `冻结后的问题变更尚未全部处置，不能重新冻结范围：\n- ${pendingBlockers.join("\n- ")}`,
         );
+      }
+      const modelErrors = validateQuestionsModel(state);
+      if (v2 && modelErrors.length > 0) {
+        throw new Error(`问题模型非法，不能冻结范围：\n- ${modelErrors.join("\n- ")}`);
       }
       const data = clarificationCheck.data as
         | { requirements?: string[] }
@@ -379,6 +538,9 @@ export async function confirmScope(
             : "有条件可行的前置条件尚未被需求提出人接受。",
         );
       }
+      // J2: consume/prepare the one-time confirmation record (host-ui-answered when the Host UI
+      // bridge answered, otherwise explicitly lead-attested).
+      const record = finalizeConfirmation(state, context, pendingConfirmation, `scope:${id}`);
       const hash = artifactHash(state, "clarification");
       if (!hash) throw new Error("无法计算澄清件哈希。");
       const hashes = computeFeasibilityHashes(feasibility);
@@ -399,16 +561,74 @@ export async function confirmScope(
               (previousScope.feasibilityConditionsAccepted === true && !conditionsChanged && previousScope.frozen === true)
             : true,
         ...(verdict === "conditional" ? { conditionsConfirmedAt: confirmedAt } : {}),
-        ...(input.confirmationId?.trim() ? { confirmationId: input.confirmationId.trim() } : {}),
+        confirmationId: record.confirmationId,
+        confirmationSource: record.source,
+        confirmationTrust: record.trustLevel,
         ...(input.conditionsConfirmationId?.trim()
           ? { conditionsConfirmationId: input.conditionsConfirmationId.trim() }
-          : {}),
+          : verdict === "conditional"
+            ? { conditionsConfirmationId: record.confirmationId }
+            : {}),
       };
       state.feasibility = {
         verdict,
         conditions,
         confirmedByReviewer: false,
       };
+      // K2/K11: compile and freeze the clarification packet (single facts source).
+      let packetResult:
+        | ReturnType<typeof recordClarificationPacket>
+        | undefined;
+      let packetNote = "";
+      let changeLine = "";
+      try {
+        packetResult = recordClarificationPacket(state, {
+          clarificationMd: clarification,
+          feasibilityMd: feasibility,
+          frozenBy: context.agent,
+          at: confirmedAt,
+          ...(state.changes.some((change) => change.status === "open")
+            ? {
+                reported: {
+                  source: "cr-impact" as const,
+                  value: state.changes.find((change) => change.status === "open")?.reportedImpact,
+                },
+              }
+            : {}),
+        });
+        packetNote = `冻结澄清包：packetVersion=v${packetResult.record.packetVersion} semanticHash=${packetResult.record.semanticHash.slice(0, 12)} packetHash=${packetResult.record.packetHash.slice(0, 12)}`;
+        if (packetResult.assessment) {
+          const assessment = packetResult.assessment;
+          const openChange = state.changes.find((change) => change.status === "open");
+          const mismatch = reportMismatch(assessment);
+          if (openChange) {
+            const outcome = applyAssessmentToOpenChange(state, assessment, { at: confirmedAt });
+            changeLine = `变更分类：${assessment.changeClass}（domains=${assessment.domains.join("、") || "无"}，impactClass=${assessment.impactClass}${assessment.ambiguous ? "，ambiguous" : ""}）；受影响清单：${assessment.changedPaths.slice(0, 8).join("、") || "无"}；失效：交付件 ${outcome.applied.supersededArtifacts.map((item) => `${item.kind}@v${item.version}`).join("、") || "无"}，评审 ${outcome.applied.supersededReviewRounds.map((item) => `${item.stage}@r${item.round}`).join("、") || "无"}`;
+          } else {
+            changeLine = `变更分类：${assessment.changeClass}（domains=${assessment.domains.join("、") || "无"}，impactClass=${assessment.impactClass}）`;
+            if (
+              assessment.changeClass === "semantic" &&
+              assessment.domains.some((domain) => domain !== "questions")
+            ) {
+              // Packet changed semantically outside a CR: invalidate the planned downstream items.
+              const applied = applyChangeInvalidationPlan(
+                state,
+                assessment.invalidation,
+                `packet-v${packetResult.record.packetVersion}`,
+                confirmedAt,
+              );
+              changeLine += `；语义失效：交付件 ${applied.supersededArtifacts.map((item) => `${item.kind}@v${item.version}`).join("、") || "无"}，评审 ${applied.supersededReviewRounds.map((item) => `${item.stage}@r${item.round}`).join("、") || "无"}`;
+            }
+          }
+          if (mismatch) changeLine += `\n- [ERR-CLAR-066] ${mismatch.message}`;
+        }
+      } catch (error) {
+        if (v2 && error instanceof Error && /^\[ERR-CLAR-/.test(error.message)) {
+          throw error;
+        }
+        if (v2) throw error;
+        packetNote = `警告：旧需求无法编译结构化澄清包（${(error as Error).message}）；按 legacy 保守规则兼容。`;
+      }
       writeGenerated(
         state.controlDir,
         state.id,
@@ -423,6 +643,13 @@ export async function confirmScope(
             feasibilityHash: hashes.feasibilityHash,
             conditionsHash: hashes.conditionsHash,
             questionsRevision,
+            packetVersion: state.scope.packetVersion,
+            packetSemanticHash: state.scope.packetSemanticHash,
+            packetHash: state.scope.packetHash,
+            confirmationId: state.scope.confirmationId,
+            confirmationSource: state.scope.confirmationSource,
+            confirmationTrust: state.scope.confirmationTrust,
+            confirmationLabel: confirmationTrustLabel(record),
             pendingQuestionDispositions: (previousScope.pendingQuestionChanges ?? []).map((qid) => {
               const question = state.questions.find((item) => item.id === qid);
               return {
@@ -444,8 +671,13 @@ export async function confirmScope(
         `澄清件哈希：${hash.slice(0, 16)}`,
         `可行性：${verdict}（feasibilityHash=${hashes.feasibilityHash.slice(0, 12)}，conditionsHash=${hashes.conditionsHash.slice(0, 12)}）`,
         `问题集版本：questionsRevision=${questionsRevision}`,
+        `确认记录：${confirmationTrustLabel(record)}${record.highRisk ? "；高风险动作未获 Host UI 确认时计入 GA 残余风险" : ""}`,
+        packetNote,
+        changeLine,
         "下一步：主控调用 req_advance 进入澄清评审。",
-      ].join("\n");
+      ]
+        .filter(Boolean)
+        .join("\n");
     },
   );
 }
@@ -767,11 +999,58 @@ export async function artifactAction(
         }
         if (input.kind === "hotfix-note") {
           const authorization = parseHotfixAuthorization(content, current);
-          if (authorization) current.hotfixAuthorization = authorization;
+          if (authorization) {
+            const records = current.confirmations ?? [];
+            const cited = records.find(
+              (record) => record.confirmationId === authorization.confirmationId,
+            );
+            if (cited && cited.kind === "hotfix-authorization" && cited.target.ref === current.id) {
+              current.hotfixAuthorization = {
+                confirmationId: cited.confirmationId,
+                source: cited.source === "plugin-ask" ? "plugin-ask" : "lead-attested",
+                trustLevel: cited.trustLevel,
+                confirmedBy: cited.confirmedBy,
+                confirmedAt: cited.answeredAt,
+                ...(cited.questionId ? { questionId: cited.questionId } : {}),
+              };
+            } else {
+              // The cited id is not a plugin-issued record: record an explicit lead-attested
+              // confirmation (never claimed as host-ui-answered) and keep the raw id in the note.
+              const pending = {
+                mode: "lead" as const,
+                kind: "hotfix-authorization" as const,
+                target: { type: "hotfix" as const, ref: current.id },
+                highRisk: true,
+                summary: `热修授权（hotfix-note 记录）`,
+                questionDigest: "",
+                stateDigest: "",
+                nonce: "",
+                answer: `热修授权 ${current.id}`,
+                confirmedBy: authorization.confirmedBy?.trim() || current.proposer,
+                answeredAt: authorization.confirmedAt || nowIso(),
+                identityVerified: false as const,
+                note: `hotfix-note 提供的 confirmationId=${authorization.confirmationId} 未命中插件签发记录，已按主控代录（lead-attested）降级记录并计入 GA 残余风险`,
+              };
+              const record = finalizeConfirmation(current, context, pending, `hotfix:${current.id}`);
+              current.hotfixAuthorization = {
+                confirmationId: record.confirmationId,
+                source: "lead-attested",
+                trustLevel: "lead-attested",
+                confirmedBy: record.confirmedBy,
+                confirmedAt: record.answeredAt,
+                ...(authorization.questionId ? { questionId: authorization.questionId } : {}),
+              };
+            }
+          }
         }
         const parsedBlock = parseStructuredArtifact(content, input.kind);
         const marker = parseGeneratedMarkers(content)[0];
         const version = allocateArtifactVersion(current, input.kind);
+        if (input.kind === "simple-design" && isWorkflowV2(current) && current.clarificationPacket) {
+          const activePacket = currentPacket(current);
+          if (activePacket) supersedeCurrentPacket(current, `simple-design-v${version}`, nowIso());
+        }
+        const activePacket = currentPacket(current);
         const record = {
           kind: input.kind,
           path: written.path,
@@ -787,6 +1066,13 @@ export async function artifactAction(
                   schemaVersion: marker.schemaVersion,
                   semanticHash: marker.semanticHash,
                 },
+              }
+            : {}),
+          ...(activePacket
+            ? {
+                inputPacketVersion: activePacket.packetVersion,
+                inputSemanticHash: activePacket.semanticHash,
+                packetVersion: activePacket.packetVersion,
               }
             : {}),
         };
@@ -836,6 +1122,9 @@ export async function artifactAction(
           ? `- 阶段已变化：${entryStage} → ${current.stage}（已按当前阶段重新校验）`
           : "",
         feasibilityStaleNote ? `- ${feasibilityStaleNote}` : "",
+        isWorkflowV2(current)
+          ? `- 澄清包：${packetSummaryLine(current)}`
+          : "",
         input.kind === "agents-guide" && input.overwrite === "replace"
           ? "- 已按 overwrite=replace 显式覆盖 AGENTS.md（事件已记录）。"
           : "",

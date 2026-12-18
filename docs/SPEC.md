@@ -959,3 +959,28 @@ label（规范化后全等，≥2 字符）或完整通配项 `*`/`全部`。提
   `commandTimeoutMs`、输出截断（8MB）；插件不向评审人提供任意文件读取；状态锁等存储文件的写入限于 `controlDir`。
 - **配置校验**：`CONFIG_DEFAULTS.redactPatterns` 非法正则、`stateLockTimeoutMs`/`stateLockStaleMs` 等在 `apply()` 时校验/应用；
   `req_config` 非法槽位/格式/可执行工具不可解析直接拒绝。
+
+## 第 2B-2 组补充规范（TODO 66/68/69/74/77）
+
+### 冻结澄清包与语义变化分类（K2/K11）
+- 事实源优先级：冻结 `ClarificationPacket`（`clarification-packet.json`，state.clarificationPacket.history 记录版本/摘要/变更评估） > 澄清件/简易设计原文；`qa.md` 仅审计证据，下游 brief/材料展示 packet 版本、语义摘要与最近变更分类。版本记录字段：`packetVersion/packetHash/semanticHash/clarificationHash/feasibilityHash/conditionsHash/questionsRevision/frozenBy/frozenAt/previousPacketVersion/previousSemanticHash/changeClass/changeAssessment/supersededAt/supersededBy`。
+- 编译校验：每个阻塞已答问题必须有 `disposition`；`incorporated` 的 `dispositionRefs` 必须解析到冻结件 REQ/章节（ERR-CLAR-064）；`no-impact` 需 ≥10 字理由与确认人；`superseded` 需指向已回答替代问题；`unresolved` 非空 v2 不能冻结（ERR-CLAR-060）。
+- 变化分类：`wording-format`（语义模型规范化后完全一致）仅产生新 packetVersion/packetHash/审计/文档导出更新，不使设计/代码评审/测试计划/测试代码/验证证据失效；`semantic` 输出 domains/changedPaths/affectedReqIds/invalidation（`INVALIDATION_MATRIX` 单一来源）按域最小失效；`other`/歧义/legacy 无结构化模型 → conservative-full（全量失效）；自报 `impact=wording` 与结构化 diff 不一致自动升级 `effectiveImpact=scope` 并输出 ERR-CLAR-066；确认降级只允许人工确认路径（预留 ConfirmationRecord/ESC 接受 `packet-change:wording:<PCA-ID>`）。
+- CR：有结构化 packet 时 open 只标当前 packet superseded、scope 解冻并记录 `reportedImpact`/`resumeStage=原阶段`，实际失效在重新冻结/简易评审批准新 packet 时按评估应用；wording-format 关闭后回到变更前阶段；semantic 关闭后回到最早失效阶段；legacy/无 packet 保守旧规则（open 即失效下游）并告警。
+
+### 确认链与来源绑定（J2/J3/K5/K8）
+- `ConfirmationRecord` 信任档位：`plugin-ask → host-ui-answered`（Host 中介 UI 回答，不验证回答者身份，identityVerified 恒 false）；`lead-recorded → lead-attested`（主控代录、非独立真人证明）。一次性 `confirmationId` 由插件签发，客户端传入的 `confirmationId` 只作消费引用；不存在/已用/过期/target 不符/摘要或 state 版本不符/非插件签发一律 ERR-CONF-002/005。`requireHost=true` 时无 Host 能力/无回答者/ask 失败 ERR-CONF-004/007（普通动作 ERR-CONF-001/004）。
+- `req_scope_confirm`/`req_escalate(resolve)`/热修授权/缺陷第二判断写 ConfirmationRecord 与 trustLevel；高风险项未经 Host UI 确认时以 lead-attested 显式记录并进入 GA「未独立验证的高风险接受项」/残余风险，展示不得宣称强身份验证；`leadSessionID` 仅路由。
+- Question v2：`kind/options/recommendedOptionId/recommendedReason/revision/answerHistory/answeredBy/selectedOptionId/confirmationId`；回答追加不覆盖；再次回答清除旧 disposition；技术栈问题（kind=tech-stack 或文本含技术栈）v2 必须 2–4 选项+推荐项+理由；`req_question(add)` 允许 clarifier/lead 及简易模式 simple_design/simple_review 的 designer-p2。
+- 技术栈 v2：章节字段 技术栈/确认项/确认问题(Q-NNN)/确认人/确认时间（可选 confirmationId）；Q 必须存在、已回答、为技术栈问题；存在插件确认记录、确认人一致、确认项与回答选项一致；否则 ERR-CLAR-040/041/042。验收口径语义 v2：新增「来源（提出人/既有契约/评审接受）」「来源凭证」列；proposer 需 Q-NNN（已答且 disposition incorporated/no-impact）或 CONF-NNN；existing-contract 需 文件#符号/IF-xxx/契约项/REQ-xxx；reviewer 需评审阶段+round 或 F-/ESC-xxx；缺失/非法/作者推导未接受 ERR-CLAR-075。
+
+### 澄清语义硬化（K6/K7/K10）
+- v2 角度覆盖表必须 14 行齐全、每行有结论或「不适用：≥6 字符理由」；逐角度不做项表必须 14 行、具体不做项或「不适用：理由」；缺表/缺行/占位/过短 error ERR-CLAR-074（legacy 仍 warning）。相关维度（主流程、异常、数据、集成、权限、兼容、部署、性能、界面由需求/原型/技术栈派生）只写不适用/占位 error ERR-CLAR-078。
+- 可行性 v2：`结论枚举：feasible|conditional|not_feasible`（或 `结论：可行/有条件可行/不可行` 独立行）严格枚举，缺失 ERR-CLAR-071；否定句按枚举优先、回退去除否定短语不误判；依据 ≥30 字符且含可核查要素、风险与应对 ≥20 字符且含应对/缓解/降级/回退/验证 → ERR-CLAR-072；conditional 每条前置条件须含 `完成标准：`/`验收：` → ERR-CLAR-073，并在 confirmScope/条件接受记录确认。
+- v2 取消候选≥8/范围外≥5/NFR≥8 行≥6 类至少一适用等固定数量门槛（零适用允许）；legacy 保留旧规则与旧输出。质量度量（`src/clarification-quality.ts`）：openSemanticQuestions/unincorporatedAnswers/postFreezeChanges/downstreamStructuralFindings/clarificationRounds，仅展示与复查提示（零未决语义+后续结构 finding≥2）不新增硬门禁。
+
+### GA 分析证据与材料摘要（J5/J6）
+- `req_improvement(action="fail")`：`failureKind`∈analyst-unavailable/analyst-failed/timeout/validation-failed/other；`errorDetail`≥10 字符非占位已脱敏；须存在 analyst 失败/空/提交尝试记录，或 analyst 已完整读取 GA 材料且提供 `attemptedAt`（记 lead-recorded 尝试）；否则 ERR-GA-001。`failed_recorded` 写 `failure{kind,error,recordedBy,at,confirmationId?}`/materialDigest/attempts/fallbackPending。
+- analyst `submit`：锁内重建材料 + digest 复核（ERR-REV-060，GA 分析强制并需 materialVersion，缺 ERR-REV-062）；空列表需 `rationale`≥10 字符且绑定投递 digest（ERR-GA-002），写 `noFindingsBasis{rationale,materialDigest,materialVersion}`；每条尝试（submitted/empty/failed）append-only 写入 `gaAnalysisAttempts`，失败在抛错前持久化；fallback 目录写入时 `fallbackPending/fallbackItemIds`。
+- GA 文档：`## GA 通用改进分析` 输出 status（completed/failed_recorded）、尝试次数、提交时间、failure 类型/错误/记录、无改进项判断依据与素材摘要、改进项、fallback 待入正式索引；failed_recorded 且无条目时「通用改进项」节写“分析未完成（failed_recorded）”；输出未独立验证的高风险接受项/残余风险；v2 `deliverGa` 校验 ERR-GA-003，`ga_analysis` 门禁校验 ERR-GA-004。
+- 材料版本：`ReviewInputDelivery.materialVersion`（`packetVersion:questionsRevision:digest[:12]`）、`packetVersion`、`questionsRevision`；`assertReviewInput` 普通评审保留 artifactHash 并校验 digest，GA 分析强制 digest 且要求 materialVersion；材料变化（qa.md/接受豁免/观察/已有改进项/澄清包/交付件）→ 旧页失效需重新从 part 0 取；页宽（pageChars）仍固定不可中途修改。

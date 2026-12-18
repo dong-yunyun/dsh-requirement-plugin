@@ -32,6 +32,9 @@ export interface AcceptanceSemanticsRow {
   boundary: string;
   counterexample: string;
   thresholdOwner: string;
+  /** K8: acceptance-semantics provenance (proposer / existing-contract / reviewer) + credential. */
+  source?: string;
+  sourceRef?: string;
 }
 
 export interface ConstraintRow {
@@ -150,6 +153,10 @@ export interface ClarificationPayload {
     summary: string;
     confirmedBy?: string;
     confirmedAt?: string;
+    /** J3: answered question + selected option + plugin confirmation record (v2). */
+    questionId?: string;
+    optionId?: string;
+    confirmationId?: string;
   };
   prototype?: string;
   assumptions?: string[];

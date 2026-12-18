@@ -45,6 +45,8 @@ export const acceptanceSemantics = [
     boundary: "5和3返回2；非数字抛 TypeError",
     counterexample: "返回值不对或非数字不抛错判不通过",
     thresholdOwner: "阈值归属：单次调用",
+    source: "提出人",
+    sourceRef: "Q-001",
   },
 ];
 
@@ -61,6 +63,9 @@ export const techStack = {
   summary: "Python 3.11 标准库",
   confirmedBy: "需求提出人",
   confirmedAt: "2026-01-01",
+  questionId: "Q-001",
+  optionId: "OPT-A",
+  confirmationId: "conf-test-001",
 };
 
 export function clarificationPayload(overrides = {}) {
@@ -286,11 +291,74 @@ export function simpleDesignPayload(overrides = {}) {
 }
 
 export function v2State(overrides = {}) {
+  const now = "2026-01-01T00:00:00.000Z";
   return {
     mode: "standard",
     workflowVersion: 2,
     escalationRefMode: "structured",
     config: {},
+    questions: [
+      {
+        id: "Q-001",
+        text: "预期编码技术栈是什么？",
+        why: "技术栈必须由需求提出人确认",
+        kind: "tech-stack",
+        blocking: true,
+        status: "answered",
+        revision: 1,
+        options: [
+          { optionId: "OPT-A", label: "Python 3.11 标准库", rationale: "沿用现有技术栈" },
+          { optionId: "OPT-B", label: "Node.js 22", rationale: "备选运行时" },
+        ],
+        recommendedOptionId: "OPT-A",
+        recommendedReason: "沿用现有技术栈",
+        selectedOptionId: "OPT-A",
+        answer: "Python 3.11 标准库",
+        answeredAt: now,
+        answeredBy: "需求提出人",
+        confirmationId: "conf-test-001",
+        disposition: "incorporated",
+        dispositionRefs: ["REQ-001"],
+        dispositionBy: "req-lead",
+        dispositionAt: now,
+        answerHistory: [
+          {
+            answer: "Python 3.11 标准库",
+            answeredAt: now,
+            answeredBy: "需求提出人",
+            recordedBy: "req-lead",
+            source: "lead-recorded",
+            confirmationId: "conf-test-001",
+            questionRevision: 1,
+            optionId: "OPT-A",
+          },
+        ],
+      },
+    ],
+    confirmations: [
+      {
+        id: "CONF-001",
+        kind: "question-answer",
+        source: "lead-recorded",
+        trustLevel: "lead-attested",
+        confirmationId: "conf-test-001",
+        requirementId: "REQ-00000000-000",
+        questionId: "Q-001",
+        questionDigest: "q",
+        stateDigest: "s",
+        nonce: "n",
+        policyVersion: 1,
+        answer: "Python 3.11 标准库",
+        answerHash: "h",
+        answeredAt: now,
+        confirmedBy: "需求提出人",
+        recordedBy: "req-lead",
+        recordedAt: now,
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        target: { type: "question", ref: "Q-001" },
+        identityVerified: false,
+      },
+    ],
     changes: [],
     escalations: [],
     defects: [],

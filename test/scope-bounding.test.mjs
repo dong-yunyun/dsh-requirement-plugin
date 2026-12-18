@@ -24,7 +24,7 @@ import {
   validateP1,
   validateSimpleDesign,
 } from "../lib/validation.js";
-import { clarificationMd, feasibilityMd } from "./fixtures.mjs";
+import { clarificationMd, feasibilityMd, seedTechStackConfirmation } from "./fixtures.mjs";
 
 const lead = { agent: "req-lead", sessionID: "ses_scope_lead" };
 const clarifier = { agent: "req-clarifier", sessionID: "ses_scope_clarifier" };
@@ -91,6 +91,7 @@ async function toClarificationReview(project) {
     autoDrive: false,
   });
   const id = /REQ-\d{8}-\d{3}/.exec(created)[0];
+  await seedTechStackConfirmation(service, project, lead, clarifier, id);
   await service.artifactAction(project, clarifier, {
     requirementId: id,
     kind: "clarification",
@@ -399,6 +400,7 @@ test("review requires CL-14 and SM-10 (simple review accepts SM-10)", async () =
   });
   const id = /REQ-\d{8}-\d{3}/.exec(created)[0];
   await service.setMode(project, lead, { requirementId: id, action: "set", mode: "simple" });
+  await seedTechStackConfirmation(service, project, lead, clarifier, id);
   await service.artifactAction(project, p2designer, {
     requirementId: id,
     kind: "simple-design",

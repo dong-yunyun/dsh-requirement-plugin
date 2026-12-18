@@ -15,7 +15,7 @@ import path from 'node:path'
 import * as service from '../lib/service/index.js'
 import { loadState } from '../lib/store.js'
 import { PRESET_BY_ROLE, REVIEW_ROLES } from '../roles.js'
-import { clarificationMd, feasibilityMd } from './fixtures.mjs'
+import { clarificationMd, feasibilityMd, seedTechStackConfirmation } from './fixtures.mjs'
 
 const lead = { agent: 'req-lead', sessionID: 'ses_iso_lead' }
 const clarifier = { agent: 'req-clarifier', sessionID: 'ses_iso_clarifier' }
@@ -78,6 +78,7 @@ async function toClarificationReview(project, autoDrive = false) {
     autoDrive,
   })
   const id = /REQ-\d{8}-\d{3}/.exec(created)[0]
+  await seedTechStackConfirmation(service, project, lead, clarifier, id)
   await service.questionAction(project, clarifier, {
     action: 'add',
     requirementId: id,
@@ -86,7 +87,14 @@ async function toClarificationReview(project, autoDrive = false) {
   await service.questionAction(project, lead, {
     action: 'answer',
     requirementId: id,
-    answers: [{ questionId: 'Q-001', answer: '抛出 TypeError。' }],
+    answers: [{ questionId: 'Q-002', answer: '抛出 TypeError。' }],
+  })
+  await service.questionAction(project, lead, {
+    action: 'dispose',
+    requirementId: id,
+    questionId: 'Q-002',
+    disposition: 'incorporated',
+    refs: ['REQ-001'],
   })
   await service.artifactAction(project, clarifier, {
     requirementId: id,
@@ -181,6 +189,7 @@ test('the review material is only the designated local sources', () => {
       'state.json',
       'requirement.md',
       'qa.md',
+      'clarification-packet.json',
       'clarification.md',
       'feasibility.md',
       'docs/<需求ID>/',
@@ -391,10 +400,20 @@ test('the GA analyst gets a project-independent digest and must read it first', 
   assert.doesNotMatch(text, /REQ-\d{8}-\d{3}/)
   assert.match(text, /评审轮次与意见分布/)
 
+  await assert.rejects(
+    () =>
+      service.improvementAction(project, analyst, {
+        requirementId: id,
+        action: 'submit',
+        items: [],
+      }),
+    /ERR-GA-002/,
+  )
   const result = await service.improvementAction(project, analyst, {
     requirementId: id,
     action: 'submit',
     items: [],
+    rationale: '已逐条核对生命周期摘要与已有改进项清单，未发现与项目无关的可复用通用模式。',
   })
   assert.match(result, /未发现与项目无关的通用改进项/)
 })

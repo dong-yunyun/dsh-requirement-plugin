@@ -53,10 +53,21 @@ import {
 } from "../protocol-registry.js";
 import { nfrTableForState } from "../nfr-registry.js";
 import { redactSecrets } from "../redact.js";
+import type { HostQuestionsBridge } from "../host-confirmation.js";
+import { packetSummaryLine } from "../clarification-packet.js";
+import { clarificationQualityLines } from "../clarification-quality.js";
+import {
+  confirmationTrustLabel,
+  highRiskAcceptanceWithoutHost,
+} from "../confirmations.js";
 
 export interface ActorContext {
   agent: string;
   sessionID: string;
+  /** Injected Host userQuestions bridge (J2); absent in direct-service/legacy callers. */
+  hostQuestions?: HostQuestionsBridge;
+  /** Tool call id bound to the blocking Host question (`wait:{callId}`). */
+  callId?: string;
 }
 
 export function assertRole(context: ActorContext, allowed: Role[]): void {
@@ -182,6 +193,8 @@ export function statusText(state: RequirementState): string {
     `- 类型：${state.type}`,
     `- 执行模式：${state.mode === "simple" ? "简易（澄清+设计合并，统一评审）" : "标准（完整澄清+两阶段设计+双评审）"}（${state.mode ?? "standard"}）`,
     `- 流程版本：${isLegacyRequirement(state) ? "legacy（v1，旧规则兼容）" : "v2（当前规则）"}`,
+    `- 冻结澄清包：${packetSummaryLine(state)}`,
+    `- GA 分析：${state.gaAnalysis.status}（attempts=${state.gaAnalysis.attempts}${state.gaAnalysis.fallbackPending ? "，fallback 待入正式索引" : ""}）`,
     `- 阶段：${state.stage}（${STAGE_META[state.stage].label}）`,
     `- 状态：${state.status}`,
     `- 分支：${state.branch || "(未创建)"}`,
@@ -218,15 +231,32 @@ export function statusText(state: RequirementState): string {
     `- 未关闭缺陷：${defects.length}`,
     `- 未关闭变更：${state.changes.filter((change) => change.status === "open").length}`,
     `- 问题集版本：questionsRevision=${state.questionsRevision ?? 0}${state.scope.pendingQuestionChanges?.length ? `（冻结后待处置：${state.scope.pendingQuestionChanges.join("、")}）` : ""}${state.scope.staleReason ? `；范围失效原因：${state.scope.staleReason}` : ""}`,
+    ...clarificationQualityLines(state),
+    ...(state.scope.confirmationTrust
+      ? [
+          `- 范围确认信任档位：${state.scope.confirmationTrust === "host-ui-answered" ? "Host 中介 UI 回答（插件发起；不验证回答者身份）" : "主控代录、非独立真人证明"}（confirmationId=${state.scope.confirmationId ?? "（无）"}；leadSessionID 仅路由，不作授权凭证）`,
+        ]
+      : []),
+    ...(highRiskAcceptanceWithoutHost(state).length > 0
+      ? [
+          `- 未独立验证的高风险接受项（GA 残余风险）：${highRiskAcceptanceWithoutHost(state).map((item) => `${item.escalationId}:${item.item}（${item.trustLevel}）`).join("、")}`,
+        ]
+      : []),
     ...(state.escalations.length > 0
       ? [
           "",
           "## 升级与接受",
           ...state.escalations.map((escalation) => {
             const keys = effectiveAcceptedKeys(escalation);
+            const trust =
+              escalation.confirmationTrust === "host-ui-answered"
+                ? "Host 中介 UI 回答（不验证回答者身份）"
+                : escalation.confirmationTrust === "lead-attested"
+                  ? "主控代录、非独立真人证明"
+                  : "未记录强确认";
             return `- ${escalation.id}（${escalation.status}）：${escalation.topic}；接受项（原文）：${
               escalation.acceptedItems?.length ? escalation.acceptedItems.join("、") : "（无）"
-            }；接受项键（canonical）：${keys.length ? keys.join("、") : "（无）"}`;
+            }；接受项键（canonical）：${keys.length ? keys.join("、") : "（无）"}；信任档位：${trust}；confirmationId：${escalation.confirmationId ?? "（无）"}`;
           }),
         ]
       : []),
@@ -364,7 +394,8 @@ function relevantArtifacts(state: RequirementState, role: Role): string[] {
   }
   const all: Array<[string, string]> = [
     ["requirement.md", "原始需求"],
-    ["qa.md", "澄清问答"],
+    ["qa.md", "澄清问答（审计输入，非冻结事实）"],
+    ["clarification-packet.json", "冻结澄清包（唯一事实源）"],
     ["clarification.md", "澄清件"],
     ["feasibility.md", "可行性"],
     ["design-simple.md", "简易设计（澄清+设计合并）"],
@@ -380,23 +411,25 @@ function relevantArtifacts(state: RequirementState, role: Role): string[] {
   ];
   const includeAll = role === "req-lead";
   const roleFiles: Record<string, string[]> = {
-    "req-clarifier": ["requirement.md", "qa.md", "clarification.md", "feasibility.md"],
-    "req-quality-reviewer": ["requirement.md", "clarification.md", "feasibility.md", "qa.md", "design-simple.md"],
-    "req-designer-p1": ["clarification.md", "feasibility.md", "design-p1.md"],
-    "req-reviewer-p1": ["clarification.md", "feasibility.md", "design-p1.md"],
-    "req-designer-p2": ["clarification.md", "design-simple.md", "design-p1.md", "design-p2.md"],
-    "req-reviewer-p2": ["design-p1.md", "design-p2.md"],
+    "req-clarifier": ["requirement.md", "qa.md", "clarification.md", "feasibility.md", "clarification-packet.json"],
+    "req-quality-reviewer": ["requirement.md", "clarification.md", "feasibility.md", "qa.md", "design-simple.md", "clarification-packet.json"],
+    "req-designer-p1": ["clarification.md", "feasibility.md", "clarification-packet.json", "design-p1.md"],
+    "req-reviewer-p1": ["clarification.md", "feasibility.md", "clarification-packet.json", "design-p1.md"],
+    "req-designer-p2": ["clarification.md", "clarification-packet.json", "design-simple.md", "design-p1.md", "design-p2.md"],
+    "req-reviewer-p2": ["design-p1.md", "design-p2.md", "clarification-packet.json"],
     "req-developer": [
       "clarification.md",
+      "clarification-packet.json",
       "design-simple.md",
       "design-p1.md",
       "design-p2.md",
       "dev-report.md",
       "agents-guide.md",
     ],
-    "req-code-reviewer": ["design-simple.md", "design-p2.md", "dev-report.md", "agents-guide.md", "test-plan.md"],
+    "req-code-reviewer": ["design-simple.md", "design-p2.md", "clarification-packet.json", "dev-report.md", "agents-guide.md", "test-plan.md"],
     "req-tester": [
       "clarification.md",
+      "clarification-packet.json",
       "design-simple.md",
       "design-p1.md",
       "design-p2.md",
@@ -553,7 +586,14 @@ export function briefText(state: RequirementState, role: Role): string {
     instructions.push(
       "只做本角色产出，不越权修改其他交付件，不推进阶段。",
       "使用 req_artifact 提交交付件；校验失败按错误修正后重试。",
+      "冻结澄清包（clarification-packet.json）是下游唯一事实源：已答问题必须登记 disposition（incorporated 带 refs / no-impact 带理由与确认人 / superseded），答案必须落到澄清件或简易设计。",
+      "验收口径语义表在 v2 必须标注「来源」与「来源凭证」（提出人=Q-NNN/CONF-NNN；既有契约=文件#符号/IF-xxx/REQ-xxx；评审接受=评审阶段+round/F-/ESC-xxx）。",
     );
+    if (role === "req-designer-p2" && executionMode(state) === "simple") {
+      instructions.push(
+        "简易模式补问：技术栈/验收口径存在分歧或未记录时，可直接调用 req_question(action=\"add\") 登记阻塞问题（给出 2–4 个候选、推荐项与推荐理由），由主控向提出人提问并 req_question(action=\"answer\")；回答后更新 simple-design §1.1/§12 再提交，无需另调 clarifier。",
+      );
+    }
     if (role === "req-clarifier") {
       instructions.push(
         "提交澄清件前必须先问技术栈：把「预期编码技术栈」作为阻塞问题（req_question(action=\"add\")，由主控转达），给出 2–4 个候选 + 1 个推荐项 + 推荐理由，并把答复写入澄清件 §技术栈与运行环境（需求提出人确认）；不得自行替提出人决定。",
@@ -611,6 +651,8 @@ export function briefText(state: RequirementState, role: Role): string {
     `- 当前阶段：${stage}（${meta.label}）`,
     `- 执行模式：${state.mode === "simple" ? "简易（simple）" : "标准（standard）"}`,
     `- 流程版本：${isLegacyRequirement(state) ? "legacy（v1，旧规则兼容）" : "v2（当前规则）"}`,
+    `- 冻结澄清包：${packetSummaryLine(state)}`,
+    ...clarificationQualityLines(state),
     ...(blockedReasons.length ? [`- 等待真人：${blockedReasons.join("、")}`] : []),
     ...(legacyWarning ? [`- 警告：${legacyWarning}`] : []),
     ...protocolNotices.map((item) => `- 协议提示：${item}`),
@@ -665,13 +707,32 @@ export function qaMarkdown(state: RequirementState): string {
   const lines = [
     "# 澄清问答",
     "",
-    "| ID | 问题 | 为什么 | 是否阻塞 | 状态 | 回答 |",
-    "|---|---|---|---|---|---|",
+    "> 本文件是审计证据；下游设计/开发/测试以冻结澄清包（clarification-packet.json）为唯一事实源。",
+    "",
+    "| ID | 问题 | 为什么 | 是否阻塞 | 版本 | 状态 | 回答 | 回答人 | 确认来源 | 处置 | 处置落点 |",
+    "|---|---|---|---|---|---|---|---|---|---|---|",
   ];
   for (const question of state.questions) {
+    const latest = question.answerHistory?.at(-1);
+    const options = (question.options ?? [])
+      .map((option) => `${option.optionId}=${option.label}${option.optionId === question.recommendedOptionId ? "（推荐）" : ""}`)
+      .join("；");
+    const text = options ? `${question.text}\n选项：${options}${question.recommendedReason ? `；推荐理由：${question.recommendedReason}` : ""}` : question.text;
     lines.push(
-      `| ${question.id} | ${escapeCell(question.text)} | ${escapeCell(question.why ?? "")} | ${question.blocking ? "是" : "否"} | ${question.status === "open" ? "未回答" : "已回答"} | ${escapeCell(question.answer ?? "")} |`,
+      `| ${question.id} | ${escapeCell(text)} | ${escapeCell(question.why ?? "")} | ${question.blocking ? "是" : "否"} | ${question.revision ?? 1} | ${question.status === "open" ? "未回答" : "已回答"} | ${escapeCell(question.answer ?? "")} | ${escapeCell(question.answeredBy ?? latest?.answeredBy ?? "")} | ${latest?.source === "plugin-ask" ? "Host 中介 UI 回答（插件发起，身份未验证）" : latest?.source ? "主控代录（lead-attested）" : "（无）"} | ${escapeCell(question.disposition ?? "未处置")} | ${escapeCell((question.dispositionRefs ?? []).join("、"))} |`,
     );
+    const history = question.answerHistory ?? [];
+    if (history.length > 1) {
+      lines.push(
+        `| ${question.id} | ↳ 回答历史 | | | | | ${history
+          .map(
+            (entry) =>
+              `${entry.answeredAt}：${entry.answer}（${entry.answeredBy || "-"}；${entry.source}${entry.confirmationId ? `；confirmationId=${entry.confirmationId}` : ""}${entry.optionId ? `；optionId=${entry.optionId}` : ""}）`,
+          )
+          .map(escapeCell)
+          .join("；")} | | | | |`,
+      );
+    }
   }
   lines.push("");
   return redactSecrets(lines.join("\n"));

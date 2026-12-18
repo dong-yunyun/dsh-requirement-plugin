@@ -121,25 +121,36 @@ export const clarificationMd = `# 需求澄清：增加减法函数
 | ANG-13 约束 | 不申请合规认证与额外预算 | 无外部合规要求 |
 | ANG-14 术语与歧义 | 不引入新术语与对外改名 | 沿用既有函数命名 |
 
-## 10. 范围冻结声明
+## 10. 技术栈与运行环境（需求提出人确认）
+
+- 技术栈：Node.js 22 标准库
+- 运行时版本：Node 22
+- 关键依赖：无新增依赖
+- 确认项：OPT-A
+- 确认问题：Q-001
+- 确认人：需求提出人
+- 确认时间：2026-12-18
+
+## 11. 范围冻结声明
 
 本澄清件经需求提出人确认后冻结；后续变更必须走 CR。
 
-## 11. 验收口径语义
+## 12. 验收口径语义
 
-| REQ | 判定入口 | 边界条件 | 反证条件 | 阈值归属 |
-|---|---|---|---|---|
-| REQ-001 | 调用 subtract(a, b) 检查返回值 | 输入 5 和 3 返回 2；非数字抛 TypeError | 返回值不是差值或非数字不抛错判不通过 | 阈值归属：单次调用 |
+| REQ | 判定入口 | 边界条件 | 反证条件 | 阈值归属 | 来源（提出人/既有契约/评审接受） | 来源凭证 |
+|---|---|---|---|---|---|---|
+| REQ-001 | 调用 subtract(a, b) 检查返回值 | 输入 5 和 3 返回 2；非数字抛 TypeError | 返回值不是差值或非数字不抛错判不通过 | 阈值归属：单次调用 | 提出人 | Q-001 |
 `;
 export const feasibilityMd = `# 可行性评估
 
 ## 1. 结论
 
-可行
+结论枚举：feasible
+结论：可行
 
 ## 2. 依据
 
-现有代码为纯函数，新增减法不引入外部依赖。
+现有实现为纯函数（src/index.js 无外部依赖），技术约束为当前 Node 运行时，新增减法只需复用现有模块导出方式，无新增资源依赖。
 
 ## 3. 前置条件
 
@@ -147,12 +158,57 @@ export const feasibilityMd = `# 可行性评估
 
 ## 4. 风险与应对
 
-风险：输入类型不符合预期；应对：抛出 TypeError。
+风险：输入类型不符合预期导致结果错误；应对：类型校验失败抛出 TypeError，并用单元测试覆盖错误分支验证。
 
 ## 5. 与现有系统的约束
 
 沿用现有模块导出方式。
 `;
+
+/**
+ * Seed the answered + disposed tech-stack question that the v2 clarification fixture references
+ * (Q-001, OPT-A). Uses the real service so the ConfirmationRecord (lead-attested) exists too.
+ */
+export async function seedTechStackConfirmation(service, project, lead, clarifier, id) {
+  await service.questionAction(project, clarifier, {
+    requirementId: id,
+    action: "add",
+    questions: [
+      {
+        text: "预期编码技术栈是什么？",
+        why: "技术栈必须由需求提出人确认，决定运行环境与依赖",
+        blocking: true,
+        kind: "tech-stack",
+        options: [
+          { optionId: "OPT-A", label: "Node.js 22 标准库", rationale: "沿用代码目录现有技术栈" },
+          { optionId: "OPT-B", label: "Python 3.11 标准库", rationale: "备选，需要新增运行时" },
+        ],
+        recommendedOptionId: "OPT-A",
+        recommendedReason: "沿用代码目录现有技术栈，无新增依赖",
+      },
+    ],
+  });
+  await service.questionAction(project, lead, {
+    requirementId: id,
+    action: "answer",
+    answers: [
+      {
+        questionId: "Q-001",
+        answer: "Node.js 22 标准库",
+        optionId: "OPT-A",
+        confirmedBy: "需求提出人",
+      },
+    ],
+  });
+  await service.questionAction(project, lead, {
+    requirementId: id,
+    action: "dispose",
+    questionId: "Q-001",
+    disposition: "incorporated",
+    refs: ["REQ-001"],
+  });
+  return "Q-001";
+}
 
 /**
  * A valid build & toolchain section (IMP-0045) with the caller's heading: §8 of a dev-report,

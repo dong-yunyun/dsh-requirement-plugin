@@ -84,6 +84,11 @@ export interface ArtifactRecord {
   schemaVersion?: number;
   /** Generation marker recorded when the plugin rendered the Markdown from payload data. */
   generated?: { schemaVersion: number; semanticHash: string };
+  /** Frozen clarification packet version consumed when this deliverable was submitted (v2). */
+  inputPacketVersion?: number;
+  /** Semantic hash of the frozen packet consumed when submitted (K11 binding). */
+  inputSemanticHash?: string;
+  packetVersion?: number;
   /** Append-only history (TODO 67): active records are the current entry; superseded stay archived. */
   status?: "active" | "superseded";
   supersededAt?: string;
@@ -92,14 +97,38 @@ export interface ArtifactRecord {
 
 export type QuestionDisposition = "incorporated" | "no-impact" | "superseded";
 
+export interface QuestionOption {
+  optionId: string;
+  label: string;
+  rationale?: string;
+}
+
+export interface QuestionAnswer {
+  answer: string;
+  answeredAt: string;
+  answeredBy: string;
+  recordedBy: string;
+  source: "plugin-ask" | "lead-recorded";
+  confirmationId?: string;
+  questionRevision: number;
+  optionId?: string;
+}
+
 export interface Question {
   id: string;
   text: string;
   why?: string;
+  kind?: "general" | "tech-stack" | "scope" | "acceptance";
   blocking: boolean;
   status: "open" | "answered";
+  revision?: number;
+  options?: QuestionOption[];
+  recommendedOptionId?: string;
+  recommendedReason?: string;
   answer?: string;
   answeredAt?: string;
+  answeredBy?: string;
+  selectedOptionId?: string;
   /** Structured disposition required when a question changes after scope freeze (TODO 73/K1). */
   disposition?: QuestionDisposition;
   dispositionNote?: string;
@@ -108,6 +137,215 @@ export interface Question {
   dispositionAt?: string;
   dispositionRefs?: string[];
   confirmationId?: string;
+  /** Append-only answer history (K5); `answer`/`answeredAt`/`answeredBy` are the latest projection. */
+  answerHistory?: QuestionAnswer[];
+  semantic?: boolean;
+}
+
+export type ConfirmationKind =
+  | "scope"
+  | "feasibility-conditions"
+  | "tech-stack"
+  | "question-answer"
+  | "escalation"
+  | "hotfix-authorization"
+  | "defect-second-judgment"
+  | "policy";
+
+export type ConfirmationSource = "plugin-ask" | "lead-recorded";
+export type ConfirmationTrust = "host-ui-answered" | "lead-attested";
+
+export interface ConfirmationRecord {
+  id: string;
+  kind: ConfirmationKind;
+  source: ConfirmationSource;
+  trustLevel: ConfirmationTrust;
+  confirmationId: string;
+  requirementId: string;
+  questionId?: string;
+  questionDigest: string;
+  stateDigest: string;
+  nonce: string;
+  policyVersion: number;
+  answer: string;
+  answerHash: string;
+  answeredAt: string;
+  sessionID?: string;
+  callId?: string;
+  confirmedBy: string;
+  recordedBy: string;
+  recordedAt: string;
+  expiresAt: string;
+  usedAt?: string;
+  consumedBy?: string;
+  target: {
+    type: "scope" | "question" | "escalation" | "hotfix" | "defect" | "packet" | "policy";
+    ref: string;
+  };
+  highRisk?: boolean;
+  note?: string;
+  identityVerified: false;
+}
+
+/** K11 semantic change classification (TODO 74). */
+export type PacketChangeClass = "wording-format" | "semantic";
+export type PacketChangeDomain =
+  | "req-acceptance"
+  | "acceptance-semantics"
+  | "scope"
+  | "constraints"
+  | "nfr-applicability"
+  | "tech-stack"
+  | "feasibility"
+  | "questions"
+  | "contracts"
+  | "design-input"
+  | "other";
+export type PacketChangeImpactClass = "audit-only" | "domain-scoped" | "full" | "conservative-full";
+
+export interface InvalidationPlan {
+  artifacts: Array<{ kind: ArtifactKind; action: "keep" | "reapprove" | "supersede" | "rework" }>;
+  reviews: Stage[];
+  evidence: {
+    mode: "none" | "domain" | "designRevision" | "full";
+    domains: PacketChangeDomain[];
+    requiresRerun: Array<"build" | "unit" | "functional" | "lint" | "nfr" | "smoke" | "targeted">;
+  };
+  testPlan: "keep" | "reapprove" | "regenerate";
+  testCode: "keep" | "rework";
+  implementationRounds: "keep" | "new-round" | "rework";
+  textualChecks: string[];
+  affectedItems: string[];
+}
+
+export interface PacketChangeAssessment {
+  schemaVersion: 1;
+  assessmentId: string;
+  requirementId: string;
+  fromPacketVersion: number | null;
+  toPacketVersion: number;
+  fromSemanticHash?: string;
+  toSemanticHash: string;
+  fromModelDigest?: string;
+  toModelDigest: string;
+  modelSource: "structured-payload" | "canonical-md" | "legacy-unavailable";
+  changeClass: PacketChangeClass;
+  domains: PacketChangeDomain[];
+  changedPaths: string[];
+  affectedReqIds: string[];
+  affectedItemIds: string[];
+  impactClass: PacketChangeImpactClass;
+  invalidation: InvalidationPlan;
+  ambiguous: boolean;
+  reason?: string;
+  computedBy: "plugin";
+  computedAt: string;
+  reported?: { source: "author" | "lead" | "cr-impact"; value?: string };
+  confirmedDowngrade?: { by: string; role: Role; confirmationId?: string; at: string; reason: string };
+}
+
+export interface PacketVersionRecord {
+  packetVersion: number;
+  packetHash: string;
+  semanticHash: string;
+  clarificationHash: string;
+  feasibilityHash: string;
+  conditionsHash: string;
+  questionsRevision: number;
+  createdAt: string;
+  frozenBy: string;
+  frozenAt: string;
+  previousPacketVersion: number | null;
+  previousSemanticHash?: string;
+  changeClass?: PacketChangeClass;
+  changeAssessment?: PacketChangeAssessment;
+  supersededAt?: string;
+  supersededBy?: string;
+}
+
+export interface ClarificationPacketRecord {
+  currentVersion: number;
+  currentHash?: string;
+  history: PacketVersionRecord[];
+}
+
+export interface ClarificationPacket {
+  schemaVersion: 1;
+  packetVersion: number;
+  requirementId: string;
+  mode: ExecutionMode;
+  clarificationHash: string;
+  feasibilityHash: string;
+  conditionsHash: string;
+  questionsRevision: number;
+  packetHash: string;
+  semanticHash: string;
+  frozenBy: string;
+  frozenAt: string;
+  previousPacketVersion: number | null;
+  source: {
+    rawRequirement: string;
+    rawRequirementHash: string;
+    proposer: string;
+    createdVersion: 1 | 2;
+  };
+  requirements: Array<{ id: string; description: string; acceptance: string; priority: string }>;
+  acceptanceSemantics: Array<{
+    reqId: string;
+    entry: string;
+    boundary: string;
+    counterEvidence: string;
+    thresholdOwner: string;
+    source: "proposer" | "existing-contract" | "reviewer" | "unspecified";
+    sourceRef: string;
+  }>;
+  scope: {
+    inScope: string[];
+    outOfScope: Array<{ item: string; reason: string; angle?: string }>;
+    notDoByAngle: Array<{ angle: string; decision: string; reason: string }>;
+    candidateVerdicts: Array<{ name: string; verdict: string; reason: string }>;
+  };
+  constraints: Array<{ constraint: string; classification: string; source: string }>;
+  nfr: {
+    applicabilityRecordId?: string;
+    indicators: Array<{
+      nfrId: string;
+      category: string;
+      indicator: string;
+      target: string;
+      measurement: string;
+      priority: string;
+      applicability?: string;
+    }>;
+  };
+  techStack: {
+    stack: string;
+    runtime: string;
+    sourceQuestionId: string;
+    optionId?: string;
+    confirmationId: string;
+    confirmedBy: string;
+    confirmedAt: string;
+    trustLevel: ConfirmationTrust;
+  };
+  feasibility: {
+    verdict: "feasible" | "conditional";
+    conditions: Array<{ text: string; doneCriterion: string; acceptedBy?: string; confirmedAt?: string }>;
+    conditionsAccepted: boolean;
+    acceptanceConfirmationId?: string;
+    sourceQuestionId?: string;
+  };
+  questions: Array<{
+    id: string;
+    text: string;
+    answer: string;
+    disposition: QuestionDisposition;
+    refs: string[];
+    answeredBy: string;
+    confirmationId?: string;
+  }>;
+  unresolved: Array<{ kind: "question" | "constraint" | "condition"; ref: string; note: string }>;
+  openChangeRequest?: string;
 }
 
 /** Persistent monotonic ID / version counters (TODO 67/J4); initialized from existing state. */
@@ -120,6 +358,7 @@ export interface IdCounters {
   change: number;
   escalation: number;
   confirmation: number;
+  packetChange: number;
   reviewRound: Partial<Record<Stage, number>>;
   artifactVersion: Partial<Record<ArtifactKind, number>>;
 }
@@ -180,6 +419,8 @@ export interface ReviewSubmission {
   factsDigest?: string;
   /** Material digest/version the decision was made from (J6). */
   materialVersion?: string;
+  packetVersion?: number;
+  packetSemanticHash?: string;
 }
 
 /**
@@ -226,6 +467,10 @@ export interface ReviewInputDelivery {
   totalParts: number;
   /** Page width the material was split with; mixing widths mid-delivery is refused. */
   pageChars?: number;
+  /** Material version (digest/packet/revision combo) bound to this delivery (J6). */
+  materialVersion?: string;
+  packetVersion?: number;
+  questionsRevision?: number;
   partsRead: number[];
   firstDeliveredAt: string;
   lastDeliveredAt: string;
@@ -463,6 +708,11 @@ export interface ChangeRequest {
   /** Append-only supersede chain (TODO 67/J4). */
   reportedImpact?: ChangeImpact;
   effectiveImpact?: ChangeImpact;
+  supersededPacketVersion?: number;
+  packetVersionAfter?: number;
+  packetChange?: PacketChangeAssessment;
+  affectedDomains?: PacketChangeDomain[];
+  resumeStage?: Stage;
   supersededArtifacts?: Array<{ kind: ArtifactKind; version: number; sha256: string; supersededAt: string }>;
   supersededReviewRounds?: Array<{ stage: Stage; round: number; supersededAt: string }>;
 }
@@ -492,6 +742,12 @@ export interface Escalation {
    * states: canonicalized on the fly from `acceptedItems`.
    */
   acceptedItemKeys?: string[];
+  /** Confirmation chain (J2): one-time plugin-issued confirmation consumed for this ruling. */
+  confirmationId?: string;
+  confirmationSource?: ConfirmationSource;
+  confirmationTrust?: ConfirmationTrust;
+  confirmedBy?: string;
+  highRisk?: boolean;
   openedAt: string;
   resolvedAt?: string;
 }
@@ -533,6 +789,11 @@ export interface RequirementConfig {
   artifactLegacyWarning?: "off" | "warn" | "error";
   /** Baseline deferred targets declared before development starts (TODO 94). */
   baselineDeferred?: DeferredBaselineTarget[];
+  /**
+   * Operator-only confirmation policy (J2). `requireHost=true` makes host-UI confirmations
+   * mandatory (missing UserQuestions capability fails closed with ERR-CONF-004/007).
+   */
+  confirmations?: { requireHost?: boolean };
 }
 
 /** Baseline-deferred target declaration (TODO 94 §3.4). */
@@ -562,11 +823,39 @@ export interface HotfixAuthorization {
   questionId?: string;
 }
 
+export interface GaAnalysisAttempt {
+  attempt: number;
+  at: string;
+  by: string;
+  source: "analyst" | "lead-recorded";
+  outcome: "submitted" | "empty" | "failed";
+  error?: string;
+  materialDigest?: string;
+  materialVersion?: string;
+}
+
 export interface GaAnalysis {
   status: "pending" | "completed" | "failed_recorded";
   submittedAt?: string;
   itemIds: string[];
   attempts: number;
+  rationale?: string;
+  materialDigest?: string;
+  failure?: {
+    kind: "analyst-unavailable" | "analyst-failed" | "timeout" | "validation-failed" | "other";
+    error: string;
+    recordedBy: string;
+    at: string;
+    confirmationId?: string;
+  };
+  fallbackPending?: boolean;
+  fallbackItemIds?: string[];
+  noFindingsBasis?: {
+    rationale: string;
+    materialDigest: string;
+    materialVersion?: string;
+    questionsScreened?: number;
+  };
 }
 
 /** One baseline command result together with its triage disposition (IMP-0027). */
@@ -643,6 +932,11 @@ export interface RequirementState {
     conditionsConfirmedAt?: string;
     confirmationId?: string;
     conditionsConfirmationId?: string;
+    confirmationSource?: ConfirmationSource;
+    confirmationTrust?: ConfirmationTrust;
+    packetVersion?: number;
+    packetSemanticHash?: string;
+    packetHash?: string;
   };
   /** Question-set revision (TODO 73/K1); absent on legacy states maps to 0. */
   questionsRevision?: number;
@@ -652,6 +946,14 @@ export interface RequirementState {
   artifactHistory?: Partial<Record<ArtifactKind, ArtifactRecord[]>>;
   /** Hotfix authorization (TODO 71/J10). */
   hotfixAuthorization?: HotfixAuthorization;
+  /** Plugin-issued confirmation records (J2); append-only, one-time consumption. */
+  confirmations?: ConfirmationRecord[];
+  /** Frozen clarification packet record (K2): current version pointer + append-only history. */
+  clarificationPacket?: ClarificationPacketRecord;
+  /** Append-only compiled packet snapshots (K2/K11). */
+  clarificationPackets?: ClarificationPacket[];
+  /** Append-only GA analysis attempts (J5). */
+  gaAnalysisAttempts?: GaAnalysisAttempt[];
   feasibility: {
     verdict?: "feasible" | "conditional" | "not_feasible";
     conditions: string[];

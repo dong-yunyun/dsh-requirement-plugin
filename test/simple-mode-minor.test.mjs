@@ -649,15 +649,13 @@ test("AUD-17: simple-mode stages accept clarification questions and answers", as
     answers: [{ questionId: "Q-002", answer: "不格式化，直接返回数值。" }],
   });
   assert.match(reviewedAnswer, /已记录 1 条回答/);
-  await assert.rejects(
-    () =>
-      service.questionAction(dir, clarifier, {
-        requirementId: state.id,
-        action: "add",
-        questions: [{ text: "评审阶段不能新增问题。", blocking: true }],
-      }),
-    /此操作要求阶段：clarifying、clarification_review、simple_design/,
-  );
+  // Simple-mode review stages also accept supplementary questions (designer-p2/lead/clarifier).
+  const lateAdded = await service.questionAction(dir, clarifier, {
+    requirementId: state.id,
+    action: "add",
+    questions: [{ text: "评审阶段补充问题：是否需要尾随换行？", blocking: true }],
+  });
+  assert.match(lateAdded, /已添加 1 个澄清问题/);
   await assert.rejects(
     () =>
       service.questionAction(dir, qualifier(), {

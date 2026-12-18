@@ -642,6 +642,7 @@ test('req_mode rejects invalid callers, invalid modes and frozen modes', async (
 
   // Once the merged design exists the mode is frozen: fallback is refused with an explanation.
   await host.callTool(lead, 'req_mode', { action: 'set', mode: 'simple' })
+  await seedTech(host, project, lead, id)
   const designer = host.createAgent({ preset: 'requirement-designer-p2', cwd: project })
   await host.callTool(designer, 'req_artifact', {
     requirementId: id,
@@ -657,6 +658,7 @@ test('req_mode rejects invalid callers, invalid modes and frozen modes', async (
   // Submitting the clarification artifact freezes the mode in standard mode too.
   const second = await modeSetup()
   const clarifier = second.host.createAgent({ preset: 'requirement-clarifier', cwd: second.project })
+  await seedTech(second.host, second.project, second.lead, second.id)
   await second.host.callTool(clarifier, 'req_artifact', {
     requirementId: second.id,
     kind: 'clarification',
@@ -670,6 +672,7 @@ test('req_mode rejects invalid callers, invalid modes and frozen modes', async (
 
 test('a simple design is delivered by the p2 designer and exported locally in docs/', async () => {
   const { project, host, lead, id } = await modeSetup('simple')
+  await seedTech(host, project, lead, id)
   const designer = host.createAgent({ preset: 'requirement-designer-p2', cwd: project })
   const text = await host.callTool(designer, 'req_artifact', {
     requirementId: id,
@@ -698,6 +701,7 @@ test('a simple design is delivered by the p2 designer and exported locally in do
 })
 
 test('a change request in simple mode reopens the merged design stage', async () => {  const { project, host, lead, id } = await modeSetup('simple')
+  await seedTech(host, project, lead, id)
   const designer = host.createAgent({ preset: 'requirement-designer-p2', cwd: project })
   await host.callTool(designer, 'req_artifact', {
     requirementId: id,
@@ -807,6 +811,42 @@ test('the testing gate enforces NFR evidence from the merged simple design', () 
 // --------------------------------------------------------------------------- document versioning
 
 /** Create a requirement and hand back the lead/clarifier Agent pair plus its id. */
+async function seedTech(host, project, lead, id) {
+  const clarifier = host.createAgent({ preset: 'requirement-clarifier', cwd: project })
+  await host.callTool(clarifier, 'req_question', {
+    requirementId: id,
+    action: 'add',
+    questions: [
+      {
+        text: '预期编码技术栈是什么？',
+        why: '技术栈必须由需求提出人确认',
+        blocking: true,
+        kind: 'tech-stack',
+        options: [
+          { optionId: 'OPT-A', label: 'Python 3.11 标准库', rationale: '沿用代码目录现有技术栈' },
+          { optionId: 'OPT-B', label: 'Node.js 22', rationale: '备选运行时' },
+        ],
+        recommendedOptionId: 'OPT-A',
+        recommendedReason: '沿用代码目录现有技术栈',
+      },
+    ],
+  })
+  await host.callTool(lead, 'req_question', {
+    requirementId: id,
+    action: 'answer',
+    answers: [
+      { questionId: 'Q-001', answer: 'Python 3.11 标准库', optionId: 'OPT-A', confirmedBy: '需求提出人' },
+    ],
+  })
+  await host.callTool(lead, 'req_question', {
+    requirementId: id,
+    action: 'dispose',
+    questionId: 'Q-001',
+    disposition: 'incorporated',
+    refs: ['REQ-001'],
+  })
+}
+
 async function clarifierSetup() {
   const project = makeProject()
   const host = bootstrap()
@@ -819,6 +859,7 @@ async function clarifierSetup() {
   const id = /REQ-\d{8}-\d{3}/.exec(created)?.[0]
   assert.ok(id, `expected a requirement id in: ${created}`)
   const clarifier = host.createAgent({ preset: 'requirement-clarifier', cwd: project })
+  await seedTech(host, project, lead, id)
   return { project, host, lead, clarifier, id }
 }
 
@@ -906,6 +947,7 @@ test('the local copy masks complete API keys while the fact source keeps them', 
   assert.match(factSource, new RegExp(fakeKey))
 
   const clarifier = host.createAgent({ preset: 'requirement-clarifier', cwd: project })
+  await seedTech(host, project, lead, id)
   const text = await host.callTool(clarifier, 'req_artifact', {
     requirementId: id,
     kind: 'clarification',
@@ -941,6 +983,7 @@ test('a repository that ignores docs keeps working; docs are never committed', a
   })
   const id = /REQ-\d{8}-\d{3}/.exec(created)?.[0]
   const clarifier = host.createAgent({ preset: 'requirement-clarifier', cwd: project })
+  await seedTech(host, project, lead, id)
 
   const text = await host.callTool(clarifier, 'req_artifact', {
     requirementId: id,

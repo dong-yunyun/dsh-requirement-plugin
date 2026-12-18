@@ -385,28 +385,151 @@ function checkTechStack(
   }
 }
 
+function techStackFields(scope: string): Record<string, string> {
+  const grab = (pattern: string): string => {
+    const regex = new RegExp(
+      `(?:^|[；;\\n])\\s*(?:[-*]\\s*)?(?:${pattern})\\s*[:：]\\s*([^\\n；;]+)`,
+      "i",
+    );
+    const match = regex.exec(scope);
+    return match ? match[1].trim().replace(/[。.,，]+$/, "") : "";
+  };
+  return {
+    stack: grab("技术栈(?:（[^）]*）|\\([^)]*\\))?"),
+    runtime: grab("运行时版本|运行环境"),
+    confirmItem: grab("确认项|选项"),
+    question: grab("确认问题").match(/Q-\d{3}/)?.[0] ?? "",
+    confirmedBy: grab("确认人"),
+    confirmedAt: grab("确认时间|确认日期"),
+    confirmationId: grab("confirmationId|确认ID|确认编号"),
+  };
+}
+
+const PLACEHOLDER_CONFIRMER = /^(主控|lead|ai|agent|assistant|自动|auto|system|系统|-|—|…|无|未知|匿名)$/i;
+
 /**
- * Soft check: a clarification (or the merged simple design) records the proposer-confirmed stack.
+ * Tech-stack confirmation (J3 / K6 / K8).
  *
- * Warning only, never an error: requirements already in flight and the existing fixtures predate the
- * rule, and blocking them mid-stage would break the workflow the change is meant to improve.
+ * - v2 (new requirements): the chapter and structured confirmation fields are mandatory errors:
+ *   missing chapter → ERR-CLAR-040; missing fields/confirmation record → ERR-CLAR-041; the bound
+ *   question/answer/confirmation record mismatch → ERR-CLAR-042.
+ * - legacy (v1): warnings only, keeping in-flight requirements and old fixtures working.
  */
-function checkTechStackConfirmation(markdown: string, out: ValidationResult): void {
-  const section = findSection(markdown, ["技术栈与运行环境", "技术栈"]);
-  const hasKeyword = /技术栈/.test(markdown);
-  if (!section && !hasKeyword) {
-    const value = issue("ERR-CLAR-041", undefined, "技术栈与运行环境");
-    if (!out.issues) out.issues = [];
-    out.issues.push(value);
-    out.warnings.push(value.message);
+function checkTechStackConfirmation(
+  markdown: string,
+  out: ValidationResult,
+  ctx: { v2?: boolean; state?: RequirementState } = {},
+): void {
+  const section =
+    findSection(markdown, ["技术栈与运行环境", "技术栈"]) ??
+    (/技术栈（需求提出人确认）|技术栈\(需求提出人确认\)/.test(markdown)
+      ? findSection(markdown, ["背景与目标"])
+      : undefined);
+  if (!ctx.v2) {
+    const hasKeyword = /技术栈/.test(markdown);
+    if (!section && !hasKeyword) {
+      const value = issue("ERR-CLAR-041", undefined, "技术栈与运行环境");
+      if (!out.issues) out.issues = [];
+      out.issues.push(value);
+      out.warnings.push(value.message);
+      return;
+    }
+    const scope = section ? `${section.title}\n${section.body}` : markdown;
+    if (!/确认/.test(scope)) {
+      const value = issue("ERR-CLAR-042", undefined, "技术栈与运行环境");
+      if (!out.issues) out.issues = [];
+      out.issues.push(value);
+      out.warnings.push(value.message);
+    } else if (!/确认人|确认时间|Q-\d{3}/.test(scope)) {
+      out.warnings.push(
+        "技术栈确认缺少结构化字段（确认人/确认时间/确认问题 Q-NNN）；旧需求按 warning 兼容。",
+      );
+    }
     return;
   }
-  const scope = section ? `${section.title}\n${section.body}` : markdown;
-  if (!/确认/.test(scope)) {
-    const value = issue("ERR-CLAR-042", undefined, "技术栈与运行环境");
-    if (!out.issues) out.issues = [];
-    out.issues.push(value);
-    out.warnings.push(value.message);
+  if (!section) {
+    out.errors.push(
+      "[ERR-CLAR-040] 新需求必须在澄清件/简易设计中记录「技术栈与运行环境（需求提出人确认）」章节（确认人/确认时间/确认问题 Q-NNN/确认项）；未确认时不得进入设计阶段。",
+    );
+    return;
+  }
+  const scope = `${section.title}\n${section.body}`;
+  const fields = techStackFields(scope);
+  const missing: string[] = [];
+  if (!fields.stack) missing.push("技术栈");
+  if (!fields.confirmedBy || PLACEHOLDER_CONFIRMER.test(fields.confirmedBy)) missing.push("确认人");
+  if (!fields.confirmedAt) missing.push("确认时间");
+  if (!fields.question) missing.push("确认问题（Q-NNN）");
+  if (!fields.confirmItem) missing.push("确认项");
+  if (missing.length > 0) {
+    out.errors.push(
+      `[ERR-CLAR-041] 技术栈确认缺少结构化字段：${missing.join("、")}；新需求必须绑定已回答的技术栈问题与确认记录（不能只写“确认”二字）。`,
+    );
+    return;
+  }
+  const state = ctx.state;
+  if (!state) return;
+  const question = (state.questions ?? []).find((item) => item.id === fields.question);
+  if (!question) {
+    out.errors.push(
+      `[ERR-CLAR-042] 技术栈确认引用的确认问题 ${fields.question} 不存在于问题列表；请先登记并回答技术栈阻塞问题。`,
+    );
+    return;
+  }
+  if (question.status !== "answered") {
+    out.errors.push(
+      `[ERR-CLAR-042] 技术栈确认引用的确认问题 ${fields.question} 尚未回答（status=${question.status}）。`,
+    );
+  }
+  const isTechQuestion =
+    question.kind === "tech-stack" || /技术栈/.test(question.text) || /技术栈/.test(question.why ?? "");
+  if (!isTechQuestion) {
+    out.errors.push(
+      `[ERR-CLAR-042] 技术栈确认引用的 ${fields.question} 不是技术栈问题（kind=${question.kind ?? "general"}）；请向提出人提问技术栈并记录回答。`,
+    );
+  }
+  const records = state.confirmations ?? [];
+  const linked = records.filter(
+    (record) =>
+      record.questionId === question.id ||
+      record.target.type === "question" && record.target.ref === question.id ||
+      record.kind === "tech-stack" && record.questionId === question.id,
+  );
+  const directId = fields.confirmationId || question.confirmationId;
+  const byId = directId
+    ? records.find((record) => record.confirmationId === directId)
+    : undefined;
+  if (directId && !byId) {
+    out.errors.push(
+      `[ERR-CLAR-042] 技术栈确认引用的 confirmationId=${directId} 不是插件签发的确认记录。`,
+    );
+  }
+  const record = byId ?? linked.at(-1);
+  if (!record) {
+    out.errors.push(
+      `[ERR-CLAR-041] 技术栈确认缺少插件确认记录（ConfirmationRecord）：问题 ${question.id} 的回答必须经 req_question(answer) 记录并带确认凭证。`,
+    );
+    return;
+  }
+  const expectedConfirmers = new Set(
+    [record.confirmedBy, question.answeredBy, question.answerHistory?.at(-1)?.answeredBy].filter(Boolean),
+  );
+  if (![...expectedConfirmers].some((value) => value && value === fields.confirmedBy)) {
+    out.errors.push(
+      `[ERR-CLAR-042] 技术栈确认人「${fields.confirmedBy}」与确认记录不一致（记录：${[...expectedConfirmers].join("、") || "(空)"}）。`,
+    );
+  }
+  const optionId = question.selectedOptionId ?? question.answerHistory?.at(-1)?.optionId;
+  if (optionId) {
+    const option = question.options?.find((item) => item.optionId === optionId);
+    const matches =
+      fields.confirmItem.includes(optionId) ||
+      (option?.label && fields.confirmItem.includes(option.label));
+    if (!matches) {
+      out.errors.push(
+        `[ERR-CLAR-042] 技术栈确认项「${fields.confirmItem}」与问题 ${question.id} 的回答选项 ${optionId} 不一致。`,
+      );
+    }
   }
 }
 
@@ -543,7 +666,11 @@ export function scopeOutOfScopeEntries(markdown: string): string[] {
  * Each item must be concrete (≥8 chars, no 「无/暂无/待定」 placeholder) and at least five items are
  * required, so a clarification cannot pass by naming one convenient non-goal.
  */
-export function checkScopeOutOfScopeQuality(markdown: string, out: ValidationResult): void {
+export function checkScopeOutOfScopeQuality(
+  markdown: string,
+  out: ValidationResult,
+  options: { v2?: boolean } = {},
+): void {
   const entries = scopeOutOfScopeEntries(markdown);
   if (entries.length === 0) return;
   for (const entry of entries) {
@@ -559,7 +686,8 @@ export function checkScopeOutOfScopeQuality(markdown: string, out: ValidationRes
       );
     }
   }
-  if (entries.length < SCOPE_MIN_OUT_OF_SCOPE) {
+  // K10: v2 cancels the fixed count threshold (risk-derived scope); legacy keeps the old bar.
+  if (!options.v2 && entries.length < SCOPE_MIN_OUT_OF_SCOPE) {
     out.errors.push(
       `范围外至少列出 ${SCOPE_MIN_OUT_OF_SCOPE} 条具体不做项（含相邻能力）；当前 ${entries.length} 条。`,
     );
@@ -610,17 +738,24 @@ export function readScopeBounding(markdown: string): ScopeBoundingData {
   };
 }
 
-function checkScopeAngleRow(id: string, row: ScopeAngleNotDo, out: ValidationResult): void {
+function checkScopeAngleRow(
+  id: string,
+  row: ScopeAngleNotDo,
+  out: ValidationResult,
+  options: { v2?: boolean } = {},
+): void {
+  const sink = options.v2 ? out.errors : out.warnings;
+  const prefix = options.v2 ? "[ERR-CLAR-074] " : "";
   const text = row.text.trim();
   if (!text) {
-    out.warnings.push(
-      `角度 ${id} 的「明确不做」为空；请写具体不做项（多条用分号），或写「不适用：理由」。`,
+    sink.push(
+      `${prefix}角度 ${id} 的「明确不做」为空；请写具体不做项（多条用分号），或写「不适用：理由」。`,
     );
     return;
   }
   if (isScopePlaceholder(text)) {
-    out.warnings.push(
-      `角度 ${id} 的「明确不做」是占位内容（无/暂无/待定）；请写具体不做项，或写「不适用：理由」。`,
+    sink.push(
+      `${prefix}角度 ${id} 的「明确不做」是占位内容（无/暂无/待定）；请写具体不做项，或写「不适用：理由」。`,
     );
     return;
   }
@@ -628,13 +763,51 @@ function checkScopeAngleRow(id: string, row: ScopeAngleNotDo, out: ValidationRes
     // The reason may sit in the 明确不做 cell or in the 理由/影响 column; accept either.
     const reason = scopeNormalize(`${text.replace(/不适用/g, "")}${row.reason ?? ""}`);
     if (reason.length < 2) {
-      out.warnings.push(`角度 ${id} 标注不适用但缺少理由；请写「不适用：理由」。`);
+      sink.push(`${prefix}角度 ${id} 标注不适用但缺少理由；请写「不适用：理由」。`);
+    } else if (options.v2 && reason.length < SCOPE_MIN_ANGLE_CHARS) {
+      sink.push(`${prefix}角度 ${id} 标注不适用的理由过短（至少 ${SCOPE_MIN_ANGLE_CHARS} 个字符）。`);
     }
     return;
   }
   if (scopeNormalize(text).length < SCOPE_MIN_ANGLE_CHARS) {
-    out.warnings.push(
-      `角度 ${id} 的「明确不做」过短（至少 ${SCOPE_MIN_ANGLE_CHARS} 个字符）：「${text}」；请写具体不做项。`,
+    sink.push(
+      `${prefix}角度 ${id} 的「明确不做」过短（至少 ${SCOPE_MIN_ANGLE_CHARS} 个字符）：「${text}」；请写具体不做项。`,
+    );
+  }
+}
+
+/**
+ * K6: every fixed angle must have a row with a real conclusion or an explicit N/A reason.
+ * Legacy keeps warnings (existing fixtures); v2 turns missing/empty rows into errors.
+ */
+function checkAngleNotDoTable(
+  markdown: string,
+  out: ValidationResult,
+  options: { v2?: boolean } = {},
+): void {
+  const table = scopeAngleTable(markdown);
+  const prefix = options.v2 ? "[ERR-CLAR-074] " : "";
+  if (!table) {
+    if (options.v2) {
+      out.errors.push(
+        `${prefix}缺少「按角度的不做项」表（ANG-01～ANG-14 逐行）；新需求必须为每个角度记录明确不做项或「不适用：理由」。`,
+      );
+    }
+    return;
+  }
+  const rows = scopeAngleRows(markdown);
+  const missing: string[] = [];
+  for (const id of SCOPE_ANGLE_IDS) {
+    const row = rows.find((entry) => entry.angle.includes(id));
+    if (!row) {
+      missing.push(id);
+      continue;
+    }
+    checkScopeAngleRow(id, row, out, options);
+  }
+  if (missing.length > 0) {
+    (options.v2 ? out.errors : out.warnings).push(
+      `${prefix}按角度不做项缺少角度：${missing.join("、")}（必须 ANG-01～ANG-14 全部 14 行）；请补齐或写「不适用：理由」。`,
     );
   }
 }
@@ -649,7 +822,11 @@ function checkScopeAngleRow(id: string, row: ScopeAngleNotDo, out: ValidationRes
  * contains its keyword": the keyword is the first ≤8 characters of the name (「权限/多用户」→「权限」),
  * which is short enough to fire on a legitimate document, so it must not block the clarification.
  */
-export function checkScopeBounding(markdown: string, out: ValidationResult): ScopeBoundingData {
+export function checkScopeBounding(
+  markdown: string,
+  out: ValidationResult,
+  options: { v2?: boolean } = {},
+): ScopeBoundingData {
   const data = readScopeBounding(markdown);
   const section = findSection(markdown, SCOPE_SECTION_NAMES);
   if (!section) {
@@ -662,7 +839,14 @@ export function checkScopeBounding(markdown: string, out: ValidationResult): Sco
     table.headers.some((header) => normalizeTitle(header).includes("候选能力")),
   );
   if (!candidateTable) {
-    out.errors.push("§10 范围框定缺少候选能力表（列：候选能力 | 判定 | 理由 | 关联）。");
+    if (options.v2) {
+      // K10: v2 can rely on the per-angle table instead of a fixed candidate list.
+      out.warnings.push(
+        "§10 未提供候选能力表（v2 按风险派生，由 ANG 逐角度表覆盖）；建议补充候选能力表作为展开视图。",
+      );
+    } else {
+      out.errors.push("§10 范围框定缺少候选能力表（列：候选能力 | 判定 | 理由 | 关联）。");
+    }
   } else {
     for (const header of ["候选能力", "判定", "理由", "关联"]) {
       if (
@@ -673,7 +857,7 @@ export function checkScopeBounding(markdown: string, out: ValidationResult): Sco
         out.errors.push(`§10 候选能力表缺少列：${header}`);
       }
     }
-    if (candidateTable.rows.length < 8) {
+    if (!options.v2 && candidateTable.rows.length < 8) {
       out.errors.push(
         `§10 候选能力清单至少需要 8 行（当前 ${candidateTable.rows.length} 行）；候选能力由需求原文与 ANG-04/05/06/07/10/11 派生。`,
       );
@@ -719,9 +903,15 @@ export function checkScopeBounding(markdown: string, out: ValidationResult): Sco
   }
 
   if (!data.angleTableFound) {
-    out.errors.push(
-      "缺少「按角度的不做项」表：请在 §10 用 ANG-01～ANG-14 逐角度记录需求提出人确认的明确不做项（角度 | 明确不做 | 理由 / 不做的替代或影响）。",
-    );
+    if (options.v2) {
+      out.errors.push(
+        "[ERR-CLAR-074] 缺少「按角度的不做项」表：新需求必须在 §10 用 ANG-01～ANG-14 逐角度记录需求提出人确认的明确不做项（角度 | 明确不做 | 理由 / 不做的替代或影响）。",
+      );
+    } else {
+      out.errors.push(
+        "缺少「按角度的不做项」表：请在 §10 用 ANG-01～ANG-14 逐角度记录需求提出人确认的明确不做项（角度 | 明确不做 | 理由 / 不做的替代或影响）。",
+      );
+    }
     return data;
   }
   const missingAngles: string[] = [];
@@ -731,11 +921,11 @@ export function checkScopeBounding(markdown: string, out: ValidationResult): Sco
       missingAngles.push(id);
       continue;
     }
-    checkScopeAngleRow(id, row, out);
+    checkScopeAngleRow(id, row, out, options);
   }
   if (missingAngles.length > 0) {
-    out.warnings.push(
-      `按角度不做项缺少角度：${missingAngles.join("、")}（必须 ANG-01～ANG-14 全部 14 行）；请补齐或写「不适用：理由」。`,
+    (options.v2 ? out.errors : out.warnings).push(
+      `${options.v2 ? "[ERR-CLAR-074] " : ""}按角度不做项缺少角度：${missingAngles.join("、")}（必须 ANG-01～ANG-14 全部 14 行）；请补齐或写「不适用：理由」。`,
     );
   }
   for (const candidate of data.candidates) {
@@ -1009,39 +1199,177 @@ function angleConclusionText(row: string): string {
  * rule. Only table rows are judged for the per-angle conclusion, so prose that merely references an
  * angle ID is not reported.
  */
-export function checkClarificationAngles(markdown: string, out: ValidationResult): void {
-  const found = [
-    ...new Set([...markdown.matchAll(/ANG-\d{2}\b/g)].map((match) => match[0])),
-  ];
+export function checkClarificationAngles(
+  markdown: string,
+  out: ValidationResult,
+  options: { v2?: boolean } = {},
+): void {
+  const sink = options.v2 ? out.errors : out.warnings;
+  const prefix = options.v2 ? "[ERR-CLAR-074] " : "";
+  if (options.v2) {
+    // K6: the angle coverage table itself must list all 14 angles with a conclusion or an explicit
+    // "不适用：理由" (scanning IDs elsewhere in the document is not enough).
+    const coverageTable = parseAllTables(markdown).find(
+      (table) =>
+        table.headers.some((header) => normalizeTitle(header).includes("角度")) &&
+        table.headers.some((header) => normalizeTitle(header).includes("结论")) &&
+        !table.headers.some((header) => normalizeTitle(header).includes("明确不做")),
+    );
+    if (!coverageTable) {
+      // Simple mode records the per-angle decisions in the §1.1 not-do table (角度 | 明确不做 |
+      // 理由); when that table exists it serves as the coverage table.
+      const notDoTable = scopeAngleTable(markdown);
+      if (notDoTable) {
+        const notDoRows = scopeAngleRows(markdown);
+        const ids = notDoRows.map((row) => /ANG-\d{2}/.exec(row.angle)?.[0] ?? "").filter(Boolean);
+        const missing = CLARIFICATION_ANGLE_IDS.filter((id) => !ids.includes(id));
+        if (missing.length > 0) {
+          out.errors.push(
+            `${prefix}澄清角度覆盖不完整：缺少 ${missing.join("、")}（应逐项回答或写不适用+理由）。`,
+          );
+        }
+        return;
+      }
+      out.errors.push(
+        `${prefix}缺少澄清角度覆盖表（角度 | 结论与依据 | 提问编号；ANG-01～ANG-14 逐行）。`,
+      );
+      return;
+    }
+    const rows = coverageTable.rows.map((row) => ({
+      angle: cell(row, "角度").trim(),
+      conclusion: (cell(row, "结论与依据") || cell(row, "结论")).trim(),
+      raw: Object.values(row).join(" "),
+    }));
+    const ids = rows.map((row) => /ANG-\d{2}/.exec(row.angle)?.[0] ?? "").filter(Boolean);
+    const missing = CLARIFICATION_ANGLE_IDS.filter((id) => !ids.includes(id));
+    if (missing.length > 0) {
+      out.errors.push(
+        `${prefix}澄清角度覆盖表不完整：缺少 ${missing.join("、")}（应逐项回答或写不适用+理由）。`,
+      );
+    }
+    const unknown = ids.filter((id) => !CLARIFICATION_ANGLE_IDS.includes(id));
+    if (unknown.length > 0) {
+      out.errors.push(`${prefix}澄清角度编号未知：${unknown.join("、")}（有效范围 ANG-01～ANG-14）。`);
+    }
+    for (const row of rows) {
+      const id = /ANG-\d{2}/.exec(row.angle)?.[0] ?? "ANG-??";
+      if (!row.conclusion) {
+        out.errors.push(`${prefix}${id} 未给出结论或不适合理由。`);
+        continue;
+      }
+      if (/^不适用/.test(row.conclusion)) {
+        const reason = scopeNormalize(
+          row.conclusion.replace(/不适用/g, "").replace(/Q-\d{3}/g, ""),
+        );
+        if (reason.length < SCOPE_MIN_ANGLE_CHARS) {
+          out.errors.push(
+            `${prefix}${id} 标注不适用但缺少具体理由（≥${SCOPE_MIN_ANGLE_CHARS} 字符）。`,
+          );
+        }
+        continue;
+      }
+      if (scopeNormalize(row.conclusion).length < 2) {
+        out.errors.push(`${prefix}${id} 未给出结论或不适合理由。`);
+      }
+    }
+    return;
+  }
+  const legacyCoverage = parseAllTables(markdown).find(
+    (table) =>
+      table.headers.some((header) => normalizeTitle(header).includes("角度")) &&
+      table.headers.some((header) => normalizeTitle(header).includes("结论")) &&
+      !table.headers.some((header) => normalizeTitle(header).includes("明确不做")),
+  );
+  const found = legacyCoverage
+    ? [
+        ...new Set(
+          legacyCoverage.rows
+            .map((row) => /ANG-\d{2}/.exec(cell(row, "角度"))?.[0] ?? "")
+            .filter(Boolean),
+        ),
+      ]
+    : [...new Set([...markdown.matchAll(/ANG-\d{2}\b/g)].map((match) => match[0]))];
   if (found.length === 0) {
-    out.warnings.push("未提供澄清角度覆盖表（ANG-01～ANG-14）。");
+    sink.push(`${prefix}未提供澄清角度覆盖表（ANG-01～ANG-14）。`);
     return;
   }
   const missing = CLARIFICATION_ANGLE_IDS.filter((id) => !found.includes(id));
   if (missing.length > 0) {
-    out.warnings.push(
-      `澄清角度覆盖不完整：缺少 ${missing.join("、")}（应逐项回答或写不适用+理由）。`,
+    sink.push(
+      `${prefix}澄清角度覆盖不完整：缺少 ${missing.join("、")}（应逐项回答或写不适用+理由）。`,
     );
   }
   const unknown = found.filter((id) => !CLARIFICATION_ANGLE_IDS.includes(id));
   if (unknown.length > 0) {
-    out.warnings.push(
-      `澄清角度编号未知：${unknown.join("、")}（有效范围 ANG-01～ANG-14）。`,
-    );
+    sink.push(`${prefix}澄清角度编号未知：${unknown.join("、")}（有效范围 ANG-01～ANG-14）。`);
   }
   for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
     if (!/^\s*\|/.test(line) || !/ANG-\d{2}/.test(line)) continue;
     if (/不适用/.test(line)) continue;
     if (angleConclusionText(line).length < 2) {
       const id = /ANG-\d{2}/.exec(line)?.[0] ?? "ANG-??";
-      out.warnings.push(`${id} 未给出结论或不适合理由。`);
+      out.warnings.push(`${prefix}${id} 未给出结论或不适合理由。`);
     }
   }
 }
 
 /** Same coverage rule for the merged simple design, where the table may live in §1.1 or §7. */
-export function checkSimpleDesignAngles(markdown: string, out: ValidationResult): void {
-  checkClarificationAngles(markdown, out);
+export function checkSimpleDesignAngles(
+  markdown: string,
+  out: ValidationResult,
+  options: { v2?: boolean } = {},
+): void {
+  checkClarificationAngles(markdown, out, options);
+  checkAngleNotDoTable(markdown, out, options);
+  if (options.v2) checkScopeBoundingRisk(markdown, out);
+}
+
+/**
+ * K10 risk-derived scope coverage (ERR-CLAR-078, v2): dimensions relevant to this requirement
+ * (derived from the requirement/prototype text) must carry a substantive conclusion in the angle
+ * coverage table — not merely「不适用」with a generic reason.
+ */
+export function checkScopeBoundingRisk(markdown: string, out: ValidationResult): void {
+  const reqSection = findSection(markdown, ["功能需求"]);
+  const reqTable = reqSection ? parseFirstTable(reqSection.body) : undefined;
+  const requirementText = [
+    ...(reqTable?.rows ?? []).map((row) =>
+      `${cell(row, "功能描述")} ${cell(row, "描述")} ${cell(row, "验收标准")}`,
+    ),
+    sectionText(markdown, ["功能原型"]),
+    sectionText(markdown, ["技术栈与运行环境", "技术栈"]),
+  ].join("\n");
+  const relevant = new Set<string>(["ANG-04"]);
+  if (/错误|异常|失败|校验|非数字|throw|TypeError|边界/i.test(requirementText)) relevant.add("ANG-05");
+  if (/数据|持久|存储|数据库|落盘|导入|导出|缓存/i.test(requirementText)) relevant.add("ANG-06");
+  if (/外部\s*API|接口|集成|HTTP|网络|第三方|SDK/i.test(requirementText)) relevant.add("ANG-07");
+  if (/用户|权限|角色|登录|认证|多租户/i.test(requirementText)) relevant.add("ANG-02");
+  if (/兼容|迁移|旧版本|升级|回滚/i.test(requirementText)) relevant.add("ANG-11");
+  if (/部署|环境|运行时|容器|Node|Python|Java|命令/i.test(requirementText)) relevant.add("ANG-10");
+  if (/性能|容量|并发|吞吐|延迟|响应时间/i.test(requirementText)) relevant.add("ANG-09");
+  if (/界面|页面|UI|GUI|浏览器|前端|DOM|CSS|视口/i.test(requirementText)) relevant.add("ANG-03");
+  const coverageTable = parseAllTables(markdown).find(
+    (table) =>
+      table.headers.some((header) => normalizeTitle(header).includes("角度")) &&
+      table.headers.some((header) => normalizeTitle(header).includes("结论")) &&
+      !table.headers.some((header) => normalizeTitle(header).includes("明确不做")),
+  );
+  if (!coverageTable) return;
+  for (const id of relevant) {
+    const row = coverageTable.rows.find((entry) => cell(entry, "角度").includes(id));
+    if (!row) continue;
+    const conclusion = cell(row, "结论与依据") || cell(row, "结论");
+    const normalized = scopeNormalize(conclusion);
+    if (!normalized || isScopePlaceholder(conclusion) || /^不适用/.test(conclusion.trim())) {
+      out.errors.push(
+        `[ERR-CLAR-078] 与需求相关的维度 ${id} 只写了「不适用」/占位，缺少实质结论；请展开具体结论或明确不做项。`,
+      );
+    } else if (/^不适用/.test(conclusion.trim()) && normalized.length < 10) {
+      out.errors.push(
+        `[ERR-CLAR-078] 与需求相关的维度 ${id} 的结论过短，缺少实质内容；请展开具体结论或明确不做项。`,
+      );
+    }
+  }
 }
 
 /** Whether the NFR-ID column is mandatory (new v2 requirements) or legacy-compatible. */
@@ -1358,11 +1686,26 @@ function isDecidableSemanticsValue(value: string): boolean {
  * columns or placeholder values are errors so the boundary semantics are frozen at clarification
  * time instead of being re-inferred during design.
  */
+function acceptanceSourceColumn(table: { headers: string[] }): { source: string; ref: string } {
+  const source =
+    table.headers.find((header) => {
+      const name = normalizeTitle(header);
+      return name.includes("来源") && !name.includes("凭证") && !name.includes("ref");
+    }) ?? "";
+  const ref =
+    table.headers.find((header) => {
+      const name = normalizeTitle(header);
+      return name.includes("来源凭证") || (name.includes("凭证") && name.includes("来源")) || name === "来源ref";
+    }) ?? "";
+  return { source, ref };
+}
+
 function checkAcceptanceSemantics(
   markdown: string,
   requirements: string[],
   label: string,
   out: ValidationResult,
+  ctx: { v2?: boolean; state?: RequirementState } = {},
 ): void {
   const location = `${label}#验收口径语义`;
   const section = findSection(markdown, SEMANTICS_SECTION_NAMES);
@@ -1378,6 +1721,15 @@ function checkAcceptanceSemantics(
   for (const header of ["REQ", ...SEMANTICS_COLUMNS]) {
     if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
       pushIssue(out, "ERR-CLAR-007", { label, header }, location);
+    }
+  }
+  const sourceCols = acceptanceSourceColumn(table);
+  if (ctx.v2) {
+    if (!sourceCols.source || !sourceCols.ref) {
+      const missing = [!sourceCols.source ? "来源" : "", !sourceCols.ref ? "来源凭证" : ""].filter(Boolean);
+      out.errors.push(
+        `[ERR-CLAR-075] ${label}「验收口径语义」缺少列：${missing.join("、")}；新需求每条 REQ 必须标注验收口径来源（提出人/既有契约/评审接受）与来源凭证。`,
+      );
     }
   }
   const seen = new Set<string>();
@@ -1410,12 +1762,103 @@ function checkAcceptanceSemantics(
         );
       }
     }
+    if (ctx.v2 && sourceCols.source && sourceCols.ref) {
+      const sourceText = cell(row, sourceCols.source).trim();
+      const refText = cell(row, sourceCols.ref).trim();
+      checkAcceptanceSource(req, sourceText, refText, ctx.state, out);
+    }
   }
   for (const req of requirements) {
     if (!seen.has(req)) {
       pushIssue(out, "ERR-CLAR-013", { label, req }, location);
     }
   }
+}
+
+const ACCEPTANCE_SOURCE_PLACEHOLDER = /^(无|暂无|待定|待确认|tbd|todo|n\/?a|none|-|—|…)$/i;
+
+/** K8: every REQ's acceptance semantics must declare where it came from and its credential. */
+function checkAcceptanceSource(
+  req: string,
+  sourceText: string,
+  refText: string,
+  state: RequirementState | undefined,
+  out: ValidationResult,
+): void {
+  if (!sourceText || ACCEPTANCE_SOURCE_PLACEHOLDER.test(sourceText)) {
+    out.errors.push(
+      `[ERR-CLAR-075] REQ ${req} 的验收口径缺少来源（提出人/既有契约/评审接受）。`,
+    );
+    return;
+  }
+  if (!refText || ACCEPTANCE_SOURCE_PLACEHOLDER.test(refText)) {
+    out.errors.push(
+      `[ERR-CLAR-075] REQ ${req} 的验收口径缺少来源凭证（Q-NNN/文件#符号/IF-xxx/评审阶段+round/ESC-xxx）。`,
+    );
+    return;
+  }
+  const proposer = /提出人|proposer/i.test(sourceText);
+  const existing = /既有契约|existing/i.test(sourceText);
+  const reviewer = /评审|reviewer/i.test(sourceText);
+  if (proposer) {
+    const questionRefs = [...refText.matchAll(/\bQ-\d{3}\b/g)].map((match) => match[0]);
+    const confRefs = [...refText.matchAll(/\bCONF-\d{3}\b/g)].map((match) => match[0]);
+    if (questionRefs.length === 0 && confRefs.length === 0) {
+      out.errors.push(
+        `[ERR-CLAR-075] REQ ${req} 标注来源为提出人，但来源凭证缺少 Q-NNN（提出问题）或 CONF-NNN（确认记录）。`,
+      );
+      return;
+    }
+    if (state) {
+      for (const id of questionRefs) {
+        const question = (state.questions ?? []).find((item) => item.id === id);
+        if (!question) {
+          out.errors.push(`[ERR-CLAR-075] REQ ${req} 的来源凭证引用了不存在的确认问题 ${id}。`);
+        } else if (question.status !== "answered") {
+          out.errors.push(`[ERR-CLAR-075] REQ ${req} 的来源凭证引用的 ${id} 尚未回答。`);
+        } else if (!["incorporated", "no-impact"].includes(question.disposition ?? "")) {
+          out.errors.push(
+            `[ERR-CLAR-075] REQ ${req} 的来源凭证引用的 ${id} 尚未处置为 incorporated/no-impact。`,
+          );
+        }
+      }
+      for (const id of confRefs) {
+        if (!(state.confirmations ?? []).some((record) => record.id === id || record.confirmationId === id)) {
+          out.errors.push(`[ERR-CLAR-075] REQ ${req} 的来源凭证引用了不存在的确认记录 ${id}。`);
+        }
+      }
+    }
+    return;
+  }
+  if (existing) {
+    if (!/(?:[A-Za-z0-9_./-]+\.[A-Za-z0-9]+#[\w$.-]+|\b(?:IF|FIELD|FRAME|UI|REQ)-\d{3}\b)/.test(refText)) {
+      out.errors.push(
+        `[ERR-CLAR-075] REQ ${req} 标注来源为既有契约，但来源凭证必须引用真实存在来源（文件#符号 / IF-xxx / 契约项 ID / REQ-xxx）。`,
+      );
+    }
+    return;
+  }
+  if (reviewer) {
+    if (!/(?:clarification_review|simple_review|design_p1_review|design_p2_review|code_review|test_code_review|评审|round|r\d|\bF-\d{3}\b|\bESC-\d{3}\b)/i.test(refText)) {
+      out.errors.push(
+        `[ERR-CLAR-075] REQ ${req} 标注来源为评审接受，但来源凭证必须引用已批准评审阶段+round 或 finding/ESC ID。`,
+      );
+      return;
+    }
+    if (state) {
+      const escIds = [...refText.matchAll(/\bESC-\d{3}\b/g)].map((match) => match[0]);
+      for (const id of escIds) {
+        const escalation = (state.escalations ?? []).find((item) => item.id === id);
+        if (!escalation || escalation.status !== "resolved") {
+          out.errors.push(`[ERR-CLAR-075] REQ ${req} 的来源凭证引用的 ${id} 不存在或尚未 resolved。`);
+        }
+      }
+    }
+    return;
+  }
+  out.errors.push(
+    `[ERR-CLAR-075] REQ ${req} 的验收口径来源「${sourceText}」非法；只能是 提出人 / 既有契约 / 评审接受。`,
+  );
 }
 
 const CONSTRAINT_SECTION_NAMES = ["约束继承与新增", "约束继承与新增分区"];
@@ -1651,6 +2094,7 @@ function validateClarificationInMode(
 ): ValidationResult {
   const out = result();
   const enforcedNfr = nfrEnforced(state);
+  const v2 = Boolean(state && isWorkflowV2(state));
   requireSections(
     markdown,
     [
@@ -1698,7 +2142,7 @@ function validateClarificationInMode(
   if (requirements.length === 0) {
     pushIssue(out, "ERR-CLAR-023", undefined, "澄清件#功能需求");
   }
-  checkAcceptanceSemantics(markdown, requirements, "澄清件", out);
+  checkAcceptanceSemantics(markdown, requirements, "澄清件", out, { v2, state });
   checkDeclaredRequirementCounts(markdown, requirements, out);
 
   const outOfScope = sectionText(markdown, ["范围外", "范围外（明确不做）", "明确不做"]).trim();
@@ -1706,13 +2150,13 @@ function validateClarificationInMode(
   if (!outOfScopeText || /^(无|暂无|待定|-)+$/.test(outOfScopeText)) {
     pushIssue(out, "ERR-CLAR-024", undefined, "澄清件#范围外");
   }
-  checkScopeOutOfScopeQuality(markdown, out);
-  const scopeBounding = checkScopeBounding(markdown, out);
+  checkScopeOutOfScopeQuality(markdown, out, { v2 });
+  const scopeBounding = checkScopeBounding(markdown, out, { v2 });
   checkScopeOverlap(markdown, out);
 
   checkAmbiguity(markdown, out);
   checkTechStack(markdown, out, denylist);
-  checkTechStackConfirmation(markdown, out);
+  checkTechStackConfirmation(markdown, out, { v2, state });
 
   const prototype = sectionText(markdown, ["功能原型"]);
   if (prototype.trim().length < 30) {
@@ -1791,18 +2235,25 @@ function validateClarificationInMode(
         );
       }
     }
-    if (nfrTable.rows.length < 8) {
-      out.errors.push(`NFR 分析表至少需要 8 行（当前 ${nfrTable.rows.length} 行）。`);
-    }
-    if (categories.size < 6) {
-      out.errors.push(`NFR 分析表至少覆盖 6 个标准类别（当前 ${categories.size} 个）。`);
-    }
-    if (nfrIndicators.length === 0) {
-      out.errors.push("至少需要一个适用的 NFR 指标。");
+    // K10: v2 removes the fixed row/category/applicable-count thresholds (zero-applicable NFR is
+    // allowed; applicability is risk-derived). Legacy keeps the old hard bars.
+    if (!v2) {
+      if (nfrTable.rows.length < 8) {
+        out.errors.push(`NFR 分析表至少需要 8 行（当前 ${nfrTable.rows.length} 行）。`);
+      }
+      if (categories.size < 6) {
+        out.errors.push(`NFR 分析表至少覆盖 6 个标准类别（当前 ${categories.size} 个）。`);
+      }
+      if (nfrIndicators.length === 0) {
+        out.errors.push("至少需要一个适用的 NFR 指标。");
+      }
+    } else if (nfrTable.rows.length === 0) {
+      out.errors.push("NFR 分析表至少需要一行（可为「不适用：理由」的零适用记录）。");
     }
   }
 
-  checkClarificationAngles(markdown, out);
+  checkClarificationAngles(markdown, out, { v2 });
+  if (v2) checkScopeBoundingRisk(markdown, out);
   checkUiClarification(markdown, out);
 
   const designRegistry = buildDesignRegistry({ mode: "standard", clarificationMarkdown: markdown });
@@ -1828,7 +2279,43 @@ export interface FeasibilityData {
   conditions: string[];
 }
 
-export function validateFeasibility(markdown: string): ValidationResult {
+const FEASIBILITY_VERDICT_MAP: Record<string, FeasibilityData["verdict"]> = {
+  feasible: "feasible",
+  可行: "feasible",
+  conditional: "conditional",
+  有条件可行: "conditional",
+  not_feasible: "not_feasible",
+  不可行: "not_feasible",
+};
+
+/** Strict verdict line: `结论枚举：feasible` or `结论：可行` (anchored whole line). */
+function strictFeasibilityVerdict(markdown: string): FeasibilityData["verdict"] | undefined {
+  for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
+    const match = /^\s*(?:[-*]\s*)?(?:结论枚举|结论)\s*[:：]\s*`?(feasible|conditional|not_feasible|有条件可行|不可行|可行)`?\s*[。.]?\s*$/i.exec(
+      line,
+    );
+    if (!match) continue;
+    const key = match[1].toLowerCase();
+    return FEASIBILITY_VERDICT_MAP[key] ?? FEASIBILITY_VERDICT_MAP[match[1]];
+  }
+  return undefined;
+}
+
+/** Negation-aware legacy fallback (`不是不可行，而是有条件可行` must be conditional, not not_feasible). */
+function fallbackFeasibilityVerdict(conclusion: string): FeasibilityData["verdict"] | undefined {
+  const cleaned = conclusion
+    .replace(/(?:不是|并非|并不是|绝非|不会|不排除|不能说是)\s*[^，。；\n]{0,4}?不可行/g, "")
+    .replace(/(?:不是|并非)\s*不可行/g, "");
+  if (/有条件可行/.test(cleaned)) return "conditional";
+  if (/不可行/.test(cleaned)) return "not_feasible";
+  if (/可行/.test(cleaned)) return "feasible";
+  return undefined;
+}
+
+export function validateFeasibility(
+  markdown: string,
+  options: { v2?: boolean } = {},
+): ValidationResult {
   const out = result();
   requireSections(
     markdown,
@@ -1841,11 +2328,19 @@ export function validateFeasibility(markdown: string): ValidationResult {
     { missing: "ERR-FEAS-001", empty: "ERR-FEAS-002" },
   );
   const conclusion = sectionText(markdown, ["结论"]);
-  let verdict: FeasibilityData["verdict"] = "feasible";
-  if (/不可行/.test(conclusion)) verdict = "not_feasible";
-  else if (/有条件可行/.test(conclusion)) verdict = "conditional";
-  else if (/可行/.test(conclusion)) verdict = "feasible";
-  else pushIssue(out, "ERR-FEAS-010", undefined, "可行性#结论");
+  let verdict = strictFeasibilityVerdict(markdown);
+  if (!verdict) {
+    if (options.v2) {
+      out.errors.push(
+        "[ERR-CLAR-071] 可行性结论必须使用严格枚举字段（结论枚举：feasible | conditional | not_feasible 或 结论：可行 / 有条件可行 / 不可行 独立行）；不能用自由文本子串判定（如“不是不可行，而是有条件可行”须配合枚举字段）。",
+      );
+    }
+    verdict = fallbackFeasibilityVerdict(conclusion);
+  }
+  if (!verdict) {
+    pushIssue(out, "ERR-FEAS-010", undefined, "可行性#结论");
+    verdict = "feasible";
+  }
 
   const conditionText = sectionText(markdown, ["前置条件"]).trim();
   const conditions = conditionText
@@ -1854,6 +2349,39 @@ export function validateFeasibility(markdown: string): ValidationResult {
     .filter((line) => line && !/^无$/.test(line));
   if (verdict === "conditional" && conditions.length === 0) {
     pushIssue(out, "ERR-FEAS-011", undefined, "可行性#前置条件");
+  }
+  if (options.v2) {
+    const basis = sectionText(markdown, ["依据"]).replace(/[\s>#*`\-|]/g, "");
+    const basisHasEvidence =
+      /(现有实现|现有代码|代码位置|技术约束|资源|依赖|[\w./-]+\.(?:ts|js|mjs|py|go|java|json|md)|\b(?:REQ|IF|MOD|FIELD)-\d{3}\b)/.test(
+        sectionText(markdown, ["依据"]),
+      );
+    if (basis.length < 30 || !basisHasEvidence || /^(待补充|无|暂无|tbd|todo)/i.test(basis)) {
+      out.errors.push(
+        "[ERR-CLAR-072] 可行性「依据」必须包含实质内容（≥30 字符）与可核查要素（现有实现/代码位置/技术约束/资源/依赖/文件或 ID 引用），不能只有标题或占位。",
+      );
+    }
+    const riskText = sectionText(markdown, ["风险与应对", "风险"]);
+    const riskCompact = riskText.replace(/\s/g, "");
+    if (
+      riskCompact.length < 20 ||
+      !/(应对|缓解|降级|回退|验证|措施|监控|修复)/.test(riskText) ||
+      /^(待补充|无|暂无|tbd|todo)/i.test(riskCompact)
+    ) {
+      out.errors.push(
+        "[ERR-CLAR-072] 可行性「风险与应对」必须包含具体风险与应对措施（≥20 字符，含应对/缓解/降级/回退/验证等），不能只有标题或占位。",
+      );
+    }
+    if (verdict === "conditional") {
+      const missingCriterion = conditions.filter(
+        (line) => !/(?:完成标准|验收)\s*[:：]/.test(line),
+      );
+      if (missingCriterion.length > 0) {
+        out.errors.push(
+          `[ERR-CLAR-073] 有条件可行的每条前置条件必须包含可验证完成标准（完成标准：<可判定方式> / 验收：...）；缺少完成标准：${missingCriterion.join("；")}`,
+        );
+      }
+    }
   }
   out.data = { verdict, conditions } satisfies FeasibilityData;
   return out;
@@ -2490,6 +3018,7 @@ function validateSimpleDesignInMode(
   state?: RequirementState,
 ): ValidationResult {
   const out = result();
+  const v2 = Boolean(state && isWorkflowV2(state));
   requireSections(
     markdown,
     [
@@ -2535,14 +3064,14 @@ function validateSimpleDesignInMode(
   if (requirements.length === 0) {
     out.errors.push("至少需要一条功能需求。");
   }
-  checkAcceptanceSemantics(markdown, requirements, "简易设计", out);
+  checkAcceptanceSemantics(markdown, requirements, "简易设计", out, { v2, state });
 
   const outOfScope = sectionText(markdown, ["范围外", "范围外（明确不做）", "明确不做"]).trim();
   const outOfScopeText = outOfScope.replace(/^[-*]\s*/gm, "").trim();
   if (!outOfScopeText || /^(无|暂无|待定|-)+$/.test(outOfScopeText)) {
     pushIssue(out, "ERR-CLAR-024", undefined, "简易设计#范围外");
   }
-  checkScopeOutOfScopeQuality(markdown, out);
+  checkScopeOutOfScopeQuality(markdown, out, { v2 });
 
   const prototype = sectionText(markdown, ["功能原型"]);
   const prototypeChecks: Array<[string, RegExp]> = [
@@ -2624,14 +3153,18 @@ function validateSimpleDesignInMode(
         if (indicator) nfrIndicators.push(indicator);
       }
     }
-    if (nfrTable.rows.length < 4) {
-      out.errors.push(`NFR 与设计响应表至少需要 4 行（当前 ${nfrTable.rows.length} 行）。`);
-    }
-    if (categories.size < 4) {
-      out.errors.push(`NFR 与设计响应表至少覆盖 4 个标准类别（当前 ${categories.size} 个）。`);
-    }
-    if (nfrIndicators.length === 0) {
-      out.errors.push("至少需要一个适用的 NFR 指标。");
+    if (!v2) {
+      if (nfrTable.rows.length < 4) {
+        out.errors.push(`NFR 与设计响应表至少需要 4 行（当前 ${nfrTable.rows.length} 行）。`);
+      }
+      if (categories.size < 4) {
+        out.errors.push(`NFR 与设计响应表至少覆盖 4 个标准类别（当前 ${categories.size} 个）。`);
+      }
+      if (nfrIndicators.length === 0) {
+        out.errors.push("至少需要一个适用的 NFR 指标。");
+      }
+    } else if (nfrTable.rows.length === 0) {
+      out.errors.push("NFR 与设计响应表至少需要一行（可为「不适用：理由」的零适用记录）。");
     }
   }
 
@@ -2648,8 +3181,8 @@ function validateSimpleDesignInMode(
     out.errors.push("假设、风险与应对必须包含风险与应对说明。");
   }
 
-  checkTechStackConfirmation(markdown, out);
-  checkSimpleDesignAngles(markdown, out);
+  checkTechStackConfirmation(markdown, out, { v2, state });
+  checkSimpleDesignAngles(markdown, out, { v2 });
   checkSimpleDesignScopeInheritance(markdown, out);
   checkConstraintInheritance(markdown, state, "简易设计", out);
   checkUiSimpleDesign(markdown, out);
@@ -4166,7 +4699,7 @@ function legacyValidateArtifact(
       out = validateClarification(content, DEFAULT_TECH_STACK_DENYLIST, state);
       break;
     case "feasibility":
-      out = validateFeasibility(content);
+      out = validateFeasibility(content, { v2: isWorkflowV2(state) });
       break;
     case "simple-design":
       out = validateSimpleDesign(content, state);

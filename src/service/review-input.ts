@@ -36,6 +36,12 @@ import { reviewScopeForState } from "../review-scope.js";
 import { redactSecrets } from "../redact.js";
 import { effectiveAcceptedKeys } from "../escalation-match.js";
 import { readEvidenceLog } from "../archive.js";
+import {
+  currentPacketContent,
+  latestChangeAssessment,
+  packetSummaryLine,
+} from "../clarification-packet.js";
+import { isWorkflowV2 } from "../workflow-version.js";
 
 const UNTRUSTED_OPEN = "<<<UNTRUSTED-CONTENT";
 const UNTRUSTED_CLOSE = "<<<END-UNTRUSTED-CONTENT>>>";
@@ -369,11 +375,21 @@ function acceptedEscalationsSection(state: RequirementState): string | undefined
   );
   if (resolved.length === 0) return undefined;
   const table = [
-    "| 升级ID | 主题 | 裁决 | requirementAction | 明确接受的条目 | 接受项键（canonical） |",
-    "|---|---|---|---|---|---|",
+    "| 升级ID | 主题 | 裁决 | requirementAction | 明确接受的条目 | 接受项键（canonical） | 来源 | 信任档位 | confirmationId | 确认人（身份未验证） |",
+    "|---|---|---|---|---|---|---|---|---|---|",
     ...resolved.map((escalation) => {
       const keys = effectiveAcceptedKeys(escalation);
-      return `| ${escalation.id} | ${tableCell(escalation.topic)} | ${tableCell(escalation.decision ?? "")} | ${escalation.requirementAction ?? "continue"} | ${tableCell((escalation.acceptedItems ?? []).join("、") || "（无结构化接受条目）")} | ${tableCell(keys.join("、") || "（无）")} |`;
+      const trust = escalation.confirmationTrust ?? "none";
+      const label =
+        trust === "host-ui-answered"
+          ? "Host 中介 UI 回答（插件发起；不验证回答者身份）"
+          : trust === "lead-attested"
+            ? "主控代录、非独立真人证明"
+            : "未记录强确认";
+      const linked = (state.confirmations ?? []).find(
+        (record) => record.confirmationId === escalation.confirmationId,
+      );
+      return `| ${escalation.id} | ${tableCell(escalation.topic)} | ${tableCell(escalation.decision ?? "")} | ${escalation.requirementAction ?? "continue"} | ${tableCell((escalation.acceptedItems ?? []).join("、") || "（无结构化接受条目）")} | ${tableCell(keys.join("、") || "（无）")} | ${escalation.confirmationSource ?? "lead-recorded"} | ${label} | ${tableCell(escalation.confirmationId ?? "（无）")} | ${tableCell(escalation.confirmedBy ?? linked?.confirmedBy ?? "（无）")} |`;
     }),
   ].join("\n");
   return [
@@ -382,8 +398,68 @@ function acceptedEscalationsSection(state: RequirementState): string | undefined
     wrapUntrustedContent("escalations", redactSecrets(table)),
     "",
     "> 只有 `acceptedItems` 中明确列出的条目才视为被真人接受/豁免；未列入的未覆盖/未自动化/人工走查条目仍会被门禁阻断。",
+    "> 信任档位：`host-ui-answered` 为 Host 中介 UI 回答（插件发起，不验证回答者身份）；`lead-attested` 为主控代录、非独立真人证明。`leadSessionID` 只作路由，不作授权凭证。",
     "",
   ].join("\n");
+}
+
+/** Key facts of the frozen clarification packet (single facts source for downstream stages). */
+function packetSection(state: RequirementState): string | undefined {
+  const packet = currentPacketContent(state);
+  if (!packet) return undefined;
+  const lines = [
+    `## 冻结澄清包关键结论（唯一事实源：packetVersion=v${packet.packetVersion}）`,
+    "",
+    `- packetSummary：${packetSummaryLine(state)}`,
+    `- semanticHash=${packet.semanticHash} packetHash=${packet.packetHash} questionsRevision=${packet.questionsRevision}`,
+    "",
+    "### REQ",
+    ...(packet.requirements.length
+      ? packet.requirements.map(
+          (req) => `- ${req.id}（${req.priority}）：${req.description}；验收：${req.acceptance}`,
+        )
+      : ["- （无）"]),
+    "",
+    "### 验收口径与来源",
+    ...(packet.acceptanceSemantics.length
+      ? packet.acceptanceSemantics.map(
+          (item) =>
+            `- ${item.reqId}：入口=${item.entry}；边界=${item.boundary}；反证=${item.counterEvidence}；阈值=${item.thresholdOwner}；来源=${item.source}；凭证=${item.sourceRef}`,
+        )
+      : ["- （无）"]),
+    "",
+    "### 范围",
+    `- 范围内：${packet.scope.inScope.join("；") || "（无）"}`,
+    `- 范围外：${packet.scope.outOfScope.map((item) => item.item).join("；") || "（无）"}`,
+    `- 逐角度不做项：${packet.scope.notDoByAngle
+      .filter((item) => item.decision && !/^不适用/.test(item.decision))
+      .slice(0, 20)
+      .map((item) => `${item.angle}=${item.decision}`)
+      .join("；") || "（无）"}`,
+    "",
+    "### 技术栈确认",
+    `- 技术栈：${packet.techStack.stack}；运行时：${packet.techStack.runtime}；确认问题=${packet.techStack.sourceQuestionId}；选项=${packet.techStack.optionId ?? "（无）"}；确认人=${packet.techStack.confirmedBy}；确认时间=${packet.techStack.confirmedAt}；信任档位=${packet.techStack.trustLevel}${packet.techStack.trustLevel === "host-ui-answered" ? "（Host 中介 UI 回答，不验证回答者身份）" : "（主控代录、非独立真人证明）"}；confirmationId=${packet.techStack.confirmationId || "（无）"}`,
+    "",
+    "### 可行性",
+    `- 结论=${packet.feasibility.verdict}；条件已接受=${packet.feasibility.conditionsAccepted ? "是" : "否"}；条件=${packet.feasibility.conditions.map((item) => item.text).join("；") || "（无）"}`,
+    "",
+    "### 问题处置",
+    ...(packet.questions.length
+      ? packet.questions.map(
+          (question) =>
+            `- ${question.id}（${question.disposition}）：${question.text} → ${question.answer}${question.refs?.length ? `；落点=${question.refs.join("、")}` : ""}`,
+        )
+      : ["- （无问题）"]),
+  ];
+  const assessment = latestChangeAssessment(state);
+  if (assessment) {
+    lines.push(
+      "",
+      "### 最近语义变化分类",
+      `- ${assessment.assessmentId}：${assessment.changeClass} domains=${assessment.domains.join("、") || "无"} impactClass=${assessment.impactClass}${assessment.ambiguous ? "（ambiguous）" : ""} changedPaths=${assessment.changedPaths.join("、") || "无"}`,
+    );
+  }
+  return [lines.join("\n"), ""].join("\n");
 }
 
 /**
@@ -457,10 +533,12 @@ export function buildReviewMaterial(
   // The Q&A record only exists once a question was raised. Simple mode has no clarifying stage, so
   // listing `qa.md` unconditionally would report a missing artifact that was never meant to exist.
   const hasQa = existsSync(qaFile);
+  const packet = currentPacketContent(state);
   const sources: string[] = [
     "state.json",
     "requirement.md",
     ...(hasQa ? ["qa.md"] : []),
+    ...(packet ? ["clarification-packet.json"] : []),
   ];
   const blocks: string[] = [];
   const archivedFiles = [
@@ -485,7 +563,10 @@ export function buildReviewMaterial(
       `- 评审阶段：${stage}（${meta?.label ?? stage}）`,
       `- 你的角色：${ROLE_LABEL[reviewer] ?? reviewer}（${reviewer}）`,
       `- 被评审交付件：${reviewedFile} sha256=${reviewedHash}`,
-      `- 材料清单：原始需求、${hasQa ? "澄清问答" : "（无澄清问答）"}、${designated.map((item) => item.title).join("、")}${
+      ...(isWorkflowV2(state)
+        ? [`- 澄清包：${packetSummaryLine(state)}`]
+        : []),
+      `- 材料清单：原始需求、${hasQa ? "澄清问答" : "（无澄清问答）"}、${packet ? "冻结澄清包关键结论" : ""}${packet ? "、" : ""}${designated.map((item) => item.title).join("、")}${
         stage === "code_review"
           ? "、本阶段产品源码交付件 diff（已排除第三方/非源码交付件与测试源码，排除清单单列）、AGENTS.md、验证证据"
           : ""
@@ -509,6 +590,9 @@ export function buildReviewMaterial(
       "",
     ].join("\n"),
   );
+
+  const packetInfo = packetSection(state);
+  if (packetInfo) blocks.push(packetInfo);
 
   const acceptedSection = acceptedEscalationsSection(state);
   if (acceptedSection) blocks.push(acceptedSection);
@@ -668,6 +752,8 @@ async function recordDelivery(
         pageChars: delivery.pageChars,
         digest: delivery.digest,
         artifactHash: delivery.artifactHash,
+        materialVersion: delivery.materialVersion,
+        packetVersion: delivery.packetVersion,
       },
     });
     return record;
@@ -703,6 +789,8 @@ export async function reviewInput(
 
   const material = buildReviewMaterial(state, stage, reviewer);
   const digest = sha256(material.text);
+  const packetVersion = currentPacketContent(state)?.packetVersion;
+  const materialVersion = `${packetVersion ?? 0}:${state.questionsRevision ?? 0}:${digest.slice(0, 12)}`;
   const existing = (state.reviewInputs ?? []).find(
     (entry) => entry.stage === stage && entry.reviewer === reviewer,
   );
@@ -734,6 +822,9 @@ export async function reviewInput(
       sources: material.sources,
       totalParts: parts.length,
       pageChars,
+      materialVersion,
+      ...(packetVersion !== undefined ? { packetVersion } : {}),
+      questionsRevision: state.questionsRevision ?? 0,
     },
     partIndex,
   );
@@ -753,7 +844,10 @@ export async function reviewInput(
       ? `[评审输入] 生命周期摘要与已有改进项清单 · ${stage}（${STAGE_META[stage]?.label ?? stage}）`
       : `[评审输入] ${state.id} · ${stage}（${STAGE_META[stage]?.label ?? stage}）`,
     `- 第 ${partIndex + 1}/${parts.length} 页，每页约 ${pageChars} 字符，全文 ${material.text.length} 字符`,
-    `- 材料摘要 sha256=${record.digest.slice(0, 16)}`,
+    `- 材料摘要 sha256=${record.digest.slice(0, 16)}（材料版本=${record.materialVersion ?? "(旧记录)"}）`,
+    ...(packetVersion !== undefined
+      ? [`- 澄清包：v${packetVersion}（semanticHash=${currentPacketContent(state)?.semanticHash.slice(0, 12) ?? "?"}）；问题 revision=${state.questionsRevision ?? 0}`]
+      : []),
     `- 已取页：${record.partsRead.map((page) => page + 1).join("、") || "-"}`,
     complete
       ? "- 材料已取完，可以开始评审"
@@ -765,12 +859,19 @@ export async function reviewInput(
   return `${header}${parts[partIndex]}`;
 }
 
-/** Find the delivery that satisfies one submission attempt, or explain why it does not. */
+/**
+ * Find the delivery that satisfies one submission attempt, or explain why it does not.
+ *
+ * J6: `materialDigest` is the sha256 of the material rebuilt inside the submission lock. Any
+ * material change after the pages were fetched (qa.md, accepted items, observations, existing
+ * improvements, packet content) fails with ERR-REV-060. GA analysis always requires the digest.
+ */
 export function assertReviewInput(
   state: RequirementState,
   stage: Stage,
   reviewer: Role,
   currentHash: string,
+  options: { materialDigest?: string; requireDigest?: boolean } = {},
 ): ReviewInputDelivery {
   const record = (state.reviewInputs ?? []).find(
     (entry) => entry.stage === stage && entry.reviewer === reviewer,
@@ -784,6 +885,20 @@ export function assertReviewInput(
     throw new Error(
       "被评审内容在你取材料之后发生了变化（交付件或代码指纹），手上的材料已失效：请重新调用 req_review_input 取最新材料后再提交。",
     );
+  }
+  const requireDigest = stage === ANALYSIS_STAGE || options.requireDigest === true;
+  if (requireDigest && !record.materialVersion) {
+    throw new Error(
+      "[ERR-REV-062] 分页投递记录缺少材料版本（materialVersion），无法校验材料当前性：请重新调用 req_review_input 从 part 0 取最新材料。",
+    );
+  }
+  if (options.materialDigest !== undefined && record.digest !== options.materialDigest) {
+    throw new Error(
+      "[ERR-REV-060] 材料在你取页之后发生了变化（重建材料 digest 与投递记录不一致）：请重新调用 req_review_input 从 part 0 取最新材料后再提交。",
+    );
+  }
+  if (requireDigest && options.materialDigest === undefined) {
+    throw new Error("[ERR-REV-060] 该阶段必须提供重建材料 digest 进行复核。");
   }
   const missing = Array.from({ length: record.totalParts }, (_, index) => index).filter(
     (index) => !record.partsRead.includes(index),

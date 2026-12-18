@@ -42,7 +42,7 @@ test("cross-table duplicate REQ ID is an error even when the declared count equa
 
 test("unique REQ IDs pass the duplicate check", () => {
   const result = validateClarification(clarificationMd);
-  assert.ok(!result.issues.some((item) => item.code === "ERR-CLAR-076"));
+  assert.ok(!(result.issues ?? []).some((item) => item.code === "ERR-CLAR-076"));
   assert.ok(!result.errors.some((item) => item.includes("重复")));
 });
 

@@ -25,6 +25,7 @@ import {
 import { TEMPLATES } from "../lib/constants.js";
 import { developmentState } from "./gate-fixtures.mjs";
 import { simplePlanFor } from "./test-plan-builder.mjs";
+import { v2State } from "./structured-fixtures.mjs";
 import path from "node:path";
 
 const lead = { agent: "req-lead", sessionID: "ses_esc_struct_lead" };
@@ -478,8 +479,7 @@ test("constraint table binds pending constraints to the actual ESC ID + 接受�
     "| 待定约束A | 待定 | ESC-001（真人裁决） | 待定约束A |",
   );
   const good = {
-    workflowVersion: 2,
-    escalationRefMode: "structured",
+    ...v2State(),
     escalations: [resolvedEscalation("ESC-001", ["待定约束A"])],
   };
   assert.deepEqual(validateSimpleDesign(markdown, good).errors, []);
@@ -505,8 +505,7 @@ test("constraint table binds pending constraints to the actual ESC ID + 接受�
 
   // Decision text alone never accepts.
   const decisionOnly = {
-    workflowVersion: 2,
-    escalationRefMode: "structured",
+    ...v2State(),
     escalations: [resolvedEscalation("ESC-001", [], { decision: "真人裁决：接受待定约束A" })],
   };
   assert.ok(validateSimpleDesign(markdown, decisionOnly).errors.some((item) => item.includes("ERR-ESC-004")));
@@ -589,6 +588,19 @@ test("review material and GA document display canonical accepted keys", async ()
     overrides: v2({ stage: "ga", leadSessionID: lead.sessionID }),
   });
   state.escalations = [resolvedEscalation("ESC-001", ["TC-002", "人工走查"])];
+  state.gaAnalysis = {
+    status: "completed",
+    itemIds: [],
+    attempts: 1,
+    materialDigest: "0".repeat(64),
+    noFindingsBasis: {
+      rationale: "生命周期摘要与已有改进项清单均已核对，未发现与项目无关的通用模式。",
+      materialDigest: "0".repeat(64),
+    },
+  };
+  state.gaAnalysisAttempts = [
+    { attempt: 1, at: new Date().toISOString(), by: "req-improvement-analyst", source: "analyst", outcome: "empty", materialDigest: "0".repeat(64) },
+  ];
   const { saveState } = await import("../lib/store.js");
   saveState(state);
   const material = service.buildReviewMaterial(state, "code_review", "req-code-reviewer");

@@ -25,7 +25,7 @@ import {
   withState,
   writeGenerated,
 } from "../store.js";
-import { executionMode, nowIso } from "../util.js";
+import { executionMode, nowIso, sha256 } from "../util.js";
 import {
   artifactHash,
   canAdvance,
@@ -46,7 +46,14 @@ import {
   reviewMarkdown,
   statusText,
 } from "./common.js";
-import { assertReviewInput } from "./review-input.js";
+import { assertReviewInput, buildReviewMaterial } from "./review-input.js";
+import {
+  currentPacket,
+  packetSummaryLine,
+  recordClarificationPacket,
+} from "../clarification-packet.js";
+import { applyAssessmentToOpenChange, applyChangeInvalidationPlan } from "../change-impact.js";
+import { reportMismatch } from "../packet-change.js";
 import { validateArtifact } from "../validation.js";
 import { parseNfrRows, nfrCurrentEntries, syncNfrIdLedger } from "../nfr-registry.js";
 import {
@@ -247,7 +254,15 @@ export function normalizeChecklist(
 
 export async function reviewSubmit(
   controlDir: string,
-  context: { agent: string; sessionID: string },
+  context: {
+    agent: string;
+    sessionID: string;
+    hostQuestions?: {
+      probe(): { available: boolean; reason?: string };
+      ask(input: Record<string, unknown>): Promise<{ answers: Array<{ id: string; selected: string[]; custom?: string }> }>;
+    };
+    callId?: string;
+  },
   input: {
     requirementId?: string;
     stage: Stage;
@@ -453,7 +468,12 @@ export async function reviewSubmit(
       }
       // Independence gate: the reviewer's preset has no file/shell tools, so the only material it
       // can have come from is the plugin's delivery. Require a complete, still-current delivery.
-      const delivery = assertReviewInput(current, input.stage, reviewer, currentHash);
+      // J6: rebuild the material inside the lock and compare its digest with the delivery record.
+      const material = buildReviewMaterial(current, input.stage, reviewer);
+      const materialDigest = sha256(material.text);
+      const delivery = assertReviewInput(current, input.stage, reviewer, currentHash, {
+        materialDigest,
+      });
       let review = latestReview(current, input.stage);
       if (!review || review.artifactHash !== currentHash) {
         review = {
@@ -536,12 +556,65 @@ export async function reviewSubmit(
         checklist: normalizedChecklist,
         inputDigest: delivery.digest,
         factsDigest: facts.factsDigest,
+        ...(delivery.materialVersion ? { materialVersion: delivery.materialVersion } : {}),
+        ...(currentPacket(current)
+          ? {
+              packetVersion: currentPacket(current)!.packetVersion,
+              packetSemanticHash: currentPacket(current)!.semanticHash,
+            }
+          : {}),
         ...(input.counterEvidence?.trim()
           ? { counterEvidence: input.counterEvidence.trim() }
           : {}),
       });
-      review.status = computeReviewStatus(review, currentHash);
       review.updatedAt = nowIso();
+      let simplePacketLine = "";
+      if (input.decision === "approved" && input.stage === "simple_review") {
+        // K2 simple mode: approval freezes the merged design as a ClarificationPacket and classifies
+        // its change relative to the previous packet (K11).
+        const simpleDesign = readArtifact(current.controlDir, current.id, "simple-design") ?? "";
+        const packetResult = recordClarificationPacket(current, {
+          simpleDesignMd: simpleDesign,
+          frozenBy: reviewer,
+          at: nowIso(),
+          ...(current.changes.some((change) => change.status === "open")
+            ? {
+                reported: {
+                  source: "cr-impact" as const,
+                  value: current.changes.find((change) => change.status === "open")?.reportedImpact,
+                },
+              }
+            : {}),
+        });
+        simplePacketLine = `冻结澄清包：packetVersion=v${packetResult.record.packetVersion} semanticHash=${packetResult.record.semanticHash.slice(0, 12)} packetHash=${packetResult.record.packetHash.slice(0, 12)}`;
+        if (packetResult.assessment) {
+          const assessment = packetResult.assessment;
+          const mismatch = reportMismatch(assessment);
+          if (current.changes.some((change) => change.status === "open")) {
+            const outcome = applyAssessmentToOpenChange(current, assessment, { at: nowIso() });
+            simplePacketLine += `；变更分类=${assessment.changeClass}（${assessment.domains.join("、") || "无"}，${assessment.impactClass}）；失效：交付件 ${outcome.applied.supersededArtifacts.map((item) => `${item.kind}@v${item.version}`).join("、") || "无"}，评审 ${outcome.applied.supersededReviewRounds.map((item) => `${item.stage}@r${item.round}`).join("、") || "无"}`;
+          } else if (
+            assessment.changeClass === "semantic" &&
+            assessment.domains.some((domain) => domain !== "questions")
+          ) {
+            const applied = applyChangeInvalidationPlan(
+              current,
+              assessment.invalidation,
+              `packet-v${packetResult.record.packetVersion}`,
+              nowIso(),
+            );
+            simplePacketLine += `；语义失效：交付件 ${applied.supersededArtifacts.map((item) => `${item.kind}@v${item.version}`).join("、") || "无"}，评审 ${applied.supersededReviewRounds.map((item) => `${item.stage}@r${item.round}`).join("、") || "无"}`;
+          }
+          if (mismatch) simplePacketLine += `\n- [ERR-CLAR-066] ${mismatch.message}`;
+        }
+        // The packet is now active: the review hash used by gates includes its domain hashes, so
+        // bind the approval to that final hash rather than the pre-packet one.
+        const finalHash = currentReviewHash(current, input.stage, artifactKind) ?? currentHash;
+        review.artifactHash = finalHash;
+        const lastSubmission = review.submissions[review.submissions.length - 1];
+        if (lastSubmission) lastSubmission.artifactHash = finalHash;
+      }
+      review.status = computeReviewStatus(review, review.artifactHash);
       if (
         input.decision === "approved" &&
         (input.stage === "clarification_review" || input.stage === "simple_review")
@@ -576,6 +649,10 @@ export async function reviewSubmit(
         `- 本轮意见：${createdFindingIds.length ? createdFindingIds.join("、") : "无"}`,
         `- 本轮非阻塞观察：${createdObservationIds.length ? createdObservationIds.join("、") : "无"}`,
         `- 当前状态：${review.status}`,
+        ...(isWorkflowV2(current) && !simplePacketLine
+          ? [`- 澄清包：${packetSummaryLine(current)}`]
+          : []),
+        ...(simplePacketLine ? [`- ${simplePacketLine}`] : []),
         ...(checklistMode === "legacy"
           ? ["- 警告：旧需求（workflowVersion=1/legacy）无结构化适用性事实，J1 按旧兼容规则 + warning 运行。"]
           : []),

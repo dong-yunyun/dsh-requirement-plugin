@@ -93,13 +93,22 @@ function parseAcceptanceSemantics(markdown: string): AcceptanceSemanticsRow[] {
   const table = firstTable(markdown, ["验收口径语义", "验收判定语义"]);
   if (!table) return [];
   return table.rows
-    .map((row) => ({
-      reqId: tableCell(row, "REQ").trim(),
-      entry: tableCell(row, "判定入口").trim(),
-      boundary: tableCell(row, "边界条件").trim(),
-      counterexample: tableCell(row, "反证条件").trim(),
-      thresholdOwner: tableCell(row, "阈值归属").trim(),
-    }))
+    .map((row) => {
+      const sourceHeader = table.headers.find((header) => {
+        const name = header.replace(/\s/g, "");
+        return name.includes("来源") && !name.includes("凭证");
+      });
+      const refHeader = table.headers.find((header) => header.replace(/\s/g, "").includes("来源凭证"));
+      return {
+        reqId: tableCell(row, "REQ").trim(),
+        entry: tableCell(row, "判定入口").trim(),
+        boundary: tableCell(row, "边界条件").trim(),
+        counterexample: tableCell(row, "反证条件").trim(),
+        thresholdOwner: tableCell(row, "阈值归属").trim(),
+        ...(sourceHeader ? { source: (row[sourceHeader] ?? "").trim() } : {}),
+        ...(refHeader ? { sourceRef: (row[refHeader] ?? "").trim() } : {}),
+      };
+    })
     .filter((row) => row.reqId);
 }
 

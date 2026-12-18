@@ -33,6 +33,8 @@ const DOMAINS = new Set([
   "ESC",
   "NFR",
   "CHG",
+  "CONF",
+  "GA",
   "GEN",
   "PROTO",
   "EXEC",

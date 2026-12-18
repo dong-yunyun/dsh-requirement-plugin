@@ -43,13 +43,29 @@ export function hotfixEntryBlockers(state: RequirementState): string[] {
     }
   }
   const auth = state.hotfixAuthorization;
+  const requireHost = state.config?.confirmations?.requireHost === true;
   const authOk =
     Boolean(auth) &&
     String(auth!.confirmationId ?? "").trim().length > 0 &&
-    String(auth!.confirmedBy ?? "").trim().length > 0;
-  if (!authOk && !hotfixEscalationAccepted(state)) {
+    String(auth!.confirmedBy ?? "").trim().length > 0 &&
+    (!requireHost || auth!.trustLevel === "host-ui-answered");
+  const escalationOk = (() => {
+    if (!hotfixEscalationAccepted(state)) return false;
+    if (!requireHost) return true;
+    const esc = (state.escalations ?? []).find(
+      (item) =>
+        item.status === "resolved" &&
+        (item.acceptedItems ?? []).some(
+          (accepted) => accepted === `hotfix:${state.id}` || accepted === `hotfix:${state.id}:authorization`,
+        ),
+    );
+    return esc?.confirmationTrust === "host-ui-answered";
+  })();
+  if (!authOk && !escalationOk) {
     blockers.push(
-      "[ERR-HOT-001] 热修缺少授权：需要 hotfix-note 中记录的 confirmationId（Host 中介 UI 回答（插件发起）或显式标注的主控代录 lead-attested），或 resolved 的 ESC 接受项精确含 \"hotfix:<需求ID>\"。",
+      requireHost
+        ? "[ERR-CONF-004] 热修授权需要 Host UI 确认（host-ui-answered）；当前缺少插件签发的一次性确认记录，requireHost=true 下失败封闭。"
+        : "[ERR-HOT-001] 热修缺少授权：需要插件确认记录（host-ui-answered）或显式标注的主控代录（lead-attested，计入 GA 残余风险），或 resolved 的 ESC 接受项精确含 \"hotfix:<需求ID>\"。",
     );
   }
   return blockers;

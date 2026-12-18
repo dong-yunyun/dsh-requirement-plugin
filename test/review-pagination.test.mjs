@@ -9,7 +9,7 @@ import path from "node:path";
 import * as service from "../lib/service/index.js";
 import { assertReviewInput } from "../lib/service/review-input.js";
 import { loadState } from "../lib/store.js";
-import { clarificationMd, feasibilityMd } from "./fixtures.mjs";
+import { clarificationMd, feasibilityMd, seedTechStackConfirmation } from "./fixtures.mjs";
 
 const lead = { agent: "req-lead", sessionID: "ses_page_lead" };
 const clarifier = { agent: "req-clarifier", sessionID: "ses_page_clarifier" };
@@ -37,6 +37,7 @@ async function toClarificationReview(project) {
     autoDrive: false,
   });
   const id = /REQ-\d{8}-\d{3}/.exec(created)[0];
+  await seedTechStackConfirmation(service, project, lead, clarifier, id);
   await service.questionAction(project, clarifier, {
     action: "add",
     requirementId: id,
@@ -45,7 +46,14 @@ async function toClarificationReview(project) {
   await service.questionAction(project, lead, {
     action: "answer",
     requirementId: id,
-    answers: [{ questionId: "Q-001", answer: "抛出 TypeError。" }],
+    answers: [{ questionId: "Q-002", answer: "抛出 TypeError。" }],
+  });
+  await service.questionAction(project, lead, {
+    action: "dispose",
+    requirementId: id,
+    questionId: "Q-002",
+    disposition: "incorporated",
+    refs: ["REQ-001"],
   });
   await service.artifactAction(project, clarifier, {
     requirementId: id,

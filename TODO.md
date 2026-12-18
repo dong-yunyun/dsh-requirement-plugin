@@ -934,7 +934,8 @@
 
 ### 66. 真人确认链、问题模型与技术栈/验收语义来源绑定（P0，J2/J3/K5/K8，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 2B-2 组）。实现位置：`src/host-confirmation.ts`（`resolveHostQuestionsBridge`，probe/ask，失败 ERR-CONF-007）、`src/confirmations.ts`（ConfirmationRecord、一次性 confirmationId 签发与消费校验、question/state digest、nonce/过期/usedAt、高风险分类、信任标签、`highRiskAcceptanceWithoutHost`、`prepareConfirmation`/`finalizeConfirmation`、`requireHost`）、`index.js`（`callContext` 从 `agent.ctx.get('userQuestions')` 注入 bridge + callId）、`src/service/clarify.ts`（`req_scope_confirm` 走确认链，`req_question` 问题选项/推荐/回答历史/追加/处置、dispose 确认人）、`src/question-model.ts`（Question v2 校验/追加回答/处置/修订）、`src/service/ga.ts`（`req_escalate(resolve)` 确认链/高风险标注/残余风险；acceptedItems 高风险分类）、`src/hotfix.ts` + `clarify.ts`（热修授权不伪造 plugin-ask，笔记中的 confirmationId 降级 lead-attested 并记录插件记录）、`src/validation.ts`（v2 技术栈确认 ERR-CLAR-040/041/042 绑定 Q/确认记录/选项/确认人；验收口径来源+来源凭证 ERR-CLAR-075）、`src/artifact-schema.ts`/`src/artifact-render.ts`/`src/artifact-legacy-parse.ts`（结构化 payload 技术栈 questionId/optionId/confirmationId 与验收来源列）；`test/confirmations-question-model.test.mjs`、`test/hotfix-flow.test.mjs`。
+- 剩余/边界：默认 `requireHost=false` 且无 Host 桥（直接服务调用/无 UI）时，高风险动作（范围确认/裁决/热修）按设计降级为显式 `lead-attested` 并记录 `highRisk` 与 GA 残余风险，**未默认 fail-closed**；设置 `state.config.confirmations.requireHost=true` 时无桥一律 ERR-CONF-004。真实 Host UI 路径用 fake `userQuestions` 桥验证；宿主 UI 无回答者/非 live root 时 `resolveHostQuestionsBridge.ask` 抛 ERR-CONF-007（主控工具调用会落到降级/拒绝）。`req_question(answer)` 的 UI 提问仅在桥可用时发起，普通回答可 lead-attested。
 - 问题/目标：`req_scope_confirm`/`req_escalate(resolve)` 只记录主控写入的自述，`leadSessionID` 只是路由归属；`createRequirement(type="hotfix")` 无授权字段；Host 若无不可伪造确认凭证需如实降级标注。`Question` 只有 text/why/blocking/status/answer/answeredAt，无 options/推荐项/版本/answeredBy/confirmationId，回答可被覆盖；技术栈缺确认只是 warning、确认不关联已回答阻塞问题 ID，简易模式 designer-p2 补问路径不清；验收语义表四列非空即可，来源可以是作者自填。
 - 修复要求：
   - 确认链：Host 在真实 `ask_user_question` 回答后可提供不可由角色工具伪造的 `confirmationId` 时，scope/escalation/hotfix 记录 ID、问题摘要、回答、确认时间、确认人；Host 暂不支持时如实标注"主控代录、非独立真人证明"，高风险豁免不得宣称强身份验证；`leadSessionID` 不得作为授权凭证（文档/信任边界写清）。
@@ -961,7 +962,7 @@
 
 ### 68. GA 分析 fallback/空提交/无改进项依据与文档状态（P1，J5/J11，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 2B-2 组）。实现位置：`src/ga-analysis.ts`（`recordGaAnalysisAttempt`、`validateFailRecord` 需真实 analyst 尝试或完整读材料+attemptedAt、`validateEmptySubmission` 需 rationale+素材 digest、`renderGaAnalysisSection`、`validateGaAnalysisRecord` ERR-GA-004）、`src/types.ts`（`GaAnalysisAttempt`、`GaAnalysis.rationale/materialDigest/failure/fallbackPending/fallbackItemIds/noFindingsBasis`）、`src/service/ga.ts`（`improvementAction(fail)` 绑定尝试/错误/失败类型并写 failed_recorded；analyst submit 失败尝试持久化、空提交 rationale+digest、fallback pending 标记、GA 文档显式状态/尝试/错误/残余风险/fallback 未入正式索引；`deliverGa` ERR-GA-003；`gates.ts` ga_analysis v2 ERR-GA-004）、`src/improvements.ts`（`markGaAnalysis` 扩展）、`src/service/common.ts`（status 显示 GA 分析状态/attempts/fallback）、`index.js` schema 新参数；测试：`test/ga-analysis-fallback.test.mjs`。
 - 问题/目标：lead 无需证明调用过 analyst 或真实错误即可 `req_improvement(action="fail")` 写 `failed_recorded`；analyst 空列表也 completed 且无理由；`deliverGa` 文档不显示 `gaAnalysis.status`，失败空 item 与正常无改进项不可区分；无"无改进项"判断依据与素材摘要 hash；fallback 项写 pending 时未标"尚未入正式索引"。
 - 修复要求：
   - `failed_recorded` 必须绑定真实 analyst 尝试记录（尝试次数/错误详情/时间/会话）与错误；lead 不能无尝试证据 self-fail，门禁拒绝伪造。
@@ -975,7 +976,7 @@
 
 ### 69. 评审/GA 分析材料提交时 digest 复核（P1，J6，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 2B-2 组）。实现位置：`src/types.ts`（`ReviewInputDelivery.materialVersion/packetVersion/questionsRevision`、`ReviewSubmission.materialVersion/packetVersion/packetSemanticHash`）、`src/service/review-input.ts`（`reviewInput` 计算 materialVersion 并记录、页头显示材料版本/澄清包/问题 revision；`assertReviewInput` 提交时比较重建材料 digest（ERR-REV-060）、GA 分析强制 digest 且要求 materialVersion（ERR-REV-062）；材料变化重建投递记录、旧页失效；材料展示冻结澄清包关键结论/确认链信任档位）、`src/service/review.ts`（reviewSubmit 锁内重建材料并 digest 复核、保存 materialVersion/packetVersion）、`src/service/ga.ts`（GA analyst 提交锁内重建材料+digest 复核）；测试：`test/review-material-digest.test.mjs`。未加跨调用规范化结果缓存（每次重建材料，材料规模小）。
 - 问题/目标：`assertReviewInput` 对普通评审只比较 `artifactHash`，GA 分析跳过 hash；取页后问答、接受豁免、观察项、已有改进项变化而 artifactHash 不变；`reviewSubmit` 保存 inputDigest 却不重算比较；分页记录只有总页数。
 - 修复要求：
   - `reviewSubmit` 提交时重建当前材料并计算 digest，与 `delivery.digest` 比较，不一致拒收（普通评审同时保留 `reviewHash`/`artifactHash` 检查；GA 分析必须启用 digest 检查）。
@@ -1041,7 +1042,9 @@
 
 ### 74. 问答编译进冻结澄清包 + ClarificationPacket 单一事实源（P0，K2/K11，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 2B-2 组）。实现位置：`src/clarification-packet.ts`（`buildClarificationPacket`/`recordClarificationPacket` 确定性编译、packetVersion/packetHash/semanticHash、历史 append-only 与 superseded、`clarification-packet.json` 落盘、`currentPacket`/`assertPacketCurrent`/`assertPacketSemanticCurrent`/`packetSummaryLine`/`latestChangeAssessment`；编译前校验已回答问题 disposition/refs、未决项 ERR-CLAR-064/060、v2 技术栈字段）；`src/packet-change.ts`（`buildPacketSemanticModel`/`diffPacketSemantics`/`classifyPacketChange`/`packetDomainHashes`：结构化字段级 diff，wording-format 仅新版本/审计、semantic 按域、其他/歧义 conservative-full、legacyUnavailable 保守、自报 wording 不一致自动升级 ERR-CLAR-066、不读作者自报）；`src/change-impact.ts`（单一 `INVALIDATION_MATRIX`/`evaluateChangeImpact`/`applyChangeInvalidationPlan`/`applyAssessmentToOpenChange`/`domainsAffectingReview`/`changeImpactRulesDigest`/`CHANGE_IMPACT_VERSION`）；`src/types.ts`（Packet 全字段/评估/版本记录/packetChange counters PCA）；`src/history.ts`（packetChange 计数器）；`src/service/clarify.ts`（`req_scope_confirm` 冻结生成 packet、回答未接入阻断、CR 自报交叉升级、按域失效、scope-baseline 输出 packet/确认/分类）；`src/service/review.ts`（simple_review 批准冻结 packet、绑定最终 review hash、CR 分类）；`src/service/ga.ts`（CR open 不再无条件失效：有 packet 时等重新冻结分类；wording-format 恢复变更前阶段、semantic 按失效域恢复；legacy/无 packet 保守旧规则+告警）；`src/gates.ts`（currentReviewHash 对源评审含 semanticHash，下游评审按 `domainsAffectingReview` 的域 hash 绑定；v2 设计/评审阶段要求当前 packet；packet 语义绑定）；`src/service/common.ts`/`src/service/review-input.ts`（status/brief/材料展示 packet 版本、关键结论、最近变更分类）；`src/service/ga.ts`（GA 文档输出 packet 版本/历史/变更分类）；`src/issue-codes.ts`/`src/issue-messages.ts`（CLAR-060/061/064/065/066/067 等）。
+- 测试：`test/clarification-packet.test.mjs`（确定性/复冻结不增版本、未处置回答阻断 ERR-CLAR-064/075、CR wording-format audit-only 下游保留、semantic 按域最小失效、自报 wording 自动升级 ERR-CLAR-066、NFR 域不失效 build、简易模式批准生成 packet、纯函数 classified/ambiguous/legacy、单一失效矩阵/域 hash）。
+- 剩余/边界：未提供可选只读 `req_packet_diff` 工具（预检复用 `req_packet_diff` 设计接口未接线）；`contracts`/`designInput` 语义域已预留但 packet 语义模型当前为空数组（待 TODO 80 DesignGraph 落地后填充）；`affectedItemIds` 仅预留（无 TC/TDP 反查）；`ArtifactRecord.inputPacketVersion/inputSemanticHash` 在提交时记录，门禁对历史交付件的按域阻断依赖 CR 失效计划（尚未对非 CR 场景的旧交付件逐项提示 ERR-CLAR-061）；下游评审按域 hash 失效（非全量 semanticHash）；`packetHash` 排除冻结时间/版本等易变元数据以便复冻结同内容不产生新版本；证据设计版本（M1/TODO 83）未接入 packetVersion。
 - 问题/目标：qa.md 不在 designer/developer/tester 输入清单；`confirmScope` 不检查答案已纳入澄清件；原始描述/问答/澄清件/可行性/state 五套事实可能不一致，答案可能只停留在 qa.md；简易模式同样问题。**2026-12-18 最新评审修订：增加语义变化分类**——不能因任何组成字段变化就让下游全部返工；须由插件按结构化 packet 语义模型字段级 diff 区分 `wording-format` 与 `semantic`（并细分域），`wording-format` 只产生新版本/审计、不触发下游全量返工，`semantic` 按域精细失效；歧义保守为 `semantic`，AI 不得自降级。
 - 修复要求：
   - 每个问题记录 `disposition: incorporated | no-impact | superseded` 与对应 REQ/章节；已答结论编译进冻结澄清包，qa.md 仅作审计证据；若保留 Q&A 独立输入，则所有下游作者简报必须包含固定版本 qa.md 且冻结哈希覆盖它。
@@ -1079,7 +1082,8 @@
 
 ### 77. 澄清语义硬化（可行性/警告分层/模板减重）（P1，K6/K7/K10，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 2B-2 组）。实现位置：`src/validation.ts`（K6：v2 `checkClarificationAngles` 基于角度覆盖表 14 行/结论/不适用理由 error ERR-CLAR-074、`checkAngleNotDoTable` 逐角度不做项缺表/缺行/占位/过短 error、未知 ANG error，legacy 仍 warning；K7：`validateFeasibility(markdown,{v2})` 严格枚举行解析、否定句回退不误判 `不是不可行，而是有条件可行`、依据/风险正文实质校验 ERR-CLAR-072、conditional 条件完成标准 ERR-CLAR-073；K10：v2 取消失数量门槛（候选 8/范围外 5/NFR 8 行 6 类至少一适用），保留风险派生覆盖 `checkScopeBoundingRisk` ERR-CLAR-078，legacy 旧规则不变）；`src/clarification-quality.ts`（未决语义数/答案未接入数/冻结后变更数/后续结构 finding/澄清评审轮次与质量复查提示，接入 status/brief）；`src/constants.ts`/`spec/templates/clarification.md`（模板加入严格枚举、条件完成标准、确认问题/确认项、验收来源列、风险派生说明）；`spec/checklists.json`（CL-08/CL-11/CL-16/SM-06/SM-07/SM-14 文案同步）；`src/issue-codes.ts`/`issue-messages.ts`（CLAR-071..075/078）；测试：`test/clarification-hardening.test.mjs`。
+- 剩余/边界：模板减重仅实施“v2 放宽数量门槛 + 风险派生覆盖 + 质量度量”，未删除既有章节/未重写为按风险动态章节（保留章节编号以兼容既有工具与测试）；NFR 完整 16 类适用性审查表/零适用（H3）尚未落地，v2 仅允许零适用并取消旧数量门槛；v2 技术栈/角度/验收来源在服务入口直接调用 `validateClarification(md)`（无 state）时仍按 legacy 兼容。
 - 问题/目标：技术栈未确认、ANG-01～14 缺失/角度无结论、按角度不做项缺行/理由多为 warning，与 persona 不一致；可行性用 `/不可行/` 先匹配会把"不是不可行，而是有条件可行"判 not_feasible，依据/风险章节可为空；模板硬数量（候选 ≥8、范围外 ≥5、NFR ≥8 行/6 类且至少一个适用）诱导凑数。
 - 修复要求：
   - 规则三层：语义必需项 error、格式建议 warning、旧需求迁移兼容（按 state 创建版本 legacy，不永久以"旧夹具"软检查）。

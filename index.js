@@ -40,6 +40,7 @@ import { planIgnoreMigration } from './lib/scaffold.js'
 import { improvementsDir } from './lib/improvements.js'
 import { directRunner, setShellRunner } from './lib/shell-run.js'
 import { createPendingPresetCache } from './lib/pending-presets.js'
+import { resolveHostQuestionsBridge } from './lib/host-confirmation.js'
 import {
   AUTHOR_ROLES,
   ROLE_IDS,
@@ -278,12 +279,23 @@ function callContext(exec, config) {
       `[ERR-ROLE-001] 当前 preset「${preset ?? "(未记录)"}」不属于需求流程角色，也未列入 leadPresets；拒绝访问需求工具（fail-closed）。`,
     )
   }
+  let hostQuestions
+  try {
+    hostQuestions = resolveHostQuestionsBridge(agent?.ctx)
+  } catch {
+    hostQuestions = resolveHostQuestionsBridge(undefined)
+  }
   return {
     agentRef: agent,
     role,
     sessionID: agent.id,
     controlDir: controlDirFor(agent, config),
-    service: { agent: role, sessionID: agent.id },
+    service: {
+      agent: role,
+      sessionID: agent.id,
+      hostQuestions,
+      callId: exec?.callId,
+    },
   }
 }
 
@@ -459,25 +471,49 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_question',
       description:
-        '澄清问答：action=add 由澄清人添加阻塞问题；action=answer 由主控记录需求提出人的回答；action=dispose 登记冻结后问题的处置（incorporated 需 refs；no-impact 需 ≥10 字理由与确认人；superseded 需 note 指出替代 Q-ID）。问题集版本 questionsRevision 变化会使冻结范围/评审失效，需更新澄清件后重新 req_scope_confirm 或登记 no-impact。',
+        '澄清问答：action=add 由澄清人添加阻塞问题（v2 简易于 simple_design/simple_review 也允许设计人直接 add，主控也可 add）；action=answer 由主控记录需求提出人的回答（追加历史，不覆盖；经 Host UI 问答时由插件签发一次性 confirmationId）；action=dispose 登记冻结后问题的处置（incorporated 需 refs；no-impact 需 ≥10 字理由与确认人；superseded 需 note 指出替代 Q-ID）。问题选项 2–4 个且 optionId 唯一，技术栈问题（kind=tech-stack）必须给候选、推荐项与理由；回答可带 optionId/confirmedBy/confirmationId。问题集版本 questionsRevision 变化会使冻结范围/评审失效。',
       parameters: params(
         {
           action: enumOf(['add', 'answer', 'dispose']),
           requirementId: requirementIdParam,
           questions: arr(
             obj(
-              { text: str('问题'), why: str('为什么要问'), blocking: bool('是否阻塞，默认 true') },
+              {
+                text: str('问题'),
+                why: str('为什么要问'),
+                blocking: bool('是否阻塞，默认 true'),
+                kind: enumOf(['general', 'tech-stack', 'scope', 'acceptance'], '问题类别；技术栈固定问题用 tech-stack'),
+                options: arr(
+                  obj(
+                    { optionId: str('选项 ID，如 OPT-A'), label: str('选项文本'), rationale: str('选项理由') },
+                    ['optionId', 'label'],
+                  ),
+                  '候选项（2–4 个，optionId 唯一）',
+                ),
+                recommendedOptionId: str('推荐项 optionId（必须在 options 中）'),
+                recommendedReason: str('推荐理由（给推荐项时必填）'),
+                semantic: bool('是否影响范围/验收语义（默认阻塞问题为是）'),
+              },
               ['text'],
             ),
           ),
           answers: arr(
-            obj({ questionId: str('问题 ID'), answer: str('回答') }, ['questionId', 'answer']),
+            obj(
+              {
+                questionId: str('问题 ID'),
+                answer: str('回答'),
+                optionId: str('结构化选项 optionId（须存在于问题 options；技术栈问题必须引用）'),
+                confirmedBy: str('确认人（lead-attested 时记录；plugin-ask 时取 UI 回答）'),
+                confirmationId: str('既有插件签发一次性确认 ID（仅引用，伪造/已用/过期被拒 ERR-CONF-002）'),
+              },
+              ['questionId', 'answer'],
+            ),
           ),
           questionId: str('待处置问题 ID（dispose 必填）'),
           disposition: enumOf(['incorporated', 'no-impact', 'superseded'], '问题处置'),
           note: str('处置说明/理由（no-impact ≥10 字符；superseded 指出替代 Q-NNN）'),
           refs: arr(str(), 'incorporated 处置引用的澄清件 REQ/章节'),
-          confirmedBy: str('no-impact 处置的确认人'),
+          confirmedBy: str('确认人（no-impact 处置必填；answer 时作为 lead-attested 确认人）'),
         },
         ['action'],
       ),
@@ -730,6 +766,8 @@ function toolDefinitions(config) {
           note: str('说明'),
           findingId: str('关联评审意见'),
           findingAction: enumOf(['close', 'waive']),
+          confirmedBy: str('确认人（lead-attested 兜底时记录）'),
+          confirmationId: str('既有插件签发一次性确认 ID（仅引用；伪造/已用/过期/摘要不符被拒 ERR-CONF-002）'),
         },
         ['action'],
       ),
@@ -801,6 +839,15 @@ function toolDefinitions(config) {
           itemId: str('改进项 ID'),
           status: enumOf(['proposed', 'accepted', 'rejected', 'done']),
           note: str('备注'),
+          rationale: str('空列表提交（completed 无改进项）的判断依据（≥10 字符；绑定素材摘要 hash）'),
+          failureKind: enumOf(
+            ['analyst-unavailable', 'analyst-failed', 'timeout', 'validation-failed', 'other'],
+            'fail 兜底的失败类型',
+          ),
+          errorDetail: str('fail 兜底的错误详情（≥10 字符，非占位，已脱敏；须绑定真实 analyst 尝试）'),
+          attemptedAt: str('analyst 尝试时间（无 analyst attempt 记录但已完整读取材料时提供）'),
+          confirmationId: str('失败兜底的确认记录 ID（可选，引用既有插件确认）'),
+          materialDigest: str('空列表提交绑定的素材摘要 sha256（可选；与投递记录不一致被拒）'),
           filter: obj({
             status: enumOf(['proposed', 'accepted', 'rejected', 'done']),
             stage: str(),

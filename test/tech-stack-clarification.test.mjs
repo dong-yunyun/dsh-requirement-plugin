@@ -25,7 +25,7 @@ import {
 } from "../lib/constants.js";
 import { validateClarification, validateSimpleDesign } from "../lib/validation.js";
 import { personaFor } from "../roles.js";
-import { clarificationMd, feasibilityMd } from "./fixtures.mjs";
+import { clarificationMd, feasibilityMd, seedTechStackConfirmation } from "./fixtures.mjs";
 
 const lead = { agent: "req-lead", sessionID: "ses_techstack_lead" };
 const clarifier = { agent: "req-clarifier", sessionID: "ses_techstack_clarifier" };
@@ -86,25 +86,18 @@ function save(state) {
   return state;
 }
 
-/** The clarification fixture plus the proposer-confirmed tech-stack chapter. */
-const CONFIRMED_CLARIFICATION = clarificationMd.replace(
-  "## 10. 范围冻结声明",
-  `## 10. 技术栈与运行环境（需求提出人确认）
-
-- 技术栈：Python 3.11 标准库
-- 运行时版本：Python 3.11
-- 关键依赖：无新增依赖
-- 确认人：需求提出人
-- 确认时间：2026-12-03
-
-## 11. 范围冻结声明`,
-);
+/** The clarification fixture already records the proposer-confirmed tech-stack chapter. */
+const CONFIRMED_CLARIFICATION = clarificationMd;
 
 /** The same chapter without any confirmation wording. */
 const UNCONFIRMED_CLARIFICATION = CONFIRMED_CLARIFICATION.replace(
   "## 10. 技术栈与运行环境（需求提出人确认）",
   "## 10. 技术栈",
-).replace("- 确认人：需求提出人\n- 确认时间：2026-12-03\n", "");
+)
+  .replace("- 确认项：OPT-A\n", "")
+  .replace("- 确认问题：Q-001\n", "")
+  .replace("- 确认人：需求提出人\n", "")
+  .replace("- 确认时间：2026-12-18\n", "");
 
 // ------------------------------------------------------------------ 1. clarifier asks, never decides
 
@@ -221,7 +214,11 @@ test("the simple-design template records the confirmed stack in §1.1 and constr
 // ---------------------------------------------------------------- 5. validator only warns
 
 test("a clarification without a tech-stack record only warns and keeps the old fixtures passing", () => {
-  const legacy = validateClarification(clarificationMd);
+  const noStack = clarificationMd.replace(
+    /## 10\. 技术栈与运行环境[\s\S]*?(?=## 11\.)/,
+    "",
+  );
+  const legacy = validateClarification(noStack);
   assert.deepEqual(legacy.errors, [], "the existing fixture must still be valid");
   assert.ok(
     legacy.warnings.some((item) => item.includes("技术栈") && item.includes("补问")),
@@ -378,6 +375,7 @@ async function toClarificationReview(project) {
     autoDrive: false,
   });
   const id = /REQ-\d{8}-\d{3}/.exec(created)[0];
+  await seedTechStackConfirmation(service, project, lead, clarifier, id);
   await service.artifactAction(project, clarifier, {
     requirementId: id,
     kind: "clarification",

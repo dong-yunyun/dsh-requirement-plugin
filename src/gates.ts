@@ -36,6 +36,14 @@ import { isWorkflowV2 } from "./workflow-version.js";
 import { computeFeasibilityHashes, scopeFreezeBlockers } from "./scope-binding.js";
 import { stripAgentsUserRegion } from "./agents-guide.js";
 import { deferredBaselineBlockers } from "./baseline-policy.js";
+import { domainsAffectingReview } from "./change-impact.js";
+import {
+  assertPacketCurrent,
+  currentPacket,
+  currentPacketContent,
+} from "./clarification-packet.js";
+import { packetDomainHashes } from "./packet-change.js";
+import { validateGaAnalysisRecord } from "./ga-analysis.js";
 
 // `executionMode` lives in `util` so the validator can share it without importing `gates`.
 export { executionMode };
@@ -75,6 +83,52 @@ export function currentReviewHash(
 ): string | undefined {
   const artifact = artifactHash(state, artifactKind);
   if (!artifact) return undefined;
+  if (isWorkflowV2(state)) {
+    const packet = currentPacketContent(state);
+    if (packet) {
+      if (stage === "clarification_review" || stage === "simple_review") {
+        let feasibilityHash = state.scope.feasibilityHash ?? "";
+        let conditionsHash = state.scope.conditionsHash ?? "";
+        if (stage === "clarification_review") {
+          const feasibility = readArtifact(state.controlDir, state.id, "feasibility");
+          if (feasibility !== undefined) {
+            const current = computeFeasibilityHashes(feasibility);
+            feasibilityHash = current.feasibilityHash;
+            conditionsHash = current.conditionsHash;
+          }
+        }
+        return `${artifact}:${packet.semanticHash}:${feasibilityHash}:${conditionsHash}:${state.questionsRevision ?? 0}`;
+      }
+      // K11: downstream review validity is bound to the semantic domain hashes relevant to that
+      // stage (so wording-format changes never invalidate downstream reviews, and semantic changes
+      // only invalidate the affected domains).
+      const hashes = packetDomainHashes(packet);
+      const domainPart = domainsAffectingReview(stage)
+        .map((domain) => `${domain}:${hashes[domain]}`)
+        .join(",");
+      if (stage === "code_review") {
+        try {
+          const scopePart = state.baseCommit
+            ? reviewScopeHash(state, "code_review")
+            : codeFingerprint(state.codeDir, state.baseCommit);
+          return `${artifact}:${scopePart}:${domainPart}`;
+        } catch {
+          return undefined;
+        }
+      }
+      if (stage === "test_code_review") {
+        try {
+          const scopePart = state.baseCommit
+            ? reviewScopeHash(state, "test_code_review")
+            : "no-test-code";
+          return `${artifact}:${scopePart}:${domainPart}`;
+        } catch {
+          return `${artifact}:no-test-code:${domainPart}`;
+        }
+      }
+      return `${artifact}:${domainPart}`;
+    }
+  }
   if (
     isWorkflowV2(state) &&
     (stage === "clarification_review" || stage === "simple_review")
@@ -392,6 +446,24 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
   if (state.stage !== "clarifying") {
     for (const blocker of scopeFreezeBlockers(state)) out.blockers.push(blocker);
   }
+  // K2/K11: new requirements require a current frozen ClarificationPacket from the design review
+  // stages onward (legacy requirements skip; simple mode compiles it at simple_review approval).
+  if (
+    isWorkflowV2(state) &&
+    [
+      "clarification_review",
+      "design_p1",
+      "design_p1_review",
+      "design_p2",
+      "design_p2_review",
+    ].includes(state.stage)
+  ) {
+    try {
+      assertPacketCurrent(state);
+    } catch (error) {
+      out.blockers.push((error as Error).message);
+    }
+  }
   // Delivery exits require the requirement branch, a clean working tree and evidence consistent
   // with the committed HEAD (dirty trees may run tests, never deliver). Legacy requirements keep
   // the old behaviour with a warning.
@@ -628,6 +700,8 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
         state.gaAnalysis.status !== "failed_recorded"
       ) {
         out.blockers.push("GA 通用改进分析尚未完成。请调用 req-improvement-analyst。");
+      } else if (isWorkflowV2(state)) {
+        out.blockers.push(...validateGaAnalysisRecord(state));
       }
       // Accepted risks are part of the delivery decision: GA may not proceed while the test report
       // still carries uncovered/unautomated items without a resolved, item-accepting escalation.

@@ -123,6 +123,7 @@ import {
   buildToolchainFixture,
   clarificationMd,
   feasibilityMd,
+  seedTechStackConfirmation,
   testPlanCoverage,
   testPlanTraversal,
 } from "./fixtures.mjs";
@@ -492,6 +493,7 @@ test("full lifecycle reaches GA and records a generic improvement", async () => 
     /已绑定到另一个主控会话/,
   );
 
+  await seedTechStackConfirmation(service, project, lead, clarifier, id);
   await service.questionAction(project, clarifier, {
     action: "add",
     requirementId: id,
@@ -508,10 +510,17 @@ test("full lifecycle reaches GA and records a generic improvement", async () => 
     requirementId: id,
     answers: [
       {
-        questionId: "Q-001",
+        questionId: "Q-002",
         answer: "必须是数字；非数字抛出 TypeError。",
       },
     ],
+  });
+  await service.questionAction(project, lead, {
+    action: "dispose",
+    requirementId: id,
+    questionId: "Q-002",
+    disposition: "incorporated",
+    refs: ["REQ-001"],
   });
 
   await service.artifactAction(project, clarifier, {
@@ -948,6 +957,7 @@ test("simple mode: merged design + one unified review reaches development with v
   let state = loadState(project, id);
   assert.equal(state.mode, "simple");
   assert.equal(state.stage, "simple_design");
+  await seedTechStackConfirmation(service, project, lead, clarifier, id);
 
   const designText = await service.artifactAction(project, p2designer, {
     requirementId: id,

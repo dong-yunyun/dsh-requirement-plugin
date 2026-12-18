@@ -514,12 +514,14 @@ export function markGaAnalysis(
   state: RequirementState,
   status: "completed" | "failed_recorded",
   itemIds: string[],
+  extra: Partial<RequirementState["gaAnalysis"]> = {},
 ): void {
   state.gaAnalysis = {
     ...state.gaAnalysis,
     status,
     itemIds,
     submittedAt: nowIso(),
+    ...extra,
   };
 }
 

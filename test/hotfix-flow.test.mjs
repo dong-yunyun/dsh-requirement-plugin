@@ -131,9 +131,20 @@ test("hotfix cannot start development without hotfix-note/authorization, and suc
   });
   assert.match(submitted, /已提交 hotfix-note/);
   state = loadState(controlDir, id);
-  assert.equal(state.hotfixAuthorization?.confirmationId, "HOT-CONF-001");
-  assert.equal(state.hotfixAuthorization?.source, "plugin-ask");
-  assert.equal(state.hotfixAuthorization?.trustLevel, "host-ui-answered");
+  // J2: a confirmationId written in the note cannot mint a host-ui-answered credential; it is
+  // recorded explicitly as lead-attested (plugin-issued id) and never claimed as Host-verified.
+  assert.match(state.hotfixAuthorization?.confirmationId ?? "", /^conf-/);
+  assert.equal(state.hotfixAuthorization?.source, "lead-attested");
+  assert.equal(state.hotfixAuthorization?.trustLevel, "lead-attested");
+  assert.ok(
+    state.confirmations?.some(
+      (record) =>
+        record.kind === "hotfix-authorization" &&
+        record.trustLevel === "lead-attested" &&
+        record.highRisk === true,
+    ),
+    "a lead-attested high-risk confirmation record is recorded",
+  );
   assert.deepEqual(hotfixEntryBlockers(state), []);
 
   const started = await service.startDevelopment(controlDir, developer, { requirementId: id });

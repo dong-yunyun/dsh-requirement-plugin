@@ -24,7 +24,8 @@ export type CounterKind =
   | "evidence"
   | "change"
   | "escalation"
-  | "confirmation";
+  | "confirmation"
+  | "packetChange";
 
 const PREFIX: Record<CounterKind, string> = {
   question: "Q",
@@ -35,6 +36,7 @@ const PREFIX: Record<CounterKind, string> = {
   change: "CR",
   escalation: "ESC",
   confirmation: "CONF",
+  packetChange: "PCA",
 };
 
 function maxIdNumber(values: string[], prefix: string): number {
@@ -57,6 +59,7 @@ function emptyCounters(): IdCounters {
     change: 0,
     escalation: 0,
     confirmation: 0,
+    packetChange: 0,
     reviewRound: {},
     artifactVersion: {},
   };
@@ -87,7 +90,14 @@ export function maxExistingId(state: RequirementState, kind: CounterKind): numbe
     case "escalation":
       return maxIdNumber(state.escalations.map((item) => item.id), prefix);
     case "confirmation":
-      return 0;
+      return maxIdNumber((state.confirmations ?? []).map((item) => item.id), prefix);
+    case "packetChange":
+      return maxIdNumber(
+        (state.clarificationPacket?.history ?? [])
+          .map((entry) => entry.changeAssessment?.assessmentId ?? "")
+          .filter(Boolean),
+        prefix,
+      );
   }
 }
 
@@ -122,6 +132,7 @@ export function normalizeHistoryState(state: RequirementState): void {
     change: Number(current.change) || 0,
     escalation: Number(current.escalation) || 0,
     confirmation: Number(current.confirmation) || 0,
+    packetChange: Number(current.packetChange) || 0,
     reviewRound: { ...(current.reviewRound ?? {}) },
     artifactVersion: { ...(current.artifactVersion ?? {}) },
   };

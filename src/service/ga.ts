@@ -4,6 +4,7 @@ import type {
   ImprovementStatus,
   ImprovementSubmission,
   RequirementState,
+  Stage,
 } from "../types.js";
 import { ROLE, STAGE_META } from "../constants.js";
 import {
@@ -15,6 +16,7 @@ import {
 } from "../store.js";
 import {
   nowIso,
+  sha256,
   truncate,
 } from "../util.js";
 import {
@@ -49,7 +51,34 @@ import {
   canonicalAcceptanceKey,
   effectiveAcceptedKeys,
 } from "../escalation-match.js";
-import { ANALYSIS_STAGE, assertReviewInput } from "./review-input.js";
+import { ANALYSIS_STAGE, assertReviewInput, buildReviewMaterial } from "./review-input.js";
+import {
+  ConfirmationError,
+  classifyAcceptanceItems,
+  confirmationTrustLabel,
+  finalizeConfirmation,
+  isHighRiskConfirmationAction,
+  prepareConfirmation,
+  type PreparedConfirmation,
+} from "../confirmations.js";
+import {
+  currentPacket,
+  latestChangeAssessment,
+  packetSummaryLine,
+  recordClarificationPacket,
+  supersedeCurrentPacket,
+} from "../clarification-packet.js";
+import { applyAssessmentToOpenChange, applyChangeInvalidationPlan } from "../change-impact.js";
+import { reportMismatch } from "../packet-change.js";
+import {
+  analystDelivery,
+  renderGaAnalysisSection,
+  recordGaAnalysisAttempt,
+  validateEmptySubmission,
+  validateFailRecord,
+  validateGaAnalysisRecord,
+} from "../ga-analysis.js";
+import { isWorkflowV2 } from "../workflow-version.js";
 import {
   allocateArtifactVersion,
   allocateId,
@@ -65,9 +94,16 @@ function acceptedEscalationLines(state: RequirementState): string[] {
   if (resolved.length === 0) return ["无"];
   return resolved.map((escalation) => {
     const keys = effectiveAcceptedKeys(escalation);
+    const trust = escalation.confirmationTrust ?? "none";
+    const label =
+      trust === "host-ui-answered"
+        ? "Host 中介 UI 回答（插件发起；不验证回答者身份）"
+        : trust === "lead-attested"
+          ? "主控代录、非独立真人证明"
+          : "未记录强确认";
     return `- ${escalation.id}：${escalation.topic}；裁决：${escalation.decision ?? "(无)"}；明确接受的条目（原文）：${
       escalation.acceptedItems?.length ? escalation.acceptedItems.join("、") : "（无结构化接受条目）"
-    }；接受项键（canonical）：${keys.length ? keys.join("、") : "（无）"}`;
+    }；接受项键（canonical）：${keys.length ? keys.join("、") : "（无）"}；确认来源：${escalation.confirmationSource ?? "lead-recorded"}；信任档位：${label}；confirmationId：${escalation.confirmationId ?? "（无）"}`;
   });
 }
 
@@ -111,6 +147,9 @@ export async function changeAction(
         const impact: "scope" | "wording" = input.impact === "wording" ? "wording" : "scope";
         const from = state.stage;
         const openedAt = nowIso();
+        const activePacket = currentPacket(state);
+        const hasStructuredPacket =
+          isWorkflowV2(state) && (state.clarificationPacket?.history.length ?? 0) > 0;
         const change: ChangeRequest = {
           id: allocateId(state, "change"),
           description: input.description.trim(),
@@ -121,10 +160,29 @@ export async function changeAction(
           status: "open",
           openedAt,
           note: input.note,
+          ...(activePacket ? { supersededPacketVersion: activePacket.packetVersion } : {}),
+          ...(hasStructuredPacket ? { resumeStage: from } : {}),
         };
-        const chain = invalidateDownstream(state, change.id, openedAt);
-        change.supersededArtifacts = chain.supersededArtifacts;
-        change.supersededReviewRounds = chain.supersededReviewRounds;
+        // K11: with a structured packet, do NOT invalidate all downstream at open time — the actual
+        // classification is computed when the new packet is frozen (wording-format keeps downstream
+        // valid; semantic invalidates only the affected domains). Legacy/no-packet states keep the
+        // conservative old rule (any change invalidates everything) with an explicit warning.
+        let conservativeWarning = "";
+        if (hasStructuredPacket) {
+          supersedeCurrentPacket(state, change.id, openedAt);
+          if (!state.mode || state.mode !== "simple") {
+            state.scope.frozen = false;
+            state.scope.staleReason = `change request ${change.id}`;
+          }
+        } else {
+          const chain = invalidateDownstream(state, change.id, openedAt);
+          change.supersededArtifacts = chain.supersededArtifacts;
+          change.supersededReviewRounds = chain.supersededReviewRounds;
+          if (isWorkflowV2(state)) {
+            conservativeWarning =
+              "- 警告：当前需求无结构化冻结澄清包（legacy/未编译），按保守旧规则处理：任何变化使下游全部失效并需全量返工。";
+          }
+        }
         state.changes.push(change);
         // A simple-mode change reopens the merged design stage; the mode itself is preserved.
         const simple = state.mode === "simple";
@@ -138,10 +196,14 @@ export async function changeAction(
           reason: `change request ${change.id}: ${change.description}`,
         });
         return [
-          `已开启变更请求 ${change.id}（${impact}）。`,
+          `已开启变更请求 ${change.id}（自报 impact=${impact}；实际分类在新 packet 冻结时计算，自报 wording 若为 semantic 将自动升级 ERR-CLAR-066）。`,
+          conservativeWarning,
           simple
-            ? "已重新进入简易设计阶段（simple_design）；下游交付件已失效，执行模式保持简易。"
-            : "已重新进入澄清阶段；下游交付件已失效。",
+            ? "已重新进入简易设计阶段（simple_design）；执行模式保持简易。"
+            : "已重新进入澄清阶段。",
+          hasStructuredPacket
+            ? "已标记当前冻结澄清包待重新冻结；实际失效按语义变化分类（wording-format 不使下游失效，semantic 按域失效）。"
+            : "下游交付件已按保守旧规则失效。",
           simple
             ? "下一步：设计人（req-designer-p2）更新简易设计，完成简易评审（simple_review）后由主控关闭 CR。"
             : "下一步：澄清人更新澄清件，完成澄清评审后由主控关闭 CR。",
@@ -173,7 +235,8 @@ export async function changeAction(
       change.closedAt = nowIso();
       change.note = input.note ?? change.note;
       const from = state.stage;
-      const target: "development" | "design_p1" = simple ? "development" : "design_p1";
+      const target: Stage =
+        change.resumeStage ?? (simple ? "development" : "design_p1");
       state.stage = target;
       state.history.push({
         at: nowIso(),
@@ -182,14 +245,22 @@ export async function changeAction(
         actor: context.agent,
         reason: `change request ${change.id} closed`,
       });
+      const assessment = change.packetChange ?? latestChangeAssessment(state);
+      const assessmentLine = assessment
+        ? `变更分类：${assessment.changeClass}（domains=${assessment.domains.join("、") || "无"}，impactClass=${assessment.impactClass}，effectiveImpact=${change.effectiveImpact ?? assessment.changeClass}）；恢复阶段=${target}`
+        : "";
       return [
         `变更请求 ${change.id} 已关闭。`,
-        simple
-          ? "简易设计已重新评审通过；下游交付件需要重新开发/测试。"
-          : "下游交付件需要重新设计/开发/测试。",
-        simple
-          ? "下一步：主控调用 req_brief，调起开发角色。"
-          : "下一步：主控调用 req_brief，调起一阶段设计人。",
+        ...(assessmentLine ? [assessmentLine] : []),
+        ...(assessment?.reported?.value === "wording" && assessment.changeClass === "semantic"
+          ? ["- [ERR-CLAR-066] 自报 wording 与结构化语义 diff 不一致，已自动升级为 semantic（不得降级）。"]
+          : []),
+        target === "clarifying" || target === "simple_design"
+          ? "变更后的范围/设计已通过评审；后续按受影响域继续。"
+          : target === "design_p1" || target === "simple_review"
+            ? "下游交付件需要重新设计/开发/测试。"
+            : `已恢复到变更前阶段 ${target}（wording-format 不使下游失效）。`,
+        `下一步：主控调用 req_brief，按当前阶段 ${target} 继续。`,
       ].join("\n");
     },
   );
@@ -197,7 +268,15 @@ export async function changeAction(
 
 export async function escalateAction(
   controlDir: string,
-  context: { agent: string; sessionID: string },
+  context: {
+    agent: string;
+    sessionID: string;
+    hostQuestions?: {
+      probe(): { available: boolean; reason?: string };
+      ask(input: Record<string, unknown>): Promise<{ answers: Array<{ id: string; selected: string[]; custom?: string }> }>;
+    };
+    callId?: string;
+  },
   input: {
     requirementId?: string;
     action: "open" | "resolve";
@@ -213,10 +292,35 @@ export async function escalateAction(
     acceptedItems?: string[];
     findingId?: string;
     findingAction?: "close" | "waive";
+    confirmedBy?: string;
+    confirmationId?: string;
   },
 ): Promise<string> {
   assertRole(context, [ROLE.lead]);
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
+  let pendingConfirmation: PreparedConfirmation | undefined;
+  if (input.action === "resolve") {
+    const entry = loadState(controlDir, id);
+    assertLeadSession(entry, context);
+    const escalation = entry.escalations.find(
+      (item) => item.id === input.escalationId && item.status === "open",
+    );
+    if (escalation) {
+      const accepted = (input.acceptedItems ?? []).map((item) => String(item ?? "").trim());
+      const highRisk =
+        isHighRiskConfirmationAction("escalation", { type: "escalation", ref: escalation.id }, accepted) ||
+        accepted.some((item) => item.startsWith("policy:"));
+      pendingConfirmation = await prepareConfirmation(entry, context, {
+        kind: "escalation",
+        target: { type: "escalation", ref: escalation.id },
+        highRisk,
+        summary: `真人裁决 ${escalation.id}：${input.topic ?? escalation.topic}；决定=${(input.decision ?? "").trim().slice(0, 200)}；接受项=${accepted.join("、") || "无"}`,
+        answer: (input.decision ?? "").trim() || "Approve",
+        confirmedBy: input.confirmedBy?.trim() || entry.proposer,
+        ...(input.confirmationId?.trim() ? { confirmationId: input.confirmationId.trim() } : {}),
+      });
+    }
+  }
   return withState(
     controlDir,
     id,
@@ -283,6 +387,11 @@ export async function escalateAction(
             .filter((item): item is string => Boolean(item)),
         ),
       ];
+      const { highRisk: highRiskItems } = classifyAcceptanceItems(acceptedItems);
+      let record = undefined as ReturnType<typeof finalizeConfirmation> | undefined;
+      if (pendingConfirmation) {
+        record = finalizeConfirmation(state, context, pendingConfirmation, `escalation:${escalation.id}`);
+      }
       escalation.status = "resolved";
       escalation.decision = input.decision.trim();
       escalation.note = input.note?.trim();
@@ -290,6 +399,17 @@ export async function escalateAction(
       if (acceptedItems.length > 0) {
         escalation.acceptedItems = acceptedItems;
         escalation.acceptedItemKeys = acceptedItemKeys;
+      }
+      if (record) {
+        escalation.confirmationId = record.confirmationId;
+        escalation.confirmationSource = record.source;
+        escalation.confirmationTrust = record.trustLevel;
+        escalation.confirmedBy = record.confirmedBy;
+        escalation.highRisk =
+          record.highRisk === true || highRiskItems.length > 0 || acceptedItems.some((item) => item.startsWith("policy:"));
+        if (escalation.highRisk && record.trustLevel !== "host-ui-answered") {
+          escalation.note = [escalation.note, "高风险接受未经 Host UI 确认：按主控代录（lead-attested）记录，进入 GA 残余风险"].filter(Boolean).join("\n");
+        }
       }
       escalation.resolvedAt = nowIso();
       if (input.findingId) {
@@ -327,7 +447,12 @@ export async function escalateAction(
         escalation.acceptedItems?.length
           ? `已记录真人明确接受的条目：${escalation.acceptedItems.join("、")}（canonical 键：${(escalation.acceptedItemKeys ?? []).join("、")}）。`
           : "未记录结构化接受条目（acceptedItems）；未覆盖/未自动化/人工走查条目仍会被门禁阻断。",
-      ].join("\n");
+        record
+          ? `确认链：${confirmationTrustLabel(record)}${escalation.highRisk && record.trustLevel !== "host-ui-answered" ? "；高风险项未经 Host UI 确认，计入 GA 残余风险，不宣称强身份验证" : ""}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
     },
   );
 }
@@ -364,6 +489,14 @@ export async function deliverGa(
       // and matches the agents-guide artifact line for line.
       if (!readArtifact(state.controlDir, state.id, "agents-guide")) {
         throw new Error("缺少交付件：agents-guide，不能 GA。");
+      }
+      if (isWorkflowV2(state)) {
+        const analysisBlockers = validateGaAnalysisRecord(state);
+        if (analysisBlockers.length > 0) {
+          throw new Error(
+            `[ERR-GA-003] GA 分析文档契约不满足，不能交付 GA：\n${analysisBlockers.map((item) => `- ${item}`).join("\n")}`,
+          );
+        }
       }
       const guideBlocker = agentsGuideBlocker(state);
       if (guideBlocker) throw new Error(guideBlocker);
@@ -423,8 +556,30 @@ export async function deliverGa(
         "## 已接受的升级与豁免",
         ...acceptedEscalationLines(state),
         "",
+        "## 澄清包版本",
+        isWorkflowV2(state) ? packetSummaryLine(state) : "旧需求（legacy）无结构化冻结澄清包。",
+        ...(state.clarificationPacket?.history?.length
+          ? [
+              "| packetVersion | 状态 | changeClass | 影响域 |",
+              "|---|---|---|---|",
+              ...state.clarificationPacket.history.map(
+                (entry) =>
+                  `| v${entry.packetVersion} | ${entry.supersededAt ? `superseded(${entry.supersededBy ?? ""})` : "current"} | ${entry.changeClass ?? "初始"} | ${entry.changeAssessment?.domains?.join("、") || "无"} |`,
+              ),
+            ]
+          : []),
+        "",
         "## 通用改进项",
-        improvementIds.length ? improvementIds.join("、") : "本次未提交通用改进项",
+        state.gaAnalysis.status === "failed_recorded" && improvementIds.length === 0
+          ? "分析未完成（failed_recorded），见「GA 通用改进分析」"
+          : improvementIds.length
+            ? improvementIds.join("、")
+            : "本次未提交通用改进项",
+        ...(state.gaAnalysis.fallbackPending
+          ? [`- fallback：以下改进项写入 pending 目录，尚未入正式索引：${(state.gaAnalysis.fallbackItemIds ?? []).join("、") || "（无）"}`]
+          : []),
+        "",
+        renderGaAnalysisSection(state),
         "",
         "## 改进项摘要",
         improvementDigest(),
@@ -566,6 +721,12 @@ export async function improvementAction(
     status?: ImprovementStatus;
     note?: string;
     filter?: { status?: ImprovementStatus; stage?: string; priority?: "P0" | "P1" | "P2" };
+    rationale?: string;
+    failureKind?: string;
+    errorDetail?: string;
+    attemptedAt?: string;
+    confirmationId?: string;
+    materialDigest?: string;
   },
 ): Promise<string> {
   if (input.action === "list") {
@@ -594,13 +755,29 @@ export async function improvementAction(
   if (input.action === "fail") {
     assertRole(context, [ROLE.lead]);
     const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
-    return withState(
+    const outcome = await withState(
       controlDir,
       id,
       { actor: context.agent, action: "ga.analysis.fail" },
       (state) => {
         assertLeadSession(state, context);
         assertStage(state, ["ga_analysis"]);
+        const validated = validateFailRecord(state, {
+          failureKind: input.failureKind,
+          errorDetail: input.errorDetail,
+          attemptedAt: input.attemptedAt,
+          confirmationId: input.confirmationId,
+        });
+        const digest = analystDelivery(state)?.digest ?? input.materialDigest;
+        recordGaAnalysisAttempt(state, {
+          by: context.agent,
+          source: "lead-recorded",
+          outcome: "failed",
+          error: validated.errorDetail,
+          materialDigest: digest,
+          materialVersion: analystDelivery(state)?.materialVersion,
+          at: validated.attemptedAt ?? nowIso(),
+        });
         const submission: ImprovementSubmission = {
           genericTitle: "GA 通用改进分析失败",
           stage: "process",
@@ -614,61 +791,129 @@ export async function improvementAction(
           maxSeverity: "major",
           occurrences: 1,
         };
-        state.gaAnalysis.attempts += 1;
         let ids: string[] = [];
+        let fallbackPending = false;
         try {
           const result = submitImprovements(state, [submission]);
           ids = result.accepted.map((item) => item.id);
+          fallbackPending = result.fallback;
         } catch {
           // The fallback record must not block GA; failed_recorded is enough.
         }
-        markGaAnalysis(state, "failed_recorded", ids);
-        return [
-          "已记录 GA 通用改进分析失败。",
-          ids.length ? `改进项：${ids.join("、")}` : "改进项写入失败，但已标记 failed_recorded。",
-          "GA 可以继续，ga.md 会标注分析未完成。",
-        ].join("\n");
+        markGaAnalysis(state, "failed_recorded", ids, {
+          failure: {
+            kind: validated.failureKind,
+            error: validated.errorDetail,
+            recordedBy: context.agent,
+            at: validated.attemptedAt ?? nowIso(),
+            ...(input.confirmationId ? { confirmationId: input.confirmationId } : {}),
+          },
+          ...(digest ? { materialDigest: digest } : {}),
+          ...(fallbackPending ? { fallbackPending: true, fallbackItemIds: ids } : {}),
+        });
+        return {
+          message: [
+            "已记录 GA 通用改进分析失败（failed_recorded）。",
+            `- 尝试次数：${state.gaAnalysis.attempts}`,
+            `- 失败类型：${validated.failureKind}；错误详情：${validated.errorDetail}`,
+            ids.length
+              ? `- 改进项：${ids.join("、")}${fallbackPending ? "（写入 pending，尚未入正式索引）" : ""}`
+              : "- 改进项写入失败，但已标记 failed_recorded（GA 文档将显式标注分析未完成与残余风险）。",
+            "- GA 可以继续，ga.md 会显式输出 failed_recorded 状态/尝试次数/错误/残余风险。",
+          ].join("\n"),
+        };
       },
     );
+    return outcome.message;
   }
 
   assertRole(context, [ROLE.improvementAnalyst]);
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
-  return withState(
+  const outcome = await withState(
     controlDir,
     id,
     { actor: context.agent, action: "ga.analysis.submit" },
     (state) => {
       assertStage(state, ["ga_analysis"]);
-      // The analyst preset has no file tools: its only material is the lifecycle digest the plugin
-      // delivered, and it must have read all of it before recording conclusions.
-      assertReviewInput(state, ANALYSIS_STAGE, ROLE.improvementAnalyst, "");
+      // J6: rebuild the material inside the lock and verify the delivered digest (GA analysis
+      // always requires digest verification; any state/improvement change invalidates old pages).
+      const material = buildReviewMaterial(state, ANALYSIS_STAGE, ROLE.improvementAnalyst);
+      const materialDigest = sha256(material.text);
+      const delivery = assertReviewInput(state, ANALYSIS_STAGE, ROLE.improvementAnalyst, "", {
+        materialDigest,
+        requireDigest: true,
+      });
       const submissions = input.items ?? [];
-      state.gaAnalysis.attempts += 1;
+      const attemptBase = {
+        by: context.agent,
+        source: "analyst" as const,
+        materialDigest,
+        materialVersion: delivery.materialVersion,
+      };
       if (submissions.length === 0) {
-        markGaAnalysis(state, "completed", []);
-        return "已记录：本次未发现与项目无关的通用改进项。";
+        try {
+          const basis = validateEmptySubmission(state, {
+            rationale: input.rationale,
+            materialDigest: input.materialDigest,
+          });
+          recordGaAnalysisAttempt(state, { ...attemptBase, outcome: "empty" });
+          markGaAnalysis(state, "completed", [], {
+            rationale: basis.rationale,
+            materialDigest,
+            noFindingsBasis: basis,
+            failure: undefined,
+            fallbackPending: false,
+            fallbackItemIds: undefined,
+          });
+          return {
+            error: undefined,
+            message: [
+              "已记录：本次未发现与项目无关的通用改进项。",
+              `- 无改进项判断依据：${basis.rationale}`,
+              `- 素材摘要 sha256=${basis.materialDigest}${basis.materialVersion ? `（材料版本 ${basis.materialVersion}）` : ""}`,
+            ].join("\n"),
+          };
+        } catch (error) {
+          const message = (error as Error).message;
+          recordGaAnalysisAttempt(state, { ...attemptBase, outcome: "failed", error: message });
+          return { error: message, message: "" };
+        }
       }
       const result = submitImprovements(state, submissions);
       if (result.failures.length > 0) {
-        throw new Error(
-          `通用改进项未通过脱敏/结构校验：\n${formatFailures(result.failures)}\n请改写后重试。`,
-        );
+        const message = `通用改进项未通过脱敏/结构校验：\n${formatFailures(result.failures)}\n请改写后重试。`;
+        recordGaAnalysisAttempt(state, { ...attemptBase, outcome: "failed", error: message });
+        return { error: message, message: "" };
       }
       const ids = result.accepted.map((item) => item.id);
-      markGaAnalysis(state, "completed", ids);
-      return [
-        `已提交 ${result.accepted.length} 条通用改进项。`,
-        `- 改进项：${ids.join("、")}`,
-        result.fallback
-          ? "- 警告：插件目录不可写，已写入 pending 目录，请稍后同步。"
-          : "",
-        "下一步：主控调用 req_advance 或 req_ga。",
-      ]
-        .filter(Boolean)
-        .join("\n");
+      recordGaAnalysisAttempt(state, { ...attemptBase, outcome: "submitted" });
+      markGaAnalysis(state, "completed", ids, {
+        materialDigest,
+        failure: undefined,
+        noFindingsBasis: undefined,
+        rationale: undefined,
+        ...(result.fallback
+          ? { fallbackPending: true, fallbackItemIds: ids }
+          : { fallbackPending: false, fallbackItemIds: undefined }),
+      });
+      return {
+        error: undefined,
+        message: [
+          `已提交 ${result.accepted.length} 条通用改进项。`,
+          `- 改进项：${ids.join("、")}`,
+          `- 素材摘要 sha256=${materialDigest}（材料版本 ${delivery.materialVersion}）`,
+          result.fallback
+            ? "- 警告：插件目录不可写，已写入 pending 目录（尚未入正式索引），请稍后同步。"
+            : "",
+          "下一步：主控调用 req_advance 或 req_ga。",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      };
     },
   );
+  if (outcome.error) throw new Error(outcome.error);
+  return outcome.message;
 }
 
 export { improvementSummary, statusText };

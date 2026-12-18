@@ -249,6 +249,31 @@
 | `ERR-CLAR-063` | error | CLAR | 不可行或条件未重新接受 | `当前可行性结论为不可行，或有条件可行的前置条件已变化且未重新接受；阻断推进。` |
 | `ERR-CLAR-076` | error | CLAR | 基线需求重复 REQ ID | `功能需求 {id} 重复出现（首次第 {first} 行，重复第 {duplicate} 行）；同一 REQ ID 不得在多张基线表/多行重复声明。` |
 | `ERR-CLAR-077` | error | CLAR | 设计注册表解析/校验错误 | `设计注册表解析/校验错误：{message}` |
+| `ERR-CLAR-060` | error | CLAR | 冻结时 ClarificationPacket 编译失败 | `[ERR-CLAR-060] 冻结时 ClarificationPacket 编译失败：{detail}` |
+| `ERR-CLAR-061` | error | CLAR | 下游消费的 packetVersion/semanticHash 不是当前活动版本 | `[ERR-CLAR-061] 下游消费的 packetVersion/semanticHash 不是当前活动版本：{detail}` |
+| `ERR-CLAR-064` | error | CLAR | 已答问题未编译进澄清包且 disposition≠no-impact | `[ERR-CLAR-064] 已答问题未编译进澄清包或处置不完整：{detail}` |
+| `ERR-CLAR-065` | error | CLAR | 结构化 packet 语义模型缺失/解析失败 | `[ERR-CLAR-065] 结构化 packet 语义模型缺失或解析失败：{detail}` |
+| `ERR-CLAR-066` | error | CLAR | 自报 wording 与结构化语义 diff 不一致，已自动升级 semantic | `[ERR-CLAR-066] 自报 wording 与结构化语义 diff 不一致，已自动升级为 semantic：{detail}` |
+| `ERR-CLAR-067` | error | CLAR | 变更分类/失效矩阵出现第二套判断 | `[ERR-CLAR-067] 变更分类/失效矩阵出现第二套判断：{detail}` |
+| `ERR-CLAR-071` | error | CLAR | 可行性结论非严格枚举/无法判定 | `[ERR-CLAR-071] 可行性结论必须使用严格枚举字段（feasible/conditional/not_feasible）。` |
+| `ERR-CLAR-072` | error | CLAR | 可行性依据/风险与应对为空或占位 | `[ERR-CLAR-072] 可行性「依据」「风险与应对」必须包含实质内容与可核查要素：{detail}` |
+| `ERR-CLAR-073` | error | CLAR | 有条件可行的前置条件缺完成标准或确认 | `[ERR-CLAR-073] 有条件可行的每条前置条件必须包含可验证完成标准与确认记录：{detail}` |
+| `ERR-CLAR-074` | error | CLAR | 澄清角度/逐角度不做项缺行、无结论或占位 | `[ERR-CLAR-074] 澄清角度/逐角度不做项缺行、无结论、占位或过短：{detail}` |
+| `ERR-CLAR-075` | error | CLAR | 验收口径缺来源/凭证或作者推导未获评审接受 | `[ERR-CLAR-075] 验收口径缺少来源/来源凭证，或作者推导未获评审接受：{detail}` |
+| `ERR-CLAR-078` | error | CLAR | 风险派生范围覆盖缺失（相关维度只写不适用/占位） | `[ERR-CLAR-078] 与需求相关的维度只写「不适用」/占位，缺少实质结论：{detail}` |
+| `ERR-REV-060` | error | REV | 提交时重建材料 digest 与投递记录不一致 | `[ERR-REV-060] 材料在取页后已变化（digest 不一致）：请重新调用 req_review_input 从 part 0 取最新材料后再提交。` |
+| `ERR-REV-062` | error | REV | 分页投递记录缺少材料版本/版本与当前不一致 | `[ERR-REV-062] 分页投递记录缺少材料版本或与当前不一致：请重新取材料。` |
+| `ERR-CONF-001` | error | CONF | 缺少必须的确认记录 | `[ERR-CONF-001] 缺少必须的确认记录：{detail}` |
+| `ERR-CONF-002` | error | CONF | 插件签发 confirmationId 校验失败或客户端伪造 | `[ERR-CONF-002] confirmationId 校验失败：{detail}` |
+| `ERR-CONF-003` | error | CONF | 高风险动作/接受未获得插件发起 UI 确认 | `[ERR-CONF-003] 高风险动作/接受未获得插件发起的 UI 确认：{detail}` |
+| `ERR-CONF-004` | error | CONF | requireHost=true 但 Host userQuestions 不可用 | `[ERR-CONF-004] requireHost=true 但 Host userQuestions 不可用：{detail}` |
+| `ERR-CONF-005` | error | CONF | 确认记录与目标绑定不一致 | `[ERR-CONF-005] 确认记录与目标绑定不一致：{detail}` |
+| `ERR-CONF-006` | error | CONF | 确认人/确认时间缺失或占位 | `[ERR-CONF-006] 确认人/确认时间缺失或占位：{detail}` |
+| `ERR-CONF-007` | error | CONF | 插件发起的 UI 问答失败 | `[ERR-CONF-007] 插件发起的 UI 问答失败：{detail}` |
+| `ERR-GA-001` | error | GA | failed_recorded 缺少真实 analyst 尝试或错误详情 | `[ERR-GA-001] failed_recorded 缺少真实 analyst 尝试记录或具体错误详情：{detail}` |
+| `ERR-GA-002` | error | GA | 空改进项提交缺少 rationale/素材摘要 | `[ERR-GA-002] 空改进项提交缺少 rationale 或素材摘要绑定：{detail}` |
+| `ERR-GA-003` | error | GA | GA 文档缺少 gaAnalysis 状态/尝试/错误/残余风险 | `[ERR-GA-003] GA 文档缺少 gaAnalysis 状态/尝试/错误/残余风险/fallback 标注：{detail}` |
+| `ERR-GA-004` | error | GA | ga_analysis 状态/尝试/失败详情与记录矛盾 | `[ERR-GA-004] ga_analysis 状态/尝试/失败详情与记录矛盾：{detail}` |
 | `ERR-ART-022` | error | ART | AGENTS.md 覆盖冲突：人工修改未确认 | `AGENTS.md 插件管理区存在人工修改且新提交未包含这些修改；请把人工内容移入用户区，或显式 overwrite="replace" 覆盖。` |
 | `ERR-HOT-001` | error | HOT | 热修缺少最小入口包或授权 | `热修缺少最小入口包（hotfix-note/授权/复现/回滚/验证策略）：{message}` |
 | `ERR-DEF-020` | error | DEF | blocker/争议缺陷缺少第二判断 | `缺陷 {id} 为 blocker 或存在争议：tester verify/reject 前需要第二判断（resolved ESC 接受项精确含 defect:{id}，含 :verify/:reject 变体）。` |

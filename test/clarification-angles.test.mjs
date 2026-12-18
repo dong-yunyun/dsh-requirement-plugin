@@ -22,7 +22,7 @@ import {
 } from "../lib/constants.js";
 import { validateClarification, validateSimpleDesign } from "../lib/validation.js";
 import { personaFor } from "../roles.js";
-import { clarificationMd, feasibilityMd } from "./fixtures.mjs";
+import { clarificationMd, feasibilityMd, seedTechStackConfirmation } from "./fixtures.mjs";
 
 const lead = { agent: "req-lead", sessionID: "ses_angles_lead" };
 const clarifier = { agent: "req-clarifier", sessionID: "ses_angles_clarifier" };
@@ -338,6 +338,7 @@ async function toClarificationReview(project) {
     autoDrive: false,
   });
   const id = /REQ-\d{8}-\d{3}/.exec(created)[0];
+  await seedTechStackConfirmation(service, project, lead, clarifier, id);
   await service.artifactAction(project, clarifier, {
     requirementId: id,
     kind: "clarification",

@@ -9,7 +9,7 @@ import path from "node:path";
 import * as service from "../lib/service/index.js";
 import { loadState } from "../lib/store.js";
 import { canAdvance } from "../lib/gates.js";
-import { clarificationMd, feasibilityMd } from "./fixtures.mjs";
+import { clarificationMd, feasibilityMd, seedTechStackConfirmation } from "./fixtures.mjs";
 
 const lead = { agent: "req-lead", sessionID: "ses_qrev_lead" };
 const clarifier = { agent: "req-clarifier", sessionID: "ses_qrev_clarifier" };
@@ -22,24 +22,25 @@ const CONDITIONAL_FEASIBILITY = `# 可行性评估
 
 ## 1. 结论
 
-有条件可行
+结论枚举：conditional
+结论：有条件可行
 
 ## 2. 依据
 
-现有代码为纯函数，但运行环境需要满足版本要求。
+现有实现为纯函数，但运行环境需要满足 Node 版本要求；技术约束与资源依赖为当前 Node 运行时与可执行的测试命令。
 
 ## 3. 前置条件
-- 需要 Node 20 运行时
-- 需要测试命令可执行
+- 需要 Node 20 运行时：完成标准：node --version 显示 >= 20
+- 需要测试命令可执行：完成标准：npm test 返回 0
 
 ## 4. 风险与应对
 
-风险：环境版本不匹配；应对：启动前检查版本。
+风险：环境版本不匹配导致行为差异；应对：启动前检查 Node 版本并验证测试命令可执行。
 `;
 
 const CONDITIONAL_FEASIBILITY_CHANGED = CONDITIONAL_FEASIBILITY.replace(
-  "- 需要 Node 20 运行时",
-  "- 需要 Node 22 运行时",
+  "- 需要 Node 20 运行时：完成标准：node --version 显示 >= 20",
+  "- 需要 Node 22 运行时：完成标准：node --version 显示 >= 22",
 );
 
 async function makeRequirement(feasibility = feasibilityMd) {
@@ -51,6 +52,7 @@ async function makeRequirement(feasibility = feasibilityMd) {
     autoDrive: false,
   });
   const id = /REQ-\d{8}-\d{3}/.exec(created)[0];
+  await seedTechStackConfirmation(service, dir, lead, clarifier, id);
   await service.artifactAction(dir, clarifier, {
     requirementId: id,
     kind: "clarification",
@@ -86,7 +88,7 @@ test("adding/answering a question after freeze invalidates scope; disposition + 
   });
   state = loadState(dir, id);
   assert.equal(state.scope.frozen, false, "frozen scope invalidated by question add");
-  assert.ok(state.scope.pendingQuestionChanges.includes("Q-001"));
+  assert.ok(state.scope.pendingQuestionChanges.includes("Q-002"));
   assert.ok(state.questionsRevision >= 1);
   assert.ok(
     canAdvance(state).blockers.some((item) => item.includes("ERR-CLAR-050")),
@@ -102,10 +104,10 @@ test("adding/answering a question after freeze invalidates scope; disposition + 
   await service.questionAction(dir, lead, {
     requirementId: id,
     action: "answer",
-    answers: [{ questionId: "Q-001", answer: "允许小数，结果按原样返回。" }],
+    answers: [{ questionId: "Q-002", answer: "允许小数，结果按原样返回。" }],
   });
   state = loadState(dir, id);
-  assert.ok(state.scope.pendingQuestionChanges.includes("Q-001"));
+  assert.ok(state.scope.pendingQuestionChanges.includes("Q-002"));
   await assert.rejects(
     () => service.confirmScope(dir, lead, { requirementId: id, confirmedBy: "提出人" }),
     /尚未全部处置|未处置|ERR-CLAR-05[01]/,
@@ -117,7 +119,7 @@ test("adding/answering a question after freeze invalidates scope; disposition + 
       service.questionAction(dir, lead, {
         requirementId: id,
         action: "dispose",
-        questionId: "Q-001",
+        questionId: "Q-002",
         disposition: "no-impact",
         note: "太短",
         confirmedBy: "提出人",
@@ -129,7 +131,7 @@ test("adding/answering a question after freeze invalidates scope; disposition + 
       service.questionAction(dir, lead, {
         requirementId: id,
         action: "dispose",
-        questionId: "Q-001",
+        questionId: "Q-002",
         disposition: "no-impact",
         note: "该问题只影响展示细节，不改变范围与验收语义",
       }),
@@ -138,7 +140,7 @@ test("adding/answering a question after freeze invalidates scope; disposition + 
   await service.questionAction(dir, lead, {
     requirementId: id,
     action: "dispose",
-    questionId: "Q-001",
+    questionId: "Q-002",
     disposition: "no-impact",
     note: "该问题只影响展示细节，不改变范围与验收语义",
     confirmedBy: "需求提出人",

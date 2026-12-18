@@ -256,3 +256,24 @@ export function pluginRoot(): string {
 export function safeFilePart(value: string): string {
   return value.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80);
 }
+
+/**
+ * Deterministic JSON for hashing/digests: object keys sorted recursively, undefined fields omitted,
+ * arrays kept in order. Used for confirmation state digests, packet hashes and semantic models.
+ */
+export function stableStringify(value: unknown): string {
+  const normalize = (input: unknown): unknown => {
+    if (Array.isArray(input)) return input.map((item) => normalize(item));
+    if (input && typeof input === "object") {
+      const out: Record<string, unknown> = {};
+      for (const key of Object.keys(input as Record<string, unknown>).sort()) {
+        const entry = (input as Record<string, unknown>)[key];
+        if (entry === undefined) continue;
+        out[key] = normalize(entry);
+      }
+      return out;
+    }
+    return input;
+  };
+  return JSON.stringify(normalize(value));
+}

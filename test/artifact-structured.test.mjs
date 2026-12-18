@@ -102,7 +102,11 @@ test("renderArtifact output passes legacy validators and parses back to an empty
   assert.deepEqual(validateSimpleDesign(strip(simpleMd), state).errors, []);
   assert.deepEqual(diffArtifactSemantics("simple-design", parseArtifactMarkdown("simple-design", strip(simpleMd)), simple), []);
 
-  const feasibility = { verdict: "conditional", conditions: ["需先确认环境"], rationale: "可复用现有模块。" };
+  const feasibility = {
+    verdict: "conditional",
+    conditions: ["需先确认环境：完成标准：环境检查通过"],
+    rationale: "现有实现为纯函数模块 src/core.js，复用现有导出方式，无阻塞性外部依赖与技术约束冲突。",
+  };
   const feasMd = rendered("feasibility", feasibility);
   assert.deepEqual(validateArtifact("feasibility", feasMd, state).errors, []);
 });
