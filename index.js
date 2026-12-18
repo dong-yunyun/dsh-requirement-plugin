@@ -36,6 +36,7 @@ import { validateVerificationCommandIssues } from './lib/config-check.js'
 import { configureRedaction, redactSecrets } from './lib/redact.js'
 import { setStateLockOptions } from './lib/state-lock.js'
 import { auditAllTrackedDeliverables, isGitRepo, currentBranch, isWorkingTreeClean } from './lib/git.js'
+import { planIgnoreMigration } from './lib/scaffold.js'
 import { improvementsDir } from './lib/improvements.js'
 import { directRunner, setShellRunner } from './lib/shell-run.js'
 import { createPendingPresetCache } from './lib/pending-presets.js'
@@ -82,8 +83,14 @@ const logRuntime = (event, data = {}) => {
 export const CONFIG_DEFAULTS = {
   /** False keeps the plugin dormant: no tools, sections or commands. */
   enabled: true,
-  /** Stop automatic continuation after this many follow-up turns. */
+  /** Stop automatic continuation after this many follow-up turns (total hard cap). */
   maxAutoContinuations: 20,
+  /** Per-stage automatic continuation budget (reset when the stage changes). */
+  maxStageAutoContinuations: 6,
+  /** No-progress automatic continuation budget. */
+  maxNoProgressContinuations: 2,
+  /** Operator-configured extra main-session presets allowed to act as req-lead (fail-closed otherwise). */
+  leadPresets: [],
   /** Continue a stalled requirement automatically when a turn completes. */
   autoDrive: true,
   /** Mount on any preset, not only this plugin's roster. */
@@ -264,7 +271,13 @@ function callContext(exec, config) {
   if (!agent?.id) {
     throw new Error('该工具必须在 Agent 会话内调用（当前调用没有所属会话）。')
   }
-  const role = roleForPreset(presetOf(agent))
+  const preset = presetOf(agent)
+  const role = roleForPreset(preset, { leadPresets: config?.leadPresets })
+  if (!role) {
+    throw new Error(
+      `[ERR-ROLE-001] 当前 preset「${preset ?? "(未记录)"}」不属于需求流程角色，也未列入 leadPresets；拒绝访问需求工具（fail-closed）。`,
+    )
+  }
   return {
     agentRef: agent,
     role,
@@ -323,7 +336,7 @@ function toolDefinitions(config) {
         {
           description: str('需求描述（必填）'),
           title: str('需求标题，默认从描述提取'),
-          type: enumOf(['normal', 'hotfix'], 'normal=完整流程（默认），hotfix=紧急修复；热修要求工作区干净'),
+          type: enumOf(['normal', 'hotfix'], 'normal=完整流程（默认），hotfix=紧急修复；热修要求工作区干净，从 development 开始，须先提交 hotfix-note 最小入口包与授权，testing 后直接 ga_analysis'),
           controlDir: str('控制目录，默认当前会话工作目录；交付件集中放这里'),
           codeDir: str('代码目录，默认控制目录；不是 git 仓库时会自动 init 并建基线提交'),
           proposer: str('需求提出人'),
@@ -421,6 +434,18 @@ function toolDefinitions(config) {
         }),
         redetect: bool('重新自动探测命令'),
         probe: bool('只读探针试运行（默认 false）：仅执行 --version/--help 等只读参数并带超时；failed 拒绝且不写 state；结果写入 state.commandProbes 并记 command.probe 事件'),
+        baselineDeferred: arr(
+          obj(
+            {
+              command: str('命令槽位（build/unit/functional/lint/nfr/smoke 之一；targeted 不接受）'),
+              targets: arr(str(), '本需求将创建的仓库相对路径（文件/目录/脚本/产物；全部不存在时基线自动延后）'),
+              reason: str('为何本需求才创建这些目标（非空非占位）'),
+              createdBy: str('来源条目（可选，如 FP-001）'),
+            },
+            ['command', 'targets', 'reason'],
+          ),
+          '基线后置目标声明（TODO 94）：目标在基线时全部不存在则自动跳过该命令；目标创建后最终验证必须通过（不可豁免）',
+        ),
       }),
       run: (args, call) =>
         service.configureCommands(call.controlDir, call.service, {
@@ -428,15 +453,16 @@ function toolDefinitions(config) {
           commands: args.commands,
           redetect: args.redetect,
           probe: args.probe,
+          baselineDeferred: args.baselineDeferred,
         }),
     }),
     tool({
       toolName: 'req_question',
       description:
-        '澄清问答：action=add 由澄清人添加阻塞问题；action=answer 由主控记录需求提出人的回答。',
+        '澄清问答：action=add 由澄清人添加阻塞问题；action=answer 由主控记录需求提出人的回答；action=dispose 登记冻结后问题的处置（incorporated 需 refs；no-impact 需 ≥10 字理由与确认人；superseded 需 note 指出替代 Q-ID）。问题集版本 questionsRevision 变化会使冻结范围/评审失效，需更新澄清件后重新 req_scope_confirm 或登记 no-impact。',
       parameters: params(
         {
-          action: enumOf(['add', 'answer']),
+          action: enumOf(['add', 'answer', 'dispose']),
           requirementId: requirementIdParam,
           questions: arr(
             obj(
@@ -447,6 +473,11 @@ function toolDefinitions(config) {
           answers: arr(
             obj({ questionId: str('问题 ID'), answer: str('回答') }, ['questionId', 'answer']),
           ),
+          questionId: str('待处置问题 ID（dispose 必填）'),
+          disposition: enumOf(['incorporated', 'no-impact', 'superseded'], '问题处置'),
+          note: str('处置说明/理由（no-impact ≥10 字符；superseded 指出替代 Q-NNN）'),
+          refs: arr(str(), 'incorporated 处置引用的澄清件 REQ/章节'),
+          confirmedBy: str('no-impact 处置的确认人'),
         },
         ['action'],
       ),
@@ -461,6 +492,8 @@ function toolDefinitions(config) {
           confirmedBy: str('确认人'),
           note: str('确认说明'),
           feasibilityConditionsAccepted: bool('是否接受「有条件可行」的前置条件'),
+          confirmationId: str('范围确认的一次性确认 ID（可选；由确认链记录）'),
+          conditionsConfirmationId: str('条件接受的一次性确认 ID（可选）'),
         },
         ['confirmedBy'],
       ),
@@ -481,6 +514,7 @@ function toolDefinitions(config) {
             additionalProperties: true,
           },
           dryRun: bool('只校验，不写入'),
+          overwrite: enumOf(['merge', 'replace'], 'agents-guide 覆盖策略（默认 merge 保留人工用户区；replace 显式确认覆盖插件管理区）'),
         },
         ['kind'],
       ),
@@ -607,7 +641,7 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_dev_start',
       description:
-        '开始开发：建/切需求分支、记录 base commit、执行验证配置自检与基线命令并记录分诊（命令缺失/不可解析阻断；基线失败须用 baselineExpectedFailures 标注预期失败/配置错误，未标注则分诊未完成并阻断开发门禁）。开发或主控可调用。',
+        '开始开发：建/切需求分支、记录 base commit、执行验证配置自检与基线命令并记录分诊（命令缺失/不可解析阻断；基线失败须用 baselineExpectedFailures 标注预期失败/配置错误，未标注则分诊未完成并阻断开发门禁）。若本需求才创建的测试/脚本/产物在基线时尚不存在，用 deferredBaselineCommands=[{command,targets,reason}]（或 req_config(baselineDeferred=[...])）声明：目标不存在时该命令自动延后、不执行，最终验证必须目标存在且当前指纹证据通过（不可豁免）；不要用 baselineExpectedFailures 掩盖这类失败。热修在基线前还必须已提交 hotfix-note 与授权。',
       parameters: params({
         requirementId: requirementIdParam,
         baselineExpectedFailures: arr(
@@ -615,6 +649,18 @@ function toolDefinitions(config) {
           '基线中预期失败/配置错误的命令名（如 ["functional"]）；未列出的基线失败会让分诊保持未完成并阻断开发门禁',
         ),
         baselineReason: str('基线预期失败/配置错误的说明（记录到 baselineTriage.failures[].reason）'),
+        deferredBaselineCommands: arr(
+          obj(
+            {
+              command: str('命令槽位（targeted 不接受）'),
+              targets: arr(str(), '本需求将创建的仓库相对路径（全部不存在才延后）'),
+              reason: str('为何本需求才创建这些目标（非空非占位）'),
+              createdBy: str('来源条目（可选）'),
+            },
+            ['command', 'targets', 'reason'],
+          ),
+          '基线后置声明（示例：[{command:"unit", targets:["test/unit/feature.test.mjs"], reason:"本需求新增单测文件，基线时尚不存在"}]）',
+        ),
       }),
       run: (args, call) => service.startDevelopment(call.controlDir, call.service, args),
     }),
@@ -638,7 +684,8 @@ function toolDefinitions(config) {
       parameters: params(
         {
           requirementId: requirementIdParam,
-          action: enumOf(['add', 'fix', 'verify', 'reject']),
+          action: enumOf(['add', 'fix', 'verify', 'reject', 'dispute']),
+
           defectId: str('缺陷 ID'),
           title: str('缺陷标题'),
           severity: enumOf(SEVERITIES),
@@ -708,7 +755,11 @@ function toolDefinitions(config) {
       toolName: 'req_drive',
       description: '暂停/恢复/查看/绑定自动续跑。仅主控可调用。',
       parameters: params(
-        { requirementId: requirementIdParam, action: enumOf(['pause', 'resume', 'status', 'bind']) },
+        {
+          requirementId: requirementIdParam,
+          action: enumOf(['pause', 'resume', 'status', 'bind']),
+          resetTotal: bool('resume 时是否同时清零总续跑计数（默认 false，避免 AI 用 resume 绕过总硬上限）'),
+        },
         ['action'],
       ),
       run: (args, call) => service.driveAction(call.controlDir, call.service, args),
@@ -761,9 +812,29 @@ function toolDefinitions(config) {
       run: (args, call) => service.improvementAction(call.controlDir, call.service, args),
     }),
     tool({
+      toolName: 'req_scaffold',
+      description:
+        '项目脚手架与忽略规则迁移（OPT-11/TODO 29，仅主控）：mode="init"（默认）按技术栈生成 build/build.mjs|ps1|sh（含 --clean/-Clean，只清缓存产物不删源码/锁文件）、.nvmrc/.python-version、AGENTS.md 骨架、可选 build/smoke.mjs；幂等、不覆盖已有文件、默认只读预览，apply 需 confirm:true。mode="migrate-ignore"：预览/执行一次性忽略规则迁移（追加 .git/info/exclude、git rm --cached 保留本地文件、不改 .gitignore/不改历史/不自动 commit），apply 需 confirm:true。',
+      parameters: params({
+        requirementId: requirementIdParam,
+        mode: enumOf(['init', 'migrate-ignore'], '默认 init'),
+        apply: bool('是否真正写入（默认 false=只读预览；true 需 confirm=true）'),
+        confirm: bool('apply=true 时必填 true'),
+        stack: enumOf(['node', 'python', 'go', 'rust', 'java', 'generic'], '覆盖自动探测的技术栈'),
+        smoke: bool('生成 build/smoke.mjs 冒烟脚手架'),
+        smokeUrl: str('冒烟页面 URL'),
+        serverCommand: str('冒烟启动服务命令'),
+        browser: bool('冒烟脚手架启用浏览器层'),
+        addExcludes: bool('init 应用时同时向 .git/info/exclude 追加缺失忽略模式'),
+        paths: arr(str(), 'migrate-ignore 可选：只处理指定路径'),
+        reason: str('迁移原因（记录到 ignore.migrated 事件）'),
+      }),
+      run: (args, call) => service.scaffoldAction(call.controlDir, call.service, args),
+    }),
+    tool({
       toolName: 'req_doctor',
       description:
-        '自检：preset 挂载、当前角色、需求状态、git、命令配置、shell 与改进项目录。传 full=true 时额外执行全仓交付物卫生审计（历史被追踪的禁止入库产物逐项列出并给出 git rm --cached 清理指引）；门禁默认只审计本需求 base..HEAD 与已暂存内容。',
+        '自检：preset 挂载、当前角色、需求状态、git、命令配置、shell 与改进项目录。传 full=true 时额外执行全仓交付物卫生审计（全仓被追踪的禁止入库产物、.git/info/exclude 缺失模式、历史入库提示与可复制清理命令块：req_scaffold migrate-ignore → git rm --cached → git commit → req_doctor --full 验收）；门禁默认只审计本需求 base..HEAD 与已暂存内容。',
       parameters: params({
         full: bool('全仓交付物卫生审计（历史遗留产物明细，不阻断无关需求门禁）'),
       }),
@@ -954,7 +1025,10 @@ function doctorText(call, config, args = {}) {
   const preset = presetOf(call.agentRef)
   lines.push(`- 当前角色：${labelFor(call.role)}（${call.role}）`)
   lines.push(
-    `- Agent preset：${preset ?? '(未记录)'}${isRequirementPreset(preset) ? ' ✓' : '（不属于本插件名册）'}`,
+    `- Agent preset：${preset ?? '(未记录)'}${isRequirementPreset(preset) ? ' ✓' : Array.isArray(config.leadPresets) && config.leadPresets.includes(preset) ? ' ✓（leadPresets 显式配置）' : '（未识别；未知 preset fail-closed，请配置 leadPresets）'}`,
+  )
+  lines.push(
+    `- leadPresets：${Array.isArray(config.leadPresets) && config.leadPresets.length ? config.leadPresets.join('、') : '(空；仅 requirement-lead 为主控)'}；mountAllSessions=${config.mountAllSessions === true ? 'on（不再扩大角色权限）' : 'off'}`,
   )
   lines.push(`- 会话：${call.sessionID}`)
   lines.push(`- 控制目录：${call.controlDir}`)
@@ -963,7 +1037,7 @@ function doctorText(call, config, args = {}) {
     `- Shell 服务：${shellFor(call.agentRef) ? '可用（req_verify 走宿主 shell，遵循沙箱策略）' : '不可用（回退直接进程）'}`,
   )
   lines.push(
-    `- 自动续跑：${config.autoDrive ? '开' : '关'}，上限 ${config.maxAutoContinuations} 次`,
+    `- 自动续跑：${config.autoDrive ? '开' : '关'}，总上限 ${config.maxAutoContinuations} 次，阶段预算 ${config.maxStageAutoContinuations ?? CONFIG_DEFAULTS.maxStageAutoContinuations} 次，无进展预算 ${config.maxNoProgressContinuations ?? CONFIG_DEFAULTS.maxNoProgressContinuations} 次`,
   )
   const scan = scanStates(call.controlDir)
   const states = scan.states
@@ -1034,10 +1108,18 @@ function doctorText(call, config, args = {}) {
       lines.push(`- 代码目录不是 git 仓库：${repo}`)
     } else {
       const audit = auditAllTrackedDeliverables(repo)
+      const migration = planIgnoreMigration(repo)
       lines.push(`- 审计仓库：${repo}`)
       lines.push(`- 历史遗留/被追踪的禁止入库产物：${audit.violations.length} 项`)
-      for (const violation of audit.violations) lines.push(`  - ${violation.message}`)
+      for (const violation of audit.violations) lines.push(`  - ${violation.path}（${violation.label}；规则 ${violation.rule}）`)
       if (audit.violations.length === 0) lines.push('- 无')
+      lines.push(`- .git/info/exclude 缺失忽略模式：${migration.missingPatterns.length} 项${migration.missingPatterns.length ? `（${migration.missingPatterns.join('、')}）` : ''}`)
+      lines.push('- 可复制命令块：')
+      lines.push(`  1) 追加忽略并移出索引：${migration.commands.excludes}`)
+      lines.push(`  2) 或手动移出索引（保留工作区文件）：${migration.commands.rmCached}`)
+      lines.push(`  3) 一次性清理提交（不自动执行）：${migration.commands.commit}`)
+      lines.push(`  4) 验收：${migration.commands.verify}`)
+      lines.push('- 历史 blob 不自动改写；如历史曾包含敏感信息请人工评估（filter-repo/BFG 不在本流程自动执行）。')
     }
   }
   lines.push('', `- 改进项目录：${improvementsDir()}`)
@@ -1058,7 +1140,13 @@ function wakeAgent(agent, text) {
 
 function commandContext(invocation, config) {
   const agent = invocation?.agent
-  const role = roleForPreset(presetOf(agent))
+  const preset = presetOf(agent)
+  const role = roleForPreset(preset, { leadPresets: config?.leadPresets })
+  if (!role) {
+    throw new Error(
+      `[ERR-ROLE-001] 当前 preset「${preset ?? "(未记录)"}」不属于需求流程角色，也未列入 leadPresets；拒绝访问需求命令（fail-closed）。`,
+    )
+  }
   return {
     agentRef: agent,
     role,
@@ -1193,6 +1281,7 @@ function commandTools(config) {
           const text = await service.driveAction(call.controlDir, call.service, {
             action: 'resume',
             requirementId: String(inv?.rawInput ?? '').trim() || undefined,
+            resetTotal: true,
           })
           wakeAgent(call.agentRef, '自动续跑已恢复。请调用 `req_status` 查看当前阶段并继续推进。')
           return text
@@ -1321,6 +1410,14 @@ async function continueRequirement(ctx, config, mounted) {
   if (probe.leadSessionID && probe.leadSessionID !== agent.id) return
 
   const cap = Math.max(1, Number(config.maxAutoContinuations) || CONFIG_DEFAULTS.maxAutoContinuations)
+  const stageCap = Math.max(
+    1,
+    Number(config.maxStageAutoContinuations) || CONFIG_DEFAULTS.maxStageAutoContinuations,
+  )
+  const noProgressCap = Math.max(
+    1,
+    Number(config.maxNoProgressContinuations) || CONFIG_DEFAULTS.maxNoProgressContinuations,
+  )
   // Unified state mutation entry: same state lock as every tool mutation (revision/events/archive
   // stay consistent); the old `:autodrive` lock bypassed `withState` and could lose updates.
   const outcome = await withStateDecision(
@@ -1332,6 +1429,7 @@ async function continueRequirement(ctx, config, mounted) {
       detail: (state) => ({
         continuations: state.autoDrive.continuations,
         paused: state.autoDrive.paused,
+        stageContinuations: state.autoDrive.stageContinuations ?? 0,
       }),
     },
     (state) => {
@@ -1347,23 +1445,41 @@ async function continueRequirement(ctx, config, mounted) {
       if (state.autoDrive.continuations >= cap) {
         state.autoDrive.paused = true
         state.autoDrive.noProgressCount = 0
+        state.autoDrive.pauseReason = 'total-budget'
         return { result: { kind: 'capped', id: state.id }, commit: true }
+      }
+      // Stage budget resets whenever the requirement advances to a different stage.
+      if (state.autoDrive.stage !== state.stage) {
+        state.autoDrive.stage = state.stage
+        state.autoDrive.stageContinuations = 0
       }
       const stalled =
         state.autoDrive.lastRevision === state.revision && state.autoDrive.lastStage === state.stage
       state.autoDrive.noProgressCount = stalled ? state.autoDrive.noProgressCount + 1 : 0
+      state.autoDrive.stageContinuations = (state.autoDrive.stageContinuations ?? 0) + 1
       state.autoDrive.continuations += 1
       // withState bumps revision after this callback returns; record the revision the saved state
       // will carry so the next round compares like-for-like.
       state.autoDrive.lastRevision = state.revision + 1
       state.autoDrive.lastStage = state.stage
-      const pause = state.autoDrive.noProgressCount >= 2
-      if (pause) {
+      let pauseKind = ''
+      if (state.autoDrive.noProgressCount >= noProgressCap) {
         state.autoDrive.paused = true
         state.autoDrive.noProgressCount = 0
+        state.autoDrive.pauseReason = 'no-progress'
+        pauseKind = 'stalled'
+      } else if (state.autoDrive.stageContinuations >= stageCap) {
+        state.autoDrive.paused = true
+        state.autoDrive.pauseReason = 'stage-budget'
+        pauseKind = 'stage-capped'
       }
       return {
-        result: { kind: pause ? 'stalled' : 'continue', id: state.id, stage: state.stage },
+        result: {
+          kind: pauseKind || 'continue',
+          id: state.id,
+          stage: state.stage,
+          stageContinuations: state.autoDrive.stageContinuations,
+        },
         commit: true,
       }
     },
@@ -1373,7 +1489,15 @@ async function continueRequirement(ctx, config, mounted) {
   if (outcome.kind === 'capped') {
     agent.followup(
       requirementMessage(
-        `需求 ${outcome.id} 自动续跑已达到上限 ${cap} 次，已暂停。请检查进展后用 /req-resume 恢复。`,
+        `需求 ${outcome.id} 自动续跑已达到总上限 ${cap} 次，已暂停。请检查进展后用 /req-resume 恢复（总计数仅在显式 resetTotal 时清零）。`,
+      ),
+    )
+    return
+  }
+  if (outcome.kind === 'stage-capped') {
+    agent.followup(
+      requirementMessage(
+        `需求 ${outcome.id} 当前阶段（${outcome.stage}）自动续跑达到阶段预算 ${stageCap} 次，已暂停并等待人工检查。请说明进展或修复后用 /req-resume 恢复（阶段预算会重置）。`,
       ),
     )
     return
@@ -1501,8 +1625,12 @@ export function apply(ctx, rawConfig = {}) {
     mounts.clear()
   })
 
-  /** Whether this preset owns the surface; `mountAllSessions` keeps the deliberate opt-out. */
-  const presetIsOurs = (preset) => config.mountAllSessions === true || isRequirementPreset(preset)
+  /** Whether this preset owns the surface: roster presets or explicitly configured leadPresets.
+   * `mountAllSessions` is kept for compatibility but no longer grants role permissions to
+   * unknown presets (fail-closed, TODO 72/J11). */
+  const presetIsOurs = (preset) =>
+    isRequirementPreset(preset) ||
+    (Array.isArray(config.leadPresets) && config.leadPresets.includes(preset))
 
   /** The live Agent registry, when the composition supplies one (test stubs and bare setups may not). */
   const agentRegistry = () => {
@@ -1590,7 +1718,11 @@ export function apply(ctx, rawConfig = {}) {
         if (existing.preset === preset) return true
         unmount(agent)
       }
-      const role = roleForPreset(preset)
+      const role = roleForPreset(preset, { leadPresets: config.leadPresets })
+      if (!role) {
+        logRuntime('mount.skip', { id: agent.id, reason: 'unknown preset (fail-closed)' })
+        return false
+      }
       logRuntime('mount.start', {
         id: agent.id,
         preset: preset ?? null,

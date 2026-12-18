@@ -22,14 +22,20 @@ import {
   nowIso,
 } from "../util.js";
 import {
+  auditAllTrackedDeliverables,
   createBranch,
   currentBranch,
   ensureGitWorkspace,
   head,
   isWorkingTreeClean,
+  missingWorkspaceExcludes,
 } from "../git.js";
+import { buildIgnoreTemplate, renderDeliverableCleanup } from "../deliverables.js";
 import { briefText, statusText, assertRole, assertLeadSession } from "./common.js";
 import { validateVerificationCommandsIssues } from "../config-check.js";
+import { detectProject } from "../project-detect.js";
+import { mergeDeferredDeclarations, validateDeferredDeclarations } from "../baseline-policy.js";
+import type { DeferredBaselineTarget } from "../types.js";
 import { probeConfiguredCommands } from "../command-probe.js";
 import type { CommandProbeResult } from "../types.js";
 
@@ -60,45 +66,7 @@ export function detectTitle(description: string): string {
  * command once and shares the result), so the script never runs twice in one baseline/verify.
  */
 export function autoDetectCommands(codeDir: string): Record<string, string> {
-  const commands: Record<string, string> = {};
-  const packageJson = path.join(codeDir, "package.json");
-  if (existsSync(packageJson)) {
-    const pkg = readJson<{ scripts?: Record<string, string> }>(packageJson, {});
-    const scripts = pkg.scripts ?? {};
-    if (scripts.build) commands.build = "npm run build";
-    if (scripts["test:unit"]) commands.unit = "npm run test:unit";
-    else if (scripts.test) commands.unit = "npm test";
-    if (scripts["test:e2e"]) commands.functional = "npm run test:e2e";
-    else if (scripts["test:functional"]) commands.functional = "npm run test:functional";
-    else if (scripts["test:integration"]) commands.functional = "npm run test:integration";
-    else if (scripts.test) commands.functional = "npm test";
-    if (scripts.lint) commands.lint = "npm run lint";
-    if (scripts["test:targeted"]) commands.targeted = "npm run test:targeted -- {targets}";
-    else if (scripts["test:affected"]) commands.targeted = "npm run test:affected -- {targets}";
-    if (scripts["test:smoke"]) commands.smoke = "npm run test:smoke";
-    else if (scripts.smoke) commands.smoke = "npm run smoke";
-    return commands;
-  }
-  if (existsSync(path.join(codeDir, "pyproject.toml"))) {
-    commands.unit = "pytest";
-    commands.functional = "pytest";
-  } else if (existsSync(path.join(codeDir, "go.mod"))) {
-    commands.build = "go build ./...";
-    commands.unit = "go test ./...";
-    commands.functional = "go test ./...";
-  } else if (existsSync(path.join(codeDir, "Cargo.toml"))) {
-    commands.build = "cargo build";
-    commands.unit = "cargo test";
-    commands.functional = "cargo test";
-  } else if (existsSync(path.join(codeDir, "pom.xml"))) {
-    commands.build = "mvn -q package";
-    commands.unit = "mvn -q test";
-    commands.functional = "mvn -q test";
-  } else if (existsSync(path.join(codeDir, "Makefile"))) {
-    commands.unit = "make test";
-    commands.functional = "make test";
-  }
-  return commands;
+  return detectProject(codeDir).commands;
 }
 
 export async function createRequirement(
@@ -182,6 +150,15 @@ export async function createRequirement(
       const corruptedLines = scanBefore.corrupted.map(
         (entry) => `- ⚠ 无法读取：${entry.id}（${entry.code}: ${entry.error}）`,
       );
+      const ignoreTemplate = buildIgnoreTemplate();
+      const missingExcludes = missingWorkspaceExcludes(codeDir);
+      const trackedAudit = gitInfo.baselineCommit || !gitInfo.initialized
+        ? auditAllTrackedDeliverables(codeDir)
+        : { violations: [] as Array<{ path: string }> };
+      const cleanupBlock =
+        trackedAudit.violations.length > 0
+          ? renderDeliverableCleanup(trackedAudit.violations, codeDir)
+          : "";
       return [
         `已创建需求 ${id}（${state.title}）。`,
         `- 类型：${type}`,
@@ -195,6 +172,21 @@ export async function createRequirement(
         ...(gitInfo.excluded?.length
           ? [
               `- 警告：以下过程/结果产物未进入基线提交（保留在本地）：${gitInfo.excluded.slice(0, 10).join("、")}${gitInfo.excluded.length > 10 ? ` 等 ${gitInfo.excluded.length} 个` : ""}`,
+            ]
+          : []),
+        `- 忽略规则分组（${ignoreTemplate.groups.length} 组 / ${ignoreTemplate.patterns.length} 条；写入 .git/info/exclude，仅本克隆本地设置，不改 .gitignore、不删本地文件；团队共享忽略请人工维护 .gitignore）：`,
+        ...ignoreTemplate.groups.map(
+          (group) => `  - ${group.label}：${group.patterns.join("、")}`,
+        ),
+        ...(missingExcludes.length > 0 && !gitInfo.baselineCommit
+          ? [
+              `- 检测到已有仓库：默认未修改忽略规则（.git/info/exclude 尚缺 ${missingExcludes.length} 条）；如需初始化过程产物忽略并清理索引，调用 req_scaffold({mode:"migrate-ignore", apply:false}) 预览 / 带 confirm:true 执行。`,
+            ]
+          : []),
+        ...(trackedAudit.violations.length > 0
+          ? [
+              `- 警告：仓库已追踪 ${trackedAudit.violations.length} 个禁止入库产物；清理（保留本地文件、不改写历史）：`,
+              cleanupBlock,
             ]
           : []),
         ...(corruptedLines.length
@@ -315,6 +307,7 @@ export async function configureCommands(
     commands?: Record<string, string>;
     redetect?: boolean;
     probe?: boolean | "auto";
+    baselineDeferred?: DeferredBaselineTarget[];
   },
 ): Promise<string> {
   assertRole(context, [ROLE.lead]);
@@ -324,6 +317,28 @@ export async function configureCommands(
   const submitted = input.commands ?? {};
   let probeResults: CommandProbeResult[] = [];
   let warnings: string[] = [];
+  // TODO 94: validate deferred declarations against the prospective command set BEFORE writing.
+  let normalizedDeferred = entry.config.baselineDeferred;
+  if (input.baselineDeferred !== undefined) {
+    const prospectiveCommands = input.redetect
+      ? autoDetectCommands(entry.codeDir)
+      : { ...entry.config.commands, ...submitted };
+    const probeState = {
+      ...entry,
+      config: { ...entry.config, commands: prospectiveCommands },
+    } as typeof entry;
+    const merged = mergeDeferredDeclarations(
+      { ...probeState, config: { ...probeState.config, baselineDeferred: entry.config.baselineDeferred } },
+      input.baselineDeferred,
+    );
+    const declarationCheck = validateDeferredDeclarations(probeState, merged);
+    if (!declarationCheck.ok) {
+      throw new Error(
+        `基线后置声明非法（未写入配置）：\n- ${declarationCheck.issues.join("\n- ")}`,
+      );
+    }
+    normalizedDeferred = declarationCheck.normalized;
+  }
   if (!input.redetect) {
     for (const [name, command] of Object.entries(submitted)) {
       if (!name.trim() || !String(command ?? "").trim()) {
@@ -373,6 +388,9 @@ export async function configureCommands(
           state.config.commands[name] = command.trim();
         }
         state.config.autoDetected = false;
+        if (normalizedDeferred !== undefined) {
+          state.config.baselineDeferred = normalizedDeferred;
+        }
         if (probeResults.length > 0) {
           state.commandProbes = { ...(state.commandProbes ?? {}) };
           for (const result of probeResults) {

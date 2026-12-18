@@ -676,7 +676,11 @@ function parseByKind(kind: string, markdown: string): Record<string, unknown> {
       return {
         summary: text(markdown, ["问题描述"]).trim(),
         impact: text(markdown, ["影响范围"]).trim(),
-        rollback: text(markdown, ["修复方案"]).trim(),
+        rollback: text(markdown, ["回滚策略", "修复方案"]).trim(),
+        rootCause: text(markdown, ["根因假设"]).trim(),
+        reproduction: text(markdown, ["复现用例与验证"]).trim(),
+        authorization: text(markdown, ["热修授权"]).trim(),
+        verification: text(markdown, ["验证策略"]).trim(),
       };
     }
     default:

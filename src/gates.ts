@@ -33,6 +33,9 @@ import {
   deriveApplicabilityFacts,
 } from "./applicability-facts.js";
 import { isWorkflowV2 } from "./workflow-version.js";
+import { computeFeasibilityHashes, scopeFreezeBlockers } from "./scope-binding.js";
+import { stripAgentsUserRegion } from "./agents-guide.js";
+import { deferredBaselineBlockers } from "./baseline-policy.js";
 
 // `executionMode` lives in `util` so the validator can share it without importing `gates`.
 export { executionMode };
@@ -53,10 +56,8 @@ export function nextStage(state: RequirementState): Stage | undefined {
     return "development";
   }
   if (stage === "testing") {
-    return state.type === "hotfix" ? "design_p1" : "ga_analysis";
-  }
-  if (stage === "design_p2_review") {
-    return state.type === "hotfix" ? "ga_analysis" : "development";
+    // Hotfix follows the same path as a normal requirement: no post-hoc design detour (TODO 71).
+    return "ga_analysis";
   }
   return STAGE_META[stage].next;
 }
@@ -74,6 +75,22 @@ export function currentReviewHash(
 ): string | undefined {
   const artifact = artifactHash(state, artifactKind);
   if (!artifact) return undefined;
+  if (
+    isWorkflowV2(state) &&
+    (stage === "clarification_review" || stage === "simple_review")
+  ) {
+    let feasibilityHash = state.scope.feasibilityHash ?? "";
+    let conditionsHash = state.scope.conditionsHash ?? "";
+    if (stage === "clarification_review") {
+      const feasibility = readArtifact(state.controlDir, state.id, "feasibility");
+      if (feasibility !== undefined) {
+        const current = computeFeasibilityHashes(feasibility);
+        feasibilityHash = current.feasibilityHash;
+        conditionsHash = current.conditionsHash;
+      }
+    }
+    return `${artifact}:${feasibilityHash}:${conditionsHash}:${state.questionsRevision ?? 0}`;
+  }
   if (stage === "code_review") {
     try {
       // Review hash uses the review-scope fingerprint (product source deliverables only): changes
@@ -222,15 +239,9 @@ function requireArtifact(
   return content;
 }
 
-/** Line-wise canonical form: CRLF folded, trailing spaces and trailing blank lines dropped. */
+/** Line-wise canonical form: CRLF folded, marker + user-notes region stripped, trailing spaces dropped. */
 function normalizeGuide(text: string): string {
-  return text
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .filter((line) => line.trim() !== AGENTS_MARKER)
-    .map((line) => line.replace(/[ \t]+$/, ""))
-    .join("\n")
-    .replace(/\n+$/, "");
+  return stripAgentsUserRegion(text);
 }
 
 /**
@@ -376,6 +387,11 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
     }
   }
   deliverableAuditGate(state, out);
+  // TODO 73/75: frozen scope binding (questionsRevision, feasibility/conditions hash) re-checked
+  // against the current feasibility file; the clarifying stage has its own pre-freeze checks.
+  if (state.stage !== "clarifying") {
+    for (const blocker of scopeFreezeBlockers(state)) out.blockers.push(blocker);
+  }
   // Delivery exits require the requirement branch, a clean working tree and evidence consistent
   // with the committed HEAD (dirty trees may run tests, never deliver). Legacy requirements keep
   // the old behaviour with a warning.
@@ -387,6 +403,15 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
   // UI/front-end deliveries need real-entry smoke evidence, and every design-declared delivery
   // file must exist in the code directory (or be explicitly accepted by a human escalation).
   for (const blocker of smokeEvidenceBlockers(state)) out.blockers.push(blocker);
+  // TODO 94: deferred baseline targets become mandatory once their command's target exists;
+  // completed/expected/acceptedItems never waive them.
+  if (
+    state.stage === "development" ||
+    state.stage === "testing" ||
+    state.stage === "ga_analysis"
+  ) {
+    out.blockers.push(...deferredBaselineBlockers(state));
+  }
   const reconciled = reconciliationBlockers(state);
   out.blockers.push(...reconciled.blockers);
   out.warnings.push(...reconciled.warnings);

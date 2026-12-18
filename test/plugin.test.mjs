@@ -51,7 +51,7 @@ function runtimeEvents() {
     .map((line) => JSON.parse(line))
 }
 
-const TOOL_COUNT = 25
+const TOOL_COUNT = 26
 const COMMAND_NAMES = [
   'req-new',
   'req-status',
@@ -291,9 +291,9 @@ function makeHost() {
   }
 }
 
-function bootstrap() {
+function bootstrap(overrides = {}) {
   const host = makeHost()
-  apply(host.ctx, { ...CONFIG_DEFAULTS, bannerCacheMs: 0 })
+  apply(host.ctx, { ...CONFIG_DEFAULTS, bannerCacheMs: 0, ...overrides })
   return host
 }
 
@@ -1087,8 +1087,9 @@ test('every role preset maps to its own role and no other', () => {
   for (const entry of ROLES) {
     assert.equal(roleForPreset(entry.preset), entry.role)
   }
-  assert.equal(roleForPreset('standard'), 'req-lead', 'unknown presets fall back to the dispatcher')
-  assert.equal(roleForPreset(undefined), 'req-lead')
+  assert.equal(roleForPreset('standard'), null, 'unknown presets fail closed (no lead mapping)')
+  assert.equal(roleForPreset(undefined), null)
+  assert.equal(roleForPreset('standard', { leadPresets: ['standard'] }), 'req-lead')
 })
 
 test('role identity comes from the preset, not from arguments', async () => {
@@ -1215,6 +1216,49 @@ test('auto continuation follows up an idle lead and pauses when progress stalls'
 
   await completeTurn()
   assert.equal(lead.followups.length, 3, 'a paused requirement never continues itself')
+})
+
+test('unknown presets never mount or receive lead permissions (fail-closed); leadPresets opts in', () => {
+  const host = makeHost()
+  apply(host.ctx, {
+    ...CONFIG_DEFAULTS,
+    bannerCacheMs: 0,
+    mountAllSessions: true,
+    leadPresets: ['custom-main'],
+  })
+  const unknown = host.createAgent({ preset: 'some-unknown-preset', cwd: makeDir() })
+  assert.equal(host.scopedTools(unknown).length, 0, 'mountAllSessions must not grant unknown presets the tool surface')
+  const custom = host.createAgent({ preset: 'custom-main', cwd: makeDir() })
+  assert.equal(host.scopedTools(custom).length, TOOL_COUNT, 'explicit leadPresets mounts as lead')
+  assert.match(
+    host.scopedSections(custom).find((section) => section.name === 'requirement:role').text(),
+    /需求全流程主控/,
+  )
+})
+
+test('stage continuation budget pauses with a visible reason and resets after resume', async () => {
+  const project = makeProject()
+  const host = bootstrap({ maxStageAutoContinuations: 2, maxNoProgressContinuations: 99, maxAutoContinuations: 20 })
+  const lead = host.createAgent({ preset: 'requirement-lead', cwd: project })
+  const created = await host.callTool(lead, 'req_create', {
+    description: '增加 multiply(a, b) 函数。',
+    codeDir: project,
+  })
+  const id = /REQ-\d{8}-\d{3}/.exec(created)?.[0]
+  assert.ok(id)
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 25))
+  const completeTurn = async () => {
+    host.emit('session/event', lead.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    host.emit('agent/status', { agent: lead, status: 'idle' })
+    await settle()
+  }
+  await completeTurn()
+  await completeTurn()
+  await completeTurn()
+  const state = loadState(project, id)
+  assert.equal(state.autoDrive.paused, true)
+  assert.equal(state.autoDrive.pauseReason, 'stage-budget')
+  assert.ok(lead.followups.some((item) => /阶段预算/.test(item.content[0].text)))
 })
 
 test('an interrupted turn never auto-continues', async () => {

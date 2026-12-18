@@ -32,7 +32,11 @@ export type IssueDomain =
   | "PROTO"
   | "EXEC"
   | "DES"
-  | "IMPL";
+  | "IMPL"
+  | "HOT"
+  | "ROLE"
+  | "BASE"
+  | "IGN";
 
 export interface IssueCodeDefinition {
   domain: IssueDomain;
@@ -301,6 +305,27 @@ export const ISSUE_CODES = {
   "ERR-EXEC-010": { domain: "EXEC", severity: "error", summary: "探针失败（无法 spawn/不可执行）", messageKey: "exec.probeFailed" },
   "ERR-EXEC-011": { domain: "EXEC", severity: "warning", summary: "探针超时/工具不支持版本参数（best-effort）", messageKey: "exec.probeBestEffort" },
   "ERR-EXEC-020": { domain: "EXEC", severity: "warning", summary: "配置命令/脚本硬编码具体 shell 路径", messageKey: "exec.hardcodedShell" },
+
+  // ---------------------------------------------------------------- role flow / clarification binding (TODO 67/71/72/73/75/76)
+  "ERR-CLAR-050": { domain: "CLAR", severity: "error", summary: "冻结后问题集发生变化未重新冻结或未登记处置", messageKey: "clar.staleQuestions" },
+  "ERR-CLAR-051": { domain: "CLAR", severity: "error", summary: "问题处置缺失或非法", messageKey: "clar.badDisposition" },
+  "ERR-CLAR-062": { domain: "CLAR", severity: "error", summary: "范围绑定与当前可行性/条件/问题版本不一致", messageKey: "clar.scopeBindingMismatch" },
+  "ERR-CLAR-063": { domain: "CLAR", severity: "error", summary: "不可行或条件未重新接受", messageKey: "clar.feasibilityBlocked" },
+  "ERR-CLAR-076": { domain: "CLAR", severity: "error", summary: "基线需求重复 REQ ID", messageKey: "clar.duplicateReq" },
+  "ERR-CLAR-077": { domain: "CLAR", severity: "error", summary: "设计注册表解析/校验错误", messageKey: "clar.registryError" },
+  "ERR-ART-022": { domain: "ART", severity: "error", summary: "AGENTS.md 覆盖冲突：人工修改未确认", messageKey: "art.agentsOverwrite" },
+  "ERR-HOT-001": { domain: "HOT", severity: "error", summary: "热修缺少最小入口包或授权", messageKey: "hot.entryMissing" },
+  "ERR-DEF-020": { domain: "DEF", severity: "error", summary: "blocker/争议缺陷缺少第二判断", messageKey: "def.secondJudgmentMissing" },
+  "ERR-DEF-021": { domain: "DEF", severity: "error", summary: "缺陷争议/第二判断记录非法", messageKey: "def.badDispute" },
+  "ERR-ROLE-001": { domain: "ROLE", severity: "error", summary: "未知/未授权 preset 拒绝访问需求工具", messageKey: "role.unknownPreset" },
+  "ERR-BASE-001": { domain: "BASE", severity: "error", summary: "基线后置声明非法", messageKey: "base.badDeclaration" },
+  "ERR-BASE-002": { domain: "BASE", severity: "error", summary: "基线后置目标最终仍未创建", messageKey: "base.targetMissing" },
+  "ERR-BASE-003": { domain: "BASE", severity: "error", summary: "基线后置目标已创建但无当前指纹通过证据", messageKey: "base.evidenceMissing" },
+  "ERR-BASE-004": { domain: "BASE", severity: "error", summary: "targeted 不接受基线后置声明", messageKey: "base.targetedRejected" },
+  "ERR-IGN-001": { domain: "IGN", severity: "error", summary: "忽略规则初始化写入失败", messageKey: "ign.writeFailed" },
+  "ERR-IGN-002": { domain: "IGN", severity: "error", summary: "忽略规则迁移未确认或权限不足", messageKey: "ign.notConfirmed" },
+  "ERR-IGN-003": { domain: "IGN", severity: "error", summary: "全仓索引仍有禁止入库产物", messageKey: "ign.trackedForbidden" },
+  "ERR-STORE-012": { domain: "STORE", severity: "warning", summary: "持久计数器低于历史最大值（已修正，不回退）", messageKey: "store.counterBehind" },
 
   // ---------------------------------------------------------------- generic / reserved future codes
   "ERR-GEN-001": { domain: "GEN", severity: "error", summary: "通用校验错误（迁移期未标注码的遗留错误）", messageKey: "gen.unknown" },

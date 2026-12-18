@@ -13,6 +13,7 @@ import type {
 import type { ChecklistItem } from "../constants.js";
 import { checklistForStage, REVIEW_STAGES, ROLE, ROLE_LABEL, STAGE_META } from "../constants.js";
 import {
+  appendEvent,
   latestReview,
   loadState,
   nextFindingId,
@@ -26,11 +27,13 @@ import {
 } from "../store.js";
 import { executionMode, nowIso } from "../util.js";
 import {
+  artifactHash,
   canAdvance,
   currentReviewHash,
   formatAdvanceCheck,
   nextStage,
 } from "../gates.js";
+import { syncDeferredBaseline } from "../baseline-policy.js";
 import {
   codeFingerprint,
   testCodeFingerprint,
@@ -560,6 +563,9 @@ export async function reviewSubmit(
         current.feasibility.confirmedByReviewer = true;
         current.feasibility.verdict = current.feasibility.verdict ?? "feasible";
       }
+      // Simple mode deliberately keeps scope.frozen=false (the merged design carries the scope);
+      // question changes still invalidate the unified review via currentReviewHash
+      // (questionsRevision) — no explicit freeze needed (TODO 73/K1).
       writeReviewFile(current, review);
       // Each review round is mirrored locally under docs/<id>/ (process artifact, never committed).
       const docLine = syncRequirementDocs(current);
@@ -754,6 +760,17 @@ export async function advance(
     },
     (state) => {
       assertLeadSession(state, context);
+      // TODO 94: refresh deferred baseline statuses before the gate check.
+      for (const event of syncDeferredBaseline(state, nowIso())) {
+        appendEvent(controlDir, id, {
+          at: nowIso(),
+          actor: context.agent,
+          action: event.action,
+          stage: state.stage,
+          revision: state.revision,
+          detail: event.detail,
+        });
+      }
       const check = canAdvance(state);
       if (!check.ok) throw new Error(formatAdvanceCheck(check));
       const target = nextStage(state);

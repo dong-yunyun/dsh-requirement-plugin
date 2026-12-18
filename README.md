@@ -407,6 +407,17 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   未标注 → `completed=false`、不置 `developmentStartedAt`，返回「基线分诊未完成」并提示重试。
 - **门禁**：`development` 阶段要求 `baselineTriage.completed === true` 且 `configOk`；旧 state 无该字段
   按「未分诊」阻断。之后仍只认 `baseline=false` 且指纹为当前代码的 build/unit/functional 全绿证据。
+- **基线后置目标（TODO 94）**：本需求才创建的测试文件/脚本/构建产物，用
+  `req_config(baselineDeferred=[{command,targets,reason}])` 或
+  `req_dev_start(deferredBaselineCommands=[...])` 声明。基线前目标**全部不存在**才自动延后该命令（不执行、
+  不产生 baseline 证据、不计 failures、不要求 expected，`baselineTriage.deferred[].status="pending"`）；任一
+  目标已存在则正常执行并走 expected 分诊。最终验证（development 出口/testing/ga_analysis）实时要求目标全部
+  存在（`ERR-BASE-002`）且该命令有当前槽位指纹下非 baseline、exit=0 证据（`ERR-BASE-003`）；`completed`、
+  `expected`、`acceptedItems` 均不可豁免。`command` 必须已配置且不能是 `targeted`（`ERR-BASE-004`），`targets`
+  必须是仓库相对安全路径、不得是过程/结果产物或 glob，同一 target 不得声明给两个 command（`ERR-BASE-001`）。
+  `req_verify`/`req_advance`/`req_dev_start` 锁内同步 deferred 状态并记事件 `baseline.deferred.declared/promoted/missing`。
+  **未声明的新目标失败不要用 `baselineExpectedFailures` 掩盖**（预期失败=真实运行失败的事后标注；deferred=未运行、
+  目标尚不存在）。
 
 ### 缺陷修复 NFR 证据与测试脚本进程清收（IMP-0038）
 
@@ -550,7 +561,7 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
 
 模型侧工具统一以 `req_` 前缀出现：`req_create`、`req_mode`、`req_status`、`req_brief`、`req_review_input`、`req_artifact`、`req_review_submit`、
 `req_finding`、`req_advance`、`req_question`、`req_scope_confirm`、`req_config`、`req_dev_start`、`req_verify`、
-`req_defect`、`req_change`、`req_escalate`、`req_ga`、`req_cancel`、`req_drive`、`req_improvement`、`req_list`、`req_doctor`（共 23 个）。
+`req_defect`、`req_change`、`req_escalate`、`req_ga`、`req_cancel`、`req_drive`、`req_improvement`、`req_list`、`req_scaffold`、`req_doctor`、`req_preflight`、`req_protocol`（共 26 个）。
 
 命令与工具都只在该 preset 的会话里存在，所以 `/req-new` 里的 preset 检查只是防御（例如来自旧 UI 的过期调用），
 正常使用中不会看到那条报错。
@@ -702,7 +713,43 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
 - 简易模式只合并「澄清 + 两阶段设计」为一份 `simple-design` 并做一次统一评审；开发之后的所有阶段与质量门禁
   （AGENTS.md 一致性、证据、缺陷、NFR 验证、GA）与标准模式完全一致。
 - 仓库根 `AGENTS.md` 必须与 `agents-guide` 交付件逐行一致（忽略生成标记行）：`development`、`code_review`、
-  `testing` 门禁都会校验，`req_ga` 再校验一次，不一致直接阻止 GA。
+  `testing` 门禁都会校验，`req_ga` 再校验一次，不一致直接阻止 GA。人工补充写入 `<!-- user-notes:start/end -->`
+  用户区，重新提交 agents-guide 时保留该区且门禁比较时剥离；插件管理区被人工修改且新提交未包含时默认拒绝
+  （`ERR-ART-022` + 差异），需把人工内容移入用户区或显式 `req_artifact(kind="agents-guide", overwrite="replace")`。
+
+### 角色流一致性、历史与迁移（第 2B-1 组：TODO 67/71/72/73/75/76/94/29）
+
+- **CR 历史 append-only 与单调 ID/版本（TODO 67）**：`req_change(open)` 不再物理删除旧交付件/评审：下游交付件
+  标记 `superseded` 并保留在 `state.artifactHistory`（含 `supersededBy=CR-NNN`/时间/哈希/版本），下游评审标记
+  `superseded`（其 open 意见/观察 superseded），`latestReview` 只选活动评审；Q/F/OBS/BUG/EV/CR/ESC 与评审轮次、
+  交付件版本由持久计数器 `state.counters` 分配（旧 state 首次加载从最大编号初始化，只升不降），CR 后旧编号/版本
+  不复用，旧 acceptedItems/导出文档/事件引用仍指向原内容。
+- **问题集 revision 与范围绑定（TODO 73/75）**：`state.questionsRevision` 在 add/answer/dispose 时递增；冻结后
+  新增/回答问题使 `scope.frozen=false` 并记录 `pendingQuestionChanges`/`staleReason`，旧冻结与评审哈希失效；重冻结
+  前需登记处置（`incorporated` 带 refs 且澄清件已更新 / `no-impact` 带 ≥10 字理由与确认人 / `superseded` 指出替代
+  Q-ID）。`req_scope_confirm` 写入 `scope.feasibilityHash`/`conditionsHash`/`questionsRevision`；`clarification_review`
+  及之后门禁实时重读当前 `feasibility.md`，哈希不一致 `ERR-CLAR-062`、不可行或 conditional 条件变化未重新接受
+  `ERR-CLAR-063`；评审阶段重交 feasibility 使 scope 失效需重新冻结/评审。旧需求（legacy）按旧规则兼容。
+- **重复 REQ ID（TODO 76）**：同一 REQ ID 同表/跨表重复报 `ERR-CLAR-076`（列首次/重复行号），声明条数等于去重数
+  也阻断；`designRegistry.errors` 合并进澄清校验 errors。
+- **热修流程（TODO 71）**：热修不做“事后补设计”，`testing → ga_analysis`（不进入 design_p1/p2）；`req_dev_start`
+  前必须提交 7 节 `hotfix-note` 最小入口包并通过授权（`confirmationId`/显式 lead-attested 或 resolved ESC 接受项
+  `hotfix:<id>`），缺失 `ERR-HOT-001` 且不执行基线；旧热修 5 节/无授权按 legacy 兼容。
+- **角色执行细节（TODO 72）**：未知/缺失 preset fail-closed（`ERR-ROLE-001`，不映射 lead），`mountAllSessions`
+  不再扩大权限；自定义主会话需在插件配置 `leadPresets` 显式列出。自动续跑有总硬上限 `maxAutoContinuations`
+  + 阶段预算 `maxStageAutoContinuations`（默认 6，阶段切换重置）+ 无进展预算 `maxNoProgressContinuations`
+  （默认 2）；`req_drive(resume)` 默认不清总计数（`resetTotal:true` 或 `/req-resume` 才清零）。缺陷新增
+  `action:"dispute"`（开发/主控，需理由）；blocker 或存在争议的缺陷在 tester verify/reject 前需第二判断（resolved
+  ESC 接受项精确含 `defect:<id>` 或 `defect:<id>:verify|reject`，否则 `ERR-DEF-020`），记录 `secondJudgment`。
+- **项目脚手架与忽略规则迁移（TODO 29/OPT-11）**：`req_scaffold`（仅主控；`apply` 需 `confirm:true`，默认只读
+  预览）`mode:"init"` 按技术栈（node/python/go/rust/java/generic）生成 `build/build.mjs|ps1|sh`（`--clean`/`-Clean`
+  只清缓存/产物，不删源码、锁文件与根 build 脚本）、有依据的 `.nvmrc`/`.python-version`、`AGENTS.md` 骨架（含
+  过程产物目录分组）与可选 `build/smoke.mjs`；幂等、不覆盖已有文件。`mode:"migrate-ignore"` 预览/执行一次性
+  忽略迁移：向 `.git/info/exclude` 追加共享分类器模式（不改 `.gitignore`、不提交、不删本地文件、不改写历史）
+  并 `git rm --cached` 移出已追踪的禁止入库产物，输出一次性提交与验收命令；事件 `ignore.migrated`。
+  `.git/info/exclude` 是本克隆本地设置，不随仓库分发；团队共享忽略由人自行维护 `.gitignore`（插件不改）。
+  `req_doctor({full:true})` 列出全仓 `trackedForbidden`、缺失忽略模式、历史未改写提示与可复制清理命令块；
+  `auditGitDeliverables` 文案追加统一清理块。CLI 等价：`node scripts/scaffold.mjs --code-dir <dir> [...]`。
 
 ### 结构化交付件、NFR-ID、变更槽位与适用性事实（第 2A-1 组）
 

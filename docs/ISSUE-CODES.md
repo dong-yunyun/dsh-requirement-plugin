@@ -243,4 +243,23 @@
 | `ERR-EXEC-010` | error | EXEC | 探针失败（无法 spawn/不可执行） | `[ERR-EXEC-010] 命令探针失败（无法 spawn/不可执行）：{detail}。` |
 | `ERR-EXEC-011` | warning | EXEC | 探针超时/工具不支持版本参数（best-effort） | `[ERR-EXEC-011] 命令探针为 best-effort（超时或工具不支持版本参数）：{detail}。` |
 | `ERR-EXEC-020` | warning | EXEC | 配置命令/脚本硬编码具体 shell 路径 | `[ERR-EXEC-020] 配置命令或生成脚本硬编码了具体 shell 可执行路径（{path}）；建议改用可解析别名（pwsh/powershell）或 Node 入口/独立脚本（node build/...），通过 ComSpec/SHELL 探测跨平台入口。` |
+| `ERR-CLAR-050` | error | CLAR | 冻结后问题集发生变化未重新冻结或未登记处置 | `问题集在范围冻结后发生变化（questionsRevision 不一致或存在未处置问题）；请更新澄清件后重新冻结范围，或登记 no-impact 处置。` |
+| `ERR-CLAR-051` | error | CLAR | 问题处置缺失或非法 | `问题处置缺失或非法（incorporated 需 dispositionRefs；no-impact 需 ≥10 字符理由与确认人；superseded 需指出替代 Q-ID）。` |
+| `ERR-CLAR-062` | error | CLAR | 范围绑定与当前可行性/条件/问题版本不一致 | `范围冻结绑定的 feasibilityHash/conditionsHash/questionsRevision 与当前内容不一致；请重新冻结范围并重新评审。` |
+| `ERR-CLAR-063` | error | CLAR | 不可行或条件未重新接受 | `当前可行性结论为不可行，或有条件可行的前置条件已变化且未重新接受；阻断推进。` |
+| `ERR-CLAR-076` | error | CLAR | 基线需求重复 REQ ID | `功能需求 {id} 重复出现（首次第 {first} 行，重复第 {duplicate} 行）；同一 REQ ID 不得在多张基线表/多行重复声明。` |
+| `ERR-CLAR-077` | error | CLAR | 设计注册表解析/校验错误 | `设计注册表解析/校验错误：{message}` |
+| `ERR-ART-022` | error | ART | AGENTS.md 覆盖冲突：人工修改未确认 | `AGENTS.md 插件管理区存在人工修改且新提交未包含这些修改；请把人工内容移入用户区，或显式 overwrite="replace" 覆盖。` |
+| `ERR-HOT-001` | error | HOT | 热修缺少最小入口包或授权 | `热修缺少最小入口包（hotfix-note/授权/复现/回滚/验证策略）：{message}` |
+| `ERR-DEF-020` | error | DEF | blocker/争议缺陷缺少第二判断 | `缺陷 {id} 为 blocker 或存在争议：tester verify/reject 前需要第二判断（resolved ESC 接受项精确含 defect:{id}，含 :verify/:reject 变体）。` |
+| `ERR-DEF-021` | error | DEF | 缺陷争议/第二判断记录非法 | `缺陷争议或第二判断记录非法：{message}` |
+| `ERR-ROLE-001` | error | ROLE | 未知/未授权 preset 拒绝访问需求工具 | `当前 preset 不属于需求流程角色，也未列入 leadPresets；拒绝访问需求工具（fail-closed）。` |
+| `ERR-BASE-001` | error | BASE | 基线后置声明非法 | `基线后置声明非法：{message}` |
+| `ERR-BASE-002` | error | BASE | 基线后置目标最终仍未创建 | `基线后置目标未创建：{message}` |
+| `ERR-BASE-003` | error | BASE | 基线后置目标已创建但无当前指纹通过证据 | `基线后置目标已创建但缺少当前指纹通过证据：{message}` |
+| `ERR-BASE-004` | error | BASE | targeted 不接受基线后置声明 | `targeted 不接受基线后置声明（不进入基线，走缺陷局部回归 req_verify(scope="targeted")）。` |
+| `ERR-IGN-001` | error | IGN | 忽略规则初始化写入失败 | `忽略规则初始化写入失败：{message}` |
+| `ERR-IGN-002` | error | IGN | 忽略规则迁移未确认或权限不足 | `忽略规则迁移需要 lead 显式 apply=true 且 confirm=true；未确认时拒绝任何写入。` |
+| `ERR-IGN-003` | error | IGN | 全仓索引仍有禁止入库产物 | `全仓索引仍有禁止入库产物：{message}` |
+| `ERR-STORE-012` | warning | STORE | 持久计数器低于历史最大值（已修正，不回退） | `持久计数器低于历史最大编号（{kind}：counter={counter}，max={max}）；已按最大值修正，不回退、不复用。` |
 | `ERR-GEN-001` | error | GEN | 通用校验错误（迁移期未标注码的遗留错误） | `校验错误：{message}` |

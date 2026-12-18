@@ -1669,11 +1669,23 @@ function validateClarificationInMode(
 
   const rows = collectBaselineRequirementRows(markdown, out);
   const requirements: string[] = [];
-  for (const row of rows) {
+  const seenReqRows = new Map<string, number>();
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const row = rows[rowIndex];
     const id = cell(row, "ID").trim();
     if (!/^REQ-\d{3}$/.test(id)) {
       pushIssue(out, "ERR-CLAR-020", { id: id || "(空)" }, "澄清件#功能需求");
-    } else if (!requirements.includes(id)) {
+    } else if (seenReqRows.has(id)) {
+      // TODO 76/K4: duplicate REQ ID is an error even when the declared count equals the unique
+      // count (same table or across multiple baseline tables).
+      pushIssue(
+        out,
+        "ERR-CLAR-076",
+        { id, first: seenReqRows.get(id)! + 1, duplicate: rowIndex + 1 },
+        "澄清件#功能需求",
+      );
+    } else {
+      seenReqRows.set(id, rowIndex);
       requirements.push(id);
     }
     if (!cell(row, "验收标准").trim()) {
@@ -1793,6 +1805,10 @@ function validateClarificationInMode(
   checkClarificationAngles(markdown, out);
   checkUiClarification(markdown, out);
 
+  const designRegistry = buildDesignRegistry({ mode: "standard", clarificationMarkdown: markdown });
+  // TODO 76/K4: registry errors are merged into the clarification validation itself (never
+  // deferred to a later stage).
+  mergeDesignRegistry(out, designRegistry);
   out.data = {
     requirements,
     nfrIndicators,
@@ -1802,7 +1818,7 @@ function validateClarificationInMode(
       .filter((candidate) => candidate.verdict === "不做" || candidate.verdict === "下期")
       .map((candidate) => candidate.name),
     angleNotDo: scopeBounding.angleRows,
-    designRegistry: buildDesignRegistry({ mode: "standard", clarificationMarkdown: markdown }),
+    designRegistry,
   } satisfies ClarificationData;
   return out;
 }
@@ -4023,19 +4039,72 @@ export function validateAgentsGuide(markdown: string): ValidationResult {
   return out;
 }
 
-export function validateHotfixNote(markdown: string): ValidationResult {
+const HOTFIX_REQUIRED_SECTIONS = [
+  "问题描述",
+  "根因假设",
+  "影响范围",
+  "复现用例与验证",
+  "热修授权",
+  "回滚策略",
+  "验证策略",
+];
+
+const HOTFIX_LEGACY_SECTIONS = ["问题描述", "影响范围", "修复方案", "验收标准", "关联缺陷/变更"];
+
+export function validateHotfixNote(
+  markdown: string,
+  options: { state?: RequirementState; v2?: boolean } = {},
+): ValidationResult {
   const out = result();
-  requireSections(
-    markdown,
-    [
-      { label: "问题描述" },
-      { label: "影响范围" },
-      { label: "修复方案" },
-      { label: "验收标准" },
-      { label: "关联缺陷/变更" },
-    ],
-    out,
-  );
+  const v2 = options.v2 === true || (options.state ? isWorkflowV2(options.state) : false);
+  if (!v2) {
+    // Legacy hotfix notes keep the old 5-section contract with a migration warning when the new
+    // entry package sections are absent.
+    requireSections(
+      markdown,
+      HOTFIX_LEGACY_SECTIONS.map((label) => ({ label })),
+      out,
+    );
+    if (!HOTFIX_REQUIRED_SECTIONS.some((label) => findSection(markdown, [label]))) {
+      out.warnings.push(
+        "旧热修说明（5 节 legacy）：新需求需按 7 节最小入口包（问题/根因假设/影响范围/复现用例与验证/热修授权/回滚策略/验证策略）提交。",
+      );
+    }
+    return out;
+  }
+  for (const label of HOTFIX_REQUIRED_SECTIONS) {
+    const section = findSection(markdown, [label]);
+    if (!section) {
+      out.errors.push(`[ERR-HOT-001] 热修说明缺少必需章节：${label}`);
+      continue;
+    }
+    const body = section.body.replace(/\s+/g, " ").trim();
+    if (body.length < 6 || /^(待补充|待定|tbd|todo|无|暂无|…|\.{2,}|-+)$/i.test(body)) {
+      out.errors.push(`[ERR-HOT-001] 热修说明章节「${label}」为空或占位内容。`);
+    }
+  }
+  const authSection = findSection(markdown, ["热修授权"]);
+  if (authSection) {
+    const text = authSection.body;
+    if (!/confirmationId|确认编号|\bESC-\d{3}\b/i.test(text)) {
+      out.errors.push(
+        "[ERR-HOT-001] 「热修授权」必须填写插件签发的 confirmationId，或关联已 resolved 的 ESC-NNN（acceptedItems 精确含 hotfix:<id>）。",
+      );
+    }
+    if (!/确认人|confirmedBy|来源|主控代录|UI 回答/.test(text)) {
+      out.errors.push(
+        "[ERR-HOT-001] 「热修授权」必须标注确认人/来源（Host 中介 UI 回答（插件发起）或主控代录 lead-attested）。",
+      );
+    }
+  }
+  const repro = findSection(markdown, ["复现用例与验证"]);
+  if (repro && !/(TC-\d{3}|复现步骤|步骤|预期)/.test(repro.body)) {
+    out.errors.push("[ERR-HOT-001] 「复现用例与验证」必须给出复现 TC-ID 或复现步骤与预期结果。");
+  }
+  const rollback = findSection(markdown, ["回滚策略"]);
+  if (rollback && !/(回滚|步骤|条件|数据)/.test(rollback.body)) {
+    out.errors.push("[ERR-HOT-001] 「回滚策略」必须说明回滚条件/步骤/数据影响。");
+  }
   return out;
 }
 
@@ -4148,7 +4217,7 @@ function legacyValidateArtifact(
       );
       break;
     case "hotfix-note":
-      out = validateHotfixNote(content);
+      out = validateHotfixNote(content, { state });
       break;
     case "ga":
       out = { errors: [], warnings: [] };

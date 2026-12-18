@@ -11,6 +11,7 @@ import { SCHEMA_VERSION } from "./constants.js";
 import { StoreError } from "./store-errors.js";
 import { syncBlockedOn } from "./blocked-on.js";
 import { LEGACY_WORKFLOW_VERSION } from "./workflow-version.js";
+import { normalizeHistoryState } from "./history.js";
 
 export const CURRENT_SCHEMA_VERSION = SCHEMA_VERSION;
 
@@ -103,8 +104,12 @@ export function normalizeState(raw: Record<string, unknown>): RequirementState {
     noProgressCount: 0,
     lastRevision: 0,
     lastStage: "",
+    stageContinuations: 0,
+    stage: "",
+    pauseReason: "",
     ...autoDrive,
   } as RequirementState["autoDrive"];
+  normalizeHistoryState(state);
   syncBlockedOn(state);
   return state;
 }

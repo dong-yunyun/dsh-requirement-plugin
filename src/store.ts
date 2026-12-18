@@ -24,6 +24,12 @@ import { withStateLock } from "./state-lock.js";
 import { StoreError } from "./store-errors.js";
 import { migrateState, type StateMigration } from "./migrations.js";
 import { primaryBlockedOn, syncBlockedOn } from "./blocked-on.js";
+import {
+  allocateId,
+  allocateReviewRound,
+  latestActiveReview,
+  normalizeHistoryState,
+} from "./history.js";
 import { CURRENT_WORKFLOW_VERSION } from "./workflow-version.js";
 import { readEventsFull } from "./archive.js";
 import {
@@ -388,6 +394,8 @@ export function createRequirementState(input: {
     stage: input.type === "hotfix" ? "development" : "clarifying",
     status: "active",
     blockedOn: null,
+    questionsRevision: 0,
+    artifactHistory: {},
     scope: {
       frozen: false,
       baselineRequirementIds: [],
@@ -419,6 +427,9 @@ export function createRequirementState(input: {
       noProgressCount: 0,
       lastRevision: 0,
       lastStage: "",
+      stageContinuations: 0,
+      stage: "",
+      pauseReason: "",
     },
     history: [
       {
@@ -430,6 +441,7 @@ export function createRequirementState(input: {
       },
     ],
   };
+  normalizeHistoryState(state);
   state.blockedOn = primaryBlockedOn(state);
   atomicWrite(
     path.join(dir, "requirement.md"),
@@ -498,41 +510,36 @@ export function writeGenerated(
 }
 
 export function nextQuestionId(state: RequirementState): string {
-  return `Q-${String(state.questions.length + 1).padStart(3, "0")}`;
+  return allocateId(state, "question");
 }
 
 export function nextFindingId(state: RequirementState): string {
-  const count = state.reviews.reduce((total, review) => total + review.findings.length, 0);
-  return `F-${String(count + 1).padStart(3, "0")}`;
+  return allocateId(state, "finding");
 }
 
 /** Next non-blocking observation id, unique across all review cycles (OBS-NNN). */
 export function nextObservationId(state: RequirementState): string {
-  const count = state.reviews.reduce(
-    (total, review) => total + (review.observations?.length ?? 0),
-    0,
-  );
-  return `OBS-${String(count + 1).padStart(3, "0")}`;
+  return allocateId(state, "observation");
 }
 
 export function nextDefectId(state: RequirementState): string {
-  return `BUG-${String(state.defects.length + 1).padStart(3, "0")}`;
+  return allocateId(state, "defect");
 }
 
 export function nextEvidenceId(state: RequirementState): string {
-  return `EV-${String(state.evidence.length + 1).padStart(3, "0")}`;
+  return allocateId(state, "evidence");
 }
 
 export function nextChangeId(state: RequirementState): string {
-  return `CR-${String(state.changes.length + 1).padStart(3, "0")}`;
+  return allocateId(state, "change");
 }
 
 export function nextEscalationId(state: RequirementState): string {
-  return `ESC-${String(state.escalations.length + 1).padStart(3, "0")}`;
+  return allocateId(state, "escalation");
 }
 
 export function nextReviewRound(state: RequirementState, stage: Stage): number {
-  return state.reviews.filter((review) => review.stage === stage).length + 1;
+  return allocateReviewRound(state, stage);
 }
 
 export function openFindings(state: RequirementState, stage?: Stage): Finding[] {
@@ -569,7 +576,7 @@ export function latestReview(
   state: RequirementState,
   stage: Stage,
 ): (RequirementState["reviews"][number] | undefined) {
-  return [...state.reviews].reverse().find((review) => review.stage === stage);
+  return latestActiveReview(state, stage);
 }
 
 export function evidenceById(state: RequirementState, id: string): Evidence | undefined {

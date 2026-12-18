@@ -3,11 +3,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from "node:path";
 import { sha256 } from "./util.js";
 import {
+  buildIgnoreTemplate,
   classifyDeliverable,
   DELIVERABLE_IGNORE_PATTERNS,
   DELIVERABLE_PATHSPEC_EXCLUDES,
   deliverableCategoryLabel,
   isForbiddenDeliverable,
+  renderDeliverableCleanup,
 } from "./deliverables.js";
 import { issue, type ValidationIssue } from "./issues.js";
 
@@ -70,16 +72,51 @@ export function hasHead(cwd: string): boolean {
  * project's `.gitignore`. `.git/info/exclude` is per-clone and local; the pattern list comes from
  * the shared deliverable classifier (one source of truth for staging, status and audits).
  */
-function excludeWorkspaceOutputs(cwd: string): void {
+/**
+ * Safely append ignore patterns (default: the classifier's patterns) to `<cwd>/.git/info/exclude`.
+ * Idempotent, never touches `.gitignore`, never stages/commits and never deletes local files.
+ * Works for existing repositories too when called explicitly (req_scaffold / migrate-ignore).
+ */
+export function appendWorkspaceExcludes(
+  cwd: string,
+  patterns: string[] = DELIVERABLE_IGNORE_PATTERNS,
+): { added: string[]; already: string[]; excludePath: string } {
   const infoDir = path.join(cwd, ".git", "info");
   mkdirSync(infoDir, { recursive: true });
   const excludePath = path.join(infoDir, "exclude");
   const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
   const present = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
-  const missing = DELIVERABLE_IGNORE_PATTERNS.filter((entry) => !present.has(entry));
-  if (missing.length === 0) return;
-  const separator = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-  writeFileSync(excludePath, `${existing}${separator}${missing.join("\n")}\n`, "utf8");
+  const wanted = [...new Set(patterns)];
+  const added = wanted.filter((entry) => !present.has(entry));
+  const already = wanted.filter((entry) => present.has(entry));
+  if (added.length > 0) {
+    const separator = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
+    writeFileSync(excludePath, `${existing}${separator}${added.join("\n")}\n`, "utf8");
+  }
+  return { added, already, excludePath };
+}
+
+/** Grouped template summary for output/AGENTS (single source: DELIVERABLE_RULES). */
+export function ignoreTemplateSummary(): string {
+  const template = buildIgnoreTemplate();
+  return template.groups
+    .map(
+      (group) =>
+        `- ${group.label}（${group.id}）：${group.patterns.join("、")}${group.examples.length ? `（示例：${group.examples.join("、")}）` : ""}`,
+    )
+    .join("\n");
+}
+
+/** `.git/info/exclude` patterns that are still missing for this repository (read-only). */
+export function missingWorkspaceExcludes(cwd: string): string[] {
+  const excludePath = path.join(cwd, ".git", "info", "exclude");
+  const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
+  const present = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
+  return DELIVERABLE_IGNORE_PATTERNS.filter((entry) => !present.has(entry));
+}
+
+function excludeWorkspaceOutputs(cwd: string): void {
+  appendWorkspaceExcludes(cwd);
 }
 
 function listZ(cwd: string, args: string[]): string[] {
@@ -487,7 +524,7 @@ export function auditGitDeliverables(
       { where, categoryLabel, file, label: entry.label, rule: entry.rule },
       file,
     );
-    const message = value.message;
+    const baseMessage = value.message;
     const violation: DeliverableViolation = {
       path: file,
       category: entry.category,
@@ -495,11 +532,23 @@ export function auditGitDeliverables(
       label: entry.label,
       rule: entry.rule,
       sources: [...entry.sources].sort(),
-      message,
+      message: baseMessage,
     };
     violations.push(violation);
-    blockers.push(message);
     issues.push(value);
+    blockers.push(violation.message);
+  }
+  // Append the unified copy-paste cleanup block once per violation (single text source).
+  const cleanup = renderDeliverableCleanup(violations, codeDir);
+  for (let index = 0; index < violations.length; index += 1) {
+    const violation = violations[index];
+    const original = issues[index];
+    const message = `${violation.message}\n${cleanup}`;
+    violation.message = message;
+    blockers[index] = message;
+    if (original) {
+      original.message = `${original.message}\n${cleanup}`;
+    }
   }
   return issues.length > 0
     ? { violations, blockers, warnings, issues, full }

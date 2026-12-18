@@ -405,7 +405,7 @@
 
 ### 29. OPT-11 项目脚手架/init 与已有仓库安全忽略（P2，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 2B-1 组，含 2026-12-18 补强）。实现位置：`src/project-detect.ts`、`src/scaffold.ts`（planScaffold/applyScaffold/planIgnoreMigration/applyIgnoreMigration/smokeScaffoldContent）、`src/git.ts`（appendWorkspaceExcludes）、`src/deliverables.ts`（buildIgnoreTemplate/renderDeliverableCleanup）、`src/service/scaffold.ts`、`src/service/create.ts`（autoDetect 委托 + 初始化摘要）、`scripts/scaffold.mjs`、`index.js`（req_scaffold/req_doctor full）；测试：`test/scaffold.test.mjs`。
 - 问题/目标：`ensureGitWorkspace` 只在新建仓库（无 HEAD）时写 `.git/info/exclude`，已有仓库不会获得忽略规则；也缺少按技术栈生成 `build/` 构建与清理脚本、锁文件/工具链版本固定文件、`AGENTS.md` 骨架与 smoke 启动器；设计 `src/project-detect.ts`（`detectProject`，`autoDetectCommands` 委托且输出不变）、`src/scaffold.ts`（`planScaffold`/`applyScaffold`：按 node/python/go/rust/java/generic 生成 `build/build.ps1`、`build/build.sh`（含 `-Clean`/`--clean`，只清缓存/产物不删源码与锁文件）、`.nvmrc` 等有依据的工具链固定文件、`AGENTS.md` 骨架、smoke 脚手架；幂等、不覆盖已有文件、默认 dry-run、`apply` 需 `confirm`）、`src/git.ts` 抽出 `appendWorkspaceExcludes` 安全追加 `.git/info/exclude`（复用 `DELIVERABLE_IGNORE_PATTERNS`，不改 `.gitignore`/不提交/不删本地缓存）；入口 `req_scaffold` 工具与 `scripts/scaffold.mjs`。
 - 设计：docs/2026-12-18-plugin-optimization-design.md#opt-11-项目脚手架init-与已有仓库安全忽略（§4.11 OPT-11 项目脚手架/init 与已有仓库安全忽略）
 - 验收要点：
@@ -948,7 +948,7 @@
 
 ### 67. CR 历史 append-only、取代链与 ID/版本单调（P0，J4，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 2B-1 组）。实现位置：`src/history.ts`（计数器/append-only/supersede/选择器）、`src/types.ts`（IdCounters/artifactHistory/superseded）、`src/store.ts`（next*Id 委托、latestReview 活动选择）、`src/service/ga.ts`（CR 失效链与 CR 编号）、`src/service/clarify.ts`（artifact version/history）、`src/service/review.ts`（round 分配）；测试：`test/history-monotonic.test.mjs`。
 - 问题/目标：`src/service/ga.ts` 的 `invalidateDownstream` 物理删除下游 artifact 注册、reviews 只保留 clarification_review，后续重交版本从 1 重置；评审轮次与 F/OBS ID 按当前 state 保留记录数生成，CR 后会复用（F-001/OBS-001 再次出现），旧 acceptedItems/导出文档/事件引用指向不同内容。
 - 修复要求：
   - 历史只追加不物理删除：旧 artifact/review 标 `superseded: true`（含 supersededBy/时间/原因），门禁与展示只选 `active`（最新有效版本）；CR 保存"哪一版被哪一版替代"的链。
@@ -1001,7 +1001,7 @@
 
 ### 71. 热修流程语义与最小入口包（P1，J10/K9，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 2B-1 组；按用户确认采用热修不做事后补设计：testing→ga_analysis）。实现位置：`src/gates.ts`/`src/constants.ts`（状态机与 STAGE_META）、`src/hotfix.ts`（hotfixEntryBlockers）、`src/validation.ts`（validateHotfixNote 7 节 v2/legacy 兼容）、`src/service/dev.ts`（req_dev_start 前热修门禁）、`src/service/clarify.ts`（hotfix 授权解析）、`src/artifact-schema.ts`/`src/artifact-render.ts`/`src/artifact-legacy-parse.ts`（hotfix-note 7 节结构化）、`index.js`；测试：`test/hotfix-flow.test.mjs`。
 - 问题/目标：热修 testing 后进入 design_p1/p2 评审（`nextHotfix`/`nextStage` 硬编码）——若为笔误应 `testing→ga_analysis`，若确为事后补设计需命名说明并简化；完整热修阶段图无测试。`hotfix-note` 非必需，热修直接 development，根因/影响/复现/授权/回滚可无冻结记录，绕过澄清。
 - 修复要求：
   - 先确认产品语义并写入设计文档/`docs/SPEC.md`：笔误则改 `testing → ga_analysis`；保留则显式命名"事后补设计/审计"，说明为何不是 GA 前重新开发并简化不必要的热修交付要求。补完整热修状态机测试（阶段图、允许交付件、评审/验证要求）。
@@ -1014,7 +1014,7 @@
 
 ### 72. 角色执行细节：lead preset/续跑预算、AGENTS 保留人工修改、tester 争议复核（P1，J11，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 2B-1 组）。实现位置：`roles.js`（roleForPreset fail-closed + leadPresets）、`index.js`（CONFIG_DEFAULTS leadPresets/阶段与无进展预算、callContext/presetIsOurs fail-closed、req_drive resetTotal、req_scaffold）、`src/service/clarify.ts` + `src/agents-guide.ts`（用户区合并/ERR-ART-022/overwrite）、`src/gates.ts`（剥离用户区比较）、`src/service/dev.ts`（dispute/第二判断 ERR-DEF-020/021）、`src/service/ga.ts`（resume 预算语义）；测试：`test/role-autodrive.test.mjs`、`test/agents-guide-merge.test.mjs`、`test/defect-second-judgment.test.mjs`、`test/plugin.test.mjs`。
 - 问题/目标：`roles.js` 把未知 preset 映射 lead，mountAllSessions 下任意未知角色获主控权限；`maxAutoContinuations=20` 是总续跑次数易耗尽；`writeAgentsGuide` 覆盖带 marker 的后续人工修改；tester 同时 add/verify 自己缺陷且无第二判断机制。
 - 修复要求：
   - lead preset 仅对明确的主会话/主控 preset 放行，其他未知 preset fail-closed；挂载限制/报错明确；`roles.js`/`index.js`/`cordis.patch.yml` 同步重生成。
@@ -1028,7 +1028,7 @@
 
 ### 73. 问题集 revision 使范围冻结与已有评审失效（P0，K1，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 2B-1 组）。实现位置：`src/types.ts`（questionsRevision/pendingQuestionChanges/disposition）、`src/scope-binding.ts`、`src/service/clarify.ts`（questionAction add/answer/dispose、confirmScope 处置校验）、`src/gates.ts`（scopeFreezeBlockers + 评审哈希含 questionsRevision/feasibility/conditions）、`src/service/common.ts`（status 显示）；测试：`test/question-revision-invalidation.test.mjs`。
 - 问题/目标：`questionAction(add/answer)` 只改 questions/qa.md，`clarification_review`/`simple_review` 不检查未答问题与 scope.frozen，reviewHash 不看问答版本；范围冻结后新增影响验收的阻塞问题→回答→旧冻结/批准仍有效。
 - 修复要求：
   - 问题集增加 `questionsRevision`（每次语义性 add/answer 递增）；语义性变更使 `scope.frozen=false`、相关评审失效（`currentReviewHash`/冻结哈希覆盖 questionsRevision 或对应版本）。
@@ -1055,7 +1055,7 @@
 
 ### 75. scope 绑定 feasibilityHash/conditionsHash/questionsRevision（P0，K3，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 2B-1 组）。实现位置：`src/scope-binding.ts`（computeFeasibilityHashes/conditionsHash/scopeFreezeBlockers）、`src/service/clarify.ts`（confirmScope 写入三绑定、conditional 变化重新接受、feasibility 重交失效）、`src/gates.ts`（clarification_review 进出实时重校验）；测试：`test/question-revision-invalidation.test.mjs`。
 - 问题/目标：scope 只保存 clarificationHash；clarifier 在 clarification_review 可重交 feasibility，state.feasibility 仍是 confirmScope 旧值，reviewGate 不重读 verdict/不重确认 conditional 条件；not_feasible 不阻断，feasibility 变化不改变评审 hash。
 - 修复要求：
   - scope 保存 `feasibilityHash + conditionsHash + questionsRevision`；每次进入/离开 `clarification_review`/`simple_review` 重新校验当前 verdict 与哈希。
@@ -1067,7 +1067,7 @@
 
 ### 76. 重复 REQ ID 拒绝与 registry.errors 合并（P0，K4，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 2B-1 组）。实现位置：`src/validation.ts`（重复 REQ ID ERR-CLAR-076、mergeDesignRegistry 合并 designRegistry.errors）、`src/issue-codes.ts`/`src/issue-messages.ts`；测试：`test/duplicate-req-registry.test.mjs`。
 - 问题/目标：`validateClarification` 的功能需求循环只在 `!requirements.includes(id)` 时加入，无 duplicate error；声明条数按唯一 ID 数比较可掩盖重复；`designRegistry.errors` 只放 data 未合并到自身 errors。
 - 修复要求：
   - `collectBaselineRequirementRows` 阶段直接拒绝重复 ID（同一表、跨多张基线表均报 error），并列重复位置。
@@ -1340,7 +1340,7 @@
 
 ### 94. 基线后置/待创建验证目标建模与自动分诊（P1，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 2B-1 组）。实现位置：`src/baseline-policy.ts`（声明校验/存在性检查/deferredBaselineBlockers/syncDeferredBaseline）、`src/types.ts`（DeferredBaselineTarget/Record）、`src/service/dev.ts`（startDevelopment 合并/预检/跳过/记录/文案，verify 同步）、`src/service/create.ts`（req_config baselineDeferred 先校验后写）、`src/gates.ts`（development/testing/ga_analysis 追加）、`src/service/review.ts`（advance 同步）、`src/service/common.ts`/`index.js`/README/SPEC；测试：`test/baseline-deferred.test.mjs`。
 - 问题/目标：`startDevelopment`（`src/service/dev.ts:161-274`）自检通过后遍历 `Object.keys(state.config.commands)`（`:222-223`）全部跑基线；`baselineExpectedFailures`/`baselineReason`（`:216-237`）是**事后按命令名**把失败标成 `expected`，`completed = failures.every(expected)`。本需求才创建的测试文件/测试脚本/构建产物/生成脚本在基线时必然不存在→命令必然失败→作者必须先失败、再手工标注，且被标 `expected` 的命令与真实「已知预期失败」混在一起；`BaselineTriage`（`src/types.ts:326-345`）无后置字段；角色简报（`src/constants.ts:1718/1744`、`roles.js:243/248`、`common.ts:440`）与 `req_dev_start` schema（`index.js:543-555`）未提示可声明后置目标。目标：把「本需求才产出的验证目标」显式建模为 `baselineDeferred`，基线前做目标存在性检查并自动延后（不执行、不要求手工 expected），最终验证自动切回必过（目标必须存在且当前行为/测试槽位指纹证据通过，不可豁免）。
 - 修复要求（与设计 §4.3 一致）：
   1. **数据模型与声明**：`DeferredBaselineTarget{command, targets[], reason, createdBy?}`；通过 `req_config({commands, baselineDeferred})`（存 `state.config.baselineDeferred`）与 `req_dev_start({..., deferredBaselineCommands})`（合并/覆盖，写 `state.baselineTriage.deferred`）声明；`DeferredBaselineRecord{...status:"pending"|"created"|"verified"|"missing", missingTargetsAtBaseline[], declaredAt, promotedAt?, verifiedAt?, evidenceId?}`；校验：command 必须是已配置槽位且属于第 32 项的基线白名单/显式选择、**`targeted` 不接受声明**（`ERR-BASE-004`）、未配置命令拒绝、`targets` 非空（≤20）仓库相对安全路径（拒绝绝对/盘符/UNC/`..`/NUL/控制字符/glob，且不得指向 `.requirements/`、`docs/REQ-*`、`**/evidence/**` 或分类器禁止入库的过程/结果产物，`ERR-BASE-001`）、`reason` 非空非占位、同一 target 不得声明给两个 command；与 `baselineExpectedFailures` 语义分离（expected=真实运行失败的事后标注；deferred=未运行、目标尚不存在）。

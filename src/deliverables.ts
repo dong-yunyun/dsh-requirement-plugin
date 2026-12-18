@@ -401,3 +401,54 @@ export function classifyDeliverable(file: string): DeliverableClassification {
 export function deliverableCategoryLabel(category: "process" | "output"): string {
   return category === "process" ? "过程产物" : "结果产物";
 }
+
+export interface IgnoreTemplateGroup {
+  id: string;
+  label: string;
+  patterns: string[];
+  category: "process" | "output";
+  examples: string[];
+}
+
+/**
+ * Grouped ignore template rendered from the single deliverable rule table (TODO 29 / OPT-11).
+ * Never introduces a second pattern table: `patterns` is exactly `DELIVERABLE_IGNORE_PATTERNS`.
+ */
+export function buildIgnoreTemplate(): { groups: IgnoreTemplateGroup[]; patterns: string[] } {
+  const groups: IgnoreTemplateGroup[] = DELIVERABLE_RULES.map((rule) => ({
+    id: rule.id,
+    label: rule.label,
+    patterns: [...rule.ignore],
+    category: rule.category,
+    examples: rule.globs
+      .map((glob) => glob.replace(/^\*\*\//, "").replace(/\*\*\//g, "").replace(/\*/g, "sample"))
+      .slice(0, 3),
+  }));
+  return { groups, patterns: [...DELIVERABLE_IGNORE_PATTERNS] };
+}
+
+/**
+ * Single copy-paste cleanup block for forbidden tracked artifacts (TODO 29/13/36). Used by
+ * `auditGitDeliverables`, `req_create` and gate blockers.
+ */
+export function renderDeliverableCleanup(
+  violations: Array<{ path?: string }> = [],
+  _codeDir?: string,
+): string {
+  const paths = [...new Set(violations.map((item) => item.path).filter((p): p is string => Boolean(p)))];
+  const rmLine =
+    paths.length > 0
+      ? `git rm --cached -- ${paths.map((p) => `"${p}"`).join(" ")}`
+      : 'git rm --cached -- "<path>"';
+  return [
+    "可复制清理：",
+    '  # 1) 追加本机忽略规则（只写 .git/info/exclude，不改 .gitignore，不删本地文件）',
+    '  req_scaffold({ mode: "migrate-ignore", apply: true, confirm: true })',
+    "  # 2) 或手动移出索引（保留工作区文件）",
+    `  ${rmLine}`,
+    '  # 3) 一次性清理提交（不自动 commit/add -A；历史不自动改写）',
+    '  git commit -m "chore: stop tracking process artifacts"',
+    "  # 4) 验收",
+    "  req_doctor({ full: true })        # 期望：无禁止入库的跟踪路径",
+  ].join("\n");
+}

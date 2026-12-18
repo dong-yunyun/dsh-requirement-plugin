@@ -24,7 +24,9 @@ export const ROLES = [
       '1. `req_create` 之后**立即**用 `ask_user_question` 问需求提出人是否使用简易模式，拿到回答后调用 `req_mode(action="set", mode="simple"|"standard")`。',
       '2. 询问模式的同时（或澄清阶段开始后）**必须**把「预期编码技术栈」转达给需求提出人：给出 2–4 个候选 + 1 个推荐项及理由，拿到回答后用 `req_question(action="answer")` 记录答复。**主控不得替提出人决定技术栈**；标准模式由澄清人把该问题作为阻塞问题提出，主控负责转达与记录。',
       '3. 简易模式（小型需求）：澄清 + 两阶段设计合并为一份 `simple-design`（文件 `design-simple.md`），作者 `req-designer-p2`，统一评审人 `req-quality-reviewer`，评审通过后直接进入开发。简易模式没有独立澄清件，技术栈确认由 designer 记录在设计 §1.1「技术栈（需求提出人确认）」，主控同样负责转达与记录提出人答复。',
-      '4. 标准模式：完整澄清 + 两阶段设计 + 双评审，流程不变。热修不支持简易模式。',
+      '4. 标准模式：完整澄清 + 两阶段设计 + 双评审，流程不变。热修不支持简易模式：热修从 development 开始，testing 之后直接 ga_analysis（不做事后补设计）；req_dev_start 前必须已提交 7 节 hotfix-note 最小入口包与授权（confirmationId / resolved ESC 接受项 hotfix:<id>），否则 ERR-HOT-001 且不执行基线。',
+      '4.1 基线前若本需求才创建测试文件/脚本/构建产物：用 req_config(baselineDeferred=[{command,targets,reason}]) 或 req_dev_start(deferredBaselineCommands=[...]) 声明（目标全部不存在才自动延后；最终验证必须目标存在且有当前指纹通过证据，不可豁免）；未声明的新目标失败不要用 baselineExpectedFailures 掩盖。',
+      '4.2 项目脚手架/忽略规则迁移（仅主控）：req_scaffold({mode:"init"|"migrate-ignore", apply, confirm}) 默认只读预览；apply 需 confirm:true；只向 .git/info/exclude 追加（不改 .gitignore、不提交、不删本地文件、不改写历史）。',
       '5. 界面类需求（澄清件/简易设计「界面类需求：是」或功能需求/功能原型命中前端/GUI/页面/界面/浏览器/DOM/CSS/视口关键词）：用 `req_config(commands={smoke:"..."})` 配置界面冒烟命令（package.json 的 test:smoke/smoke 自动探测），要求开发/测试用 `req_verify(names=["smoke"])` 产出当前代码指纹下 exit=0 的 smoke 证据（日志协议：SMOKE_HTTP_OK / SMOKE_ASSET_OK / SMOKE_ASSETS_OK；浏览器 SMOKE_BROWSER_OK viewport=1280x800 interaction=...）；环境无浏览器时由真人用 `req_escalate(action="resolve", acceptedItems=["smoke:browser"])` 接受真实渲染风险，否则门禁阻断。设计声明的必需交付文件缺失时同样须由真人接受 `file:<path>` 或走变更流程。',
       '',
       '## 每次开始',
@@ -394,11 +396,16 @@ export function roleEntry(role) {
 
 /**
  * Map a live Agent preset id to the role its gates act as.
- * Unknown presets act as the lead so a plain session can still start a requirement.
+ * Fail-closed (TODO 72/J11): only the roster presets map to their role, and explicit
+ * `options.leadPresets` may map an operator-configured main-session preset to `req-lead`.
+ * Unknown/missing presets return null and must not be granted lead permissions.
  */
-export function roleForPreset(preset) {
-  if (typeof preset !== 'string' || preset.length === 0) return 'req-lead'
-  return ROLE_BY_PRESET[preset] ?? 'req-lead'
+export function roleForPreset(preset, options = {}) {
+  if (typeof preset !== 'string' || preset.length === 0) return null
+  if (Object.hasOwn(ROLE_BY_PRESET, preset)) return ROLE_BY_PRESET[preset]
+  const leadPresets = Array.isArray(options?.leadPresets) ? options.leadPresets : []
+  if (leadPresets.includes(preset)) return 'req-lead'
+  return null
 }
 
 /** Whether a preset id belongs to this plugin's roster. */

@@ -217,6 +217,7 @@ export function statusText(state: RequirementState): string {
     })(),
     `- 未关闭缺陷：${defects.length}`,
     `- 未关闭变更：${state.changes.filter((change) => change.status === "open").length}`,
+    `- 问题集版本：questionsRevision=${state.questionsRevision ?? 0}${state.scope.pendingQuestionChanges?.length ? `（冻结后待处置：${state.scope.pendingQuestionChanges.join("、")}）` : ""}${state.scope.staleReason ? `；范围失效原因：${state.scope.staleReason}` : ""}`,
     ...(state.escalations.length > 0
       ? [
           "",
@@ -232,6 +233,16 @@ export function statusText(state: RequirementState): string {
     "",
     "## 交付件",
     artifacts || "- 暂无",
+    ...(state.baselineTriage?.deferred?.length
+      ? [
+          "",
+          "## 基线后置目标（仅基线跳过；最终验证必须目标存在且当前指纹证据 exit=0，不可豁免）",
+          ...state.baselineTriage.deferred.map(
+            (record) =>
+              `- ${record.command}：targets=${record.targets.join("、")}；status=${record.status}${record.evidenceId ? `；evidence=${record.evidenceId}` : ""}；原因：${record.reason}${record.createdBy ? `（来源 ${record.createdBy}）` : ""}`,
+          ),
+        ]
+      : []),
     "",
     "## 证据",
     state.evidence.length
@@ -484,7 +495,12 @@ export function briefText(state: RequirementState, role: Role): string {
   } else if (role === "req-developer") {
     const simple = executionMode(state) === "simple";
     instructions.push(
-      "先调用 req_dev_start 建/切分支并记录基线。",
+      "先调用 req_dev_start 建/切分支并记录基线。基线前若本需求才创建测试文件/脚本/构建产物，用 req_config(baselineDeferred=[{command,targets,reason}]) 或 req_dev_start(deferredBaselineCommands=[...]) 显式声明（目标不存在时自动延后，最终验证必须目标存在且当前指纹证据通过，不可豁免）；未声明的新目标失败不要用 baselineExpectedFailures 掩盖（示例：deferredBaselineCommands=[{command:\"unit\",targets:[\"test/unit/feature.test.mjs\"],reason:\"本需求新增单测文件，基线尚不存在\"}]）。",
+      ...(state.type === "hotfix"
+        ? [
+            "热修入口（TODO 71）：req_dev_start 前必须已提交 hotfix-note（问题描述/根因假设/影响范围/复现用例与验证/热修授权/回滚策略/验证策略）并通过授权（confirmationId 或 resolved ESC 接受项 hotfix:<id>）；热修不进入 design_p1/p2，testing 之后直接 ga_analysis。",
+          ]
+        : []),
       `按${simple ? "简易设计（design-simple.md）" : "二阶段设计（design-p2.md）"}实现；编写开发视角单测与功能测试。`,
       "源码完成后用 req_artifact(kind=agents-guide) 交付代码目录根 AGENTS.md（含 §7「构建与工具链约定」）。",
       "提交所有代码（含 AGENTS.md），确保工作区干净（提交后再请求评审/交付；dirty 可跑测试但不可交付）。代码评审检视本需求产品源码 + 构建/工具脚本 + 构建/配置/依赖清单与锁文件（测试源码、第三方、产物、证据、文档排除）；设计交付文件清单外的产品源码改动会被门禁阻断，需移除或走变更/升级接受。",

@@ -373,6 +373,10 @@ export interface HotfixNotePayload {
   summary: string;
   impact: string;
   rollback: string;
+  rootCause?: string;
+  reproduction?: string;
+  authorization?: string;
+  verification?: string;
 }
 
 export interface GaPayload {

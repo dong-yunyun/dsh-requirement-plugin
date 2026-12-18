@@ -64,7 +64,7 @@ export type FindingCategory =
   | "nfr"
   | "format"
   | "wording";
-export type FindingStatus = "open" | "closed" | "waived" | "disputed";
+export type FindingStatus = "open" | "closed" | "waived" | "disputed" | "superseded";
 export type ReviewDecision = "approved" | "changes_requested";
 export type ReviewStatus = "pending" | "approved" | "changes_requested";
 export type DefectStatus = "open" | "fixed" | "verified" | "rejected";
@@ -84,7 +84,13 @@ export interface ArtifactRecord {
   schemaVersion?: number;
   /** Generation marker recorded when the plugin rendered the Markdown from payload data. */
   generated?: { schemaVersion: number; semanticHash: string };
+  /** Append-only history (TODO 67): active records are the current entry; superseded stay archived. */
+  status?: "active" | "superseded";
+  supersededAt?: string;
+  supersededBy?: string;
 }
+
+export type QuestionDisposition = "incorporated" | "no-impact" | "superseded";
 
 export interface Question {
   id: string;
@@ -94,6 +100,28 @@ export interface Question {
   status: "open" | "answered";
   answer?: string;
   answeredAt?: string;
+  /** Structured disposition required when a question changes after scope freeze (TODO 73/K1). */
+  disposition?: QuestionDisposition;
+  dispositionNote?: string;
+  dispositionBy?: string;
+  dispositionConfirmedBy?: string;
+  dispositionAt?: string;
+  dispositionRefs?: string[];
+  confirmationId?: string;
+}
+
+/** Persistent monotonic ID / version counters (TODO 67/J4); initialized from existing state. */
+export interface IdCounters {
+  question: number;
+  finding: number;
+  observation: number;
+  defect: number;
+  evidence: number;
+  change: number;
+  escalation: number;
+  confirmation: number;
+  reviewRound: Partial<Record<Stage, number>>;
+  artifactVersion: Partial<Record<ArtifactKind, number>>;
 }
 
 export interface Finding {
@@ -172,7 +200,9 @@ export interface Observation {
   location: string;
   description: string;
   suggestion: string;
-  status: "open" | "disposed";
+  status: "open" | "disposed" | "superseded";
+  supersededAt?: string;
+  supersededBy?: string;
   disposition?: string;
   disposedBy?: string;
   disposedAt?: string;
@@ -214,6 +244,14 @@ export interface ReviewCycle {
   status: ReviewStatus;
   startedAt: string;
   updatedAt: string;
+  /** Append-only history (TODO 67/J4): superseded reviews stay for audit, gates pick active ones. */
+  superseded?: boolean;
+  supersededAt?: string;
+  supersededBy?: string;
+  supersededReason?: string;
+  questionsRevision?: number;
+  feasibilityHash?: string;
+  conditionsHash?: string;
 }
 
 /**
@@ -400,6 +438,17 @@ export interface Defect {
   verifiedBy?: string;
   verifiedAt?: string;
   rejectionReason?: string;
+  /** Dispute raised by the developer/lead on a defect (TODO 72/J11). */
+  disputed?: { by: Role; at: string; note: string };
+  /** Second judgment required for blocker/disputed defects before tester verify/reject (TODO 72). */
+  secondJudgment?: {
+    kind: "human-acceptance" | "quality-review";
+    escalationId?: string;
+    confirmationId?: string;
+    by: string;
+    at: string;
+    note: string;
+  };
 }
 
 export interface ChangeRequest {
@@ -411,6 +460,11 @@ export interface ChangeRequest {
   openedAt: string;
   closedAt?: string;
   note?: string;
+  /** Append-only supersede chain (TODO 67/J4). */
+  reportedImpact?: ChangeImpact;
+  effectiveImpact?: ChangeImpact;
+  supersededArtifacts?: Array<{ kind: ArtifactKind; version: number; sha256: string; supersededAt: string }>;
+  supersededReviewRounds?: Array<{ stage: Stage; round: number; supersededAt: string }>;
 }
 
 export interface Escalation {
@@ -449,6 +503,11 @@ export interface AutoDriveState {
   noProgressCount: number;
   lastRevision: number;
   lastStage: Stage | "";
+  /** Per-stage continuation budget (TODO 72/J11); reset when the stage changes. */
+  stageContinuations?: number;
+  /** Stage the stageContinuations counter belongs to. */
+  stage?: Stage | "";
+  pauseReason?: "total-budget" | "stage-budget" | "no-progress" | "manual" | "";
 }
 
 /**
@@ -472,6 +531,35 @@ export interface RequirementConfig {
   artifactFormat?: "auto" | "structured" | "markdown";
   /** OPT-01 migration warning policy for legacy deliverables without a structured block. */
   artifactLegacyWarning?: "off" | "warn" | "error";
+  /** Baseline deferred targets declared before development starts (TODO 94). */
+  baselineDeferred?: DeferredBaselineTarget[];
+}
+
+/** Baseline-deferred target declaration (TODO 94 §3.4). */
+export interface DeferredBaselineTarget {
+  command: string;
+  targets: string[];
+  reason: string;
+  createdBy?: string;
+}
+
+export interface DeferredBaselineRecord extends DeferredBaselineTarget {
+  status: "pending" | "created" | "verified" | "missing";
+  missingTargetsAtBaseline: string[];
+  declaredAt: string;
+  promotedAt?: string;
+  verifiedAt?: string;
+  evidenceId?: string;
+}
+
+/** Hotfix authorization record (TODO 71; J2 confirmation chain may replace/extend this). */
+export interface HotfixAuthorization {
+  confirmationId: string;
+  source: "plugin-ask" | "lead-attested";
+  trustLevel: "host-ui-answered" | "lead-attested";
+  confirmedBy: string;
+  confirmedAt: string;
+  questionId?: string;
 }
 
 export interface GaAnalysis {
@@ -501,6 +589,8 @@ export interface BaselineTriage {
   failures: BaselineFailure[];
   reason?: string;
   triagedAt?: string;
+  /** Baseline-deferred commands (TODO 94); absent on legacy states. */
+  deferred?: DeferredBaselineRecord[];
 }
 
 export interface RequirementState {
@@ -542,10 +632,26 @@ export interface RequirementState {
     frozen: boolean;
     baselineRequirementIds: string[];
     clarificationHash?: string;
+    feasibilityHash?: string;
+    conditionsHash?: string;
+    questionsRevision?: number;
+    pendingQuestionChanges?: string[];
+    staleReason?: string;
     confirmedAt?: string;
     confirmedBy?: string;
     feasibilityConditionsAccepted?: boolean;
+    conditionsConfirmedAt?: string;
+    confirmationId?: string;
+    conditionsConfirmationId?: string;
   };
+  /** Question-set revision (TODO 73/K1); absent on legacy states maps to 0. */
+  questionsRevision?: number;
+  /** Persistent monotonic ID/version counters (TODO 67/J4). */
+  counters?: IdCounters;
+  /** Append-only artifact history per kind (TODO 67/J4). */
+  artifactHistory?: Partial<Record<ArtifactKind, ArtifactRecord[]>>;
+  /** Hotfix authorization (TODO 71/J10). */
+  hotfixAuthorization?: HotfixAuthorization;
   feasibility: {
     verdict?: "feasible" | "conditional" | "not_feasible";
     conditions: string[];

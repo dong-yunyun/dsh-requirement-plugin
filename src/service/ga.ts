@@ -1,5 +1,6 @@
 import type {
   ArtifactKind,
+  ChangeRequest,
   ImprovementStatus,
   ImprovementSubmission,
   RequirementState,
@@ -49,17 +50,12 @@ import {
   effectiveAcceptedKeys,
 } from "../escalation-match.js";
 import { ANALYSIS_STAGE, assertReviewInput } from "./review-input.js";
-
-const DOWNSTREAM_ARTIFACTS: ArtifactKind[] = [
-  "simple-design",
-  "design-p1",
-  "design-p2",
-  "dev-report",
-  "agents-guide",
-  "test-plan",
-  "test-report",
-  "ga",
-];
+import {
+  allocateArtifactVersion,
+  allocateId,
+  appendArtifactRecord,
+  invalidateDownstreamAppendOnly,
+} from "../history.js";
 
 /** Resolved escalations and the items the human explicitly accepted, for the GA document. */
 function acceptedEscalationLines(state: RequirementState): string[] {
@@ -75,20 +71,14 @@ function acceptedEscalationLines(state: RequirementState): string[] {
   });
 }
 
-function invalidateDownstream(state: RequirementState): void {
-  for (const kind of DOWNSTREAM_ARTIFACTS) {
-    delete state.artifacts[kind];
-  }
-  state.reviews = state.reviews.filter((review) => review.stage === "clarification_review");
-  state.feasibility.confirmedByReviewer = false;
-  state.scope.frozen = false;
-  state.gaAnalysis = {
-    status: "pending",
-    itemIds: [],
-    attempts: state.gaAnalysis.attempts,
-  };
-  state.codeFingerprint = undefined;
-  state.testCodeFingerprint = undefined;
+function invalidateDownstream(
+  state: RequirementState,
+  changeId: string,
+  at: string,
+) {
+  // TODO 67/J4: append-only invalidation — artifacts/reviews are marked superseded and kept in
+  // history (never physically deleted); the CR records the supersede chain.
+  return invalidateDownstreamAppendOnly(state, changeId, { at });
 }
 
 export async function changeAction(
@@ -120,17 +110,22 @@ export async function changeAction(
         if (!input.description?.trim()) throw new Error("变更描述不能为空。");
         const impact: "scope" | "wording" = input.impact === "wording" ? "wording" : "scope";
         const from = state.stage;
-        const change = {
-          id: `CR-${String(state.changes.length + 1).padStart(3, "0")}`,
+        const openedAt = nowIso();
+        const change: ChangeRequest = {
+          id: allocateId(state, "change"),
           description: input.description.trim(),
           impact,
+          reportedImpact: impact,
+          effectiveImpact: impact,
           requirementIds: input.requirementIds ?? [],
-          status: "open" as const,
-          openedAt: nowIso(),
+          status: "open",
+          openedAt,
           note: input.note,
         };
+        const chain = invalidateDownstream(state, change.id, openedAt);
+        change.supersededArtifacts = chain.supersededArtifacts;
+        change.supersededReviewRounds = chain.supersededReviewRounds;
         state.changes.push(change);
-        invalidateDownstream(state);
         // A simple-mode change reopens the merged design stage; the mode itself is preserved.
         const simple = state.mode === "simple";
         const target: "simple_design" | "clarifying" = simple ? "simple_design" : "clarifying";
@@ -231,7 +226,7 @@ export async function escalateAction(
       if (input.action === "open") {
         if (!input.topic?.trim()) throw new Error("升级主题不能为空。");
         const escalation = {
-          id: `ESC-${String(state.escalations.length + 1).padStart(3, "0")}`,
+          id: allocateId(state, "escalation"),
           topic: input.topic.trim(),
           context: input.context?.trim() ?? "",
           options: input.options ?? [],
@@ -445,14 +440,14 @@ export async function deliverGa(
       ].join("\n");
       // Display artifact is redacted; the fact sources keep their original text.
       const written = writeArtifact(state.controlDir, state.id, "ga", redactSecrets(content));
-      state.artifacts.ga = {
+      appendArtifactRecord(state, {
         kind: "ga",
         path: written.path,
         sha256: written.sha256,
         submittedAt: nowIso(),
         submittedBy: context.agent,
-        version: (state.artifacts.ga?.version ?? 0) + 1,
-      };
+        version: allocateArtifactVersion(state, "ga"),
+      });
       const from = state.stage;
       state.stage = "ga";
       state.status = "delivered";
@@ -516,7 +511,7 @@ export async function cancelRequirement(
 export async function driveAction(
   controlDir: string,
   context: { agent: string; sessionID: string },
-  input: { requirementId?: string; action: "pause" | "resume" | "status" | "bind" },
+  input: { requirementId?: string; action: "pause" | "resume" | "status" | "bind"; resetTotal?: boolean },
 ): Promise<string> {
   assertRole(context, [ROLE.lead]);
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
@@ -530,16 +525,23 @@ export async function driveAction(
       } else {
         assertLeadSession(state, context);
       }
-      if (input.action === "pause") state.autoDrive.paused = true;
+      if (input.action === "pause") {
+        state.autoDrive.paused = true;
+        state.autoDrive.pauseReason = "manual";
+      }
       if (input.action === "resume") {
         state.autoDrive.paused = false;
-        state.autoDrive.continuations = 0;
+        state.autoDrive.pauseReason = "";
         state.autoDrive.noProgressCount = 0;
+        state.autoDrive.stageContinuations = 0;
+        // TODO 72/J11: resume resets stage/no-progress budgets, never the total hard cap unless
+        // explicitly requested (resetTotal=true), so the AI cannot bypass the total budget.
+        if (input.resetTotal === true) state.autoDrive.continuations = 0;
       }
       if (input.action === "bind") {
         return `已把需求 ${state.id} 绑定到当前主控会话。`;
       }
-      return `自动续跑：${state.autoDrive.paused ? "已暂停" : "运行中"}，continuations=${state.autoDrive.continuations}。`;
+      return `自动续跑：${state.autoDrive.paused ? "已暂停" : "运行中"}，continuations=${state.autoDrive.continuations}，stageContinuations=${state.autoDrive.stageContinuations ?? 0}${state.autoDrive.pauseReason ? `，原因=${state.autoDrive.pauseReason}` : ""}。`;
     },
   );
 }

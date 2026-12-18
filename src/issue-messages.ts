@@ -38,6 +38,35 @@ export const ISSUE_MESSAGES: Record<string, string> = {
   "clar.techStackMissing": "未记录需求提出人确认的技术栈；请先向需求提出人补问并记录后再进入设计。",
   "clar.techStackUnconfirmed":
     "技术栈小节存在，但没有「确认」记录（确认人/确认时间）；请先向需求提出人补问再进入设计。",
+  "clar.staleQuestions":
+    "问题集在范围冻结后发生变化（questionsRevision 不一致或存在未处置问题）；请更新澄清件后重新冻结范围，或登记 no-impact 处置。",
+  "clar.badDisposition":
+    "问题处置缺失或非法（incorporated 需 dispositionRefs；no-impact 需 ≥10 字符理由与确认人；superseded 需指出替代 Q-ID）。",
+  "clar.scopeBindingMismatch":
+    "范围冻结绑定的 feasibilityHash/conditionsHash/questionsRevision 与当前内容不一致；请重新冻结范围并重新评审。",
+  "clar.feasibilityBlocked":
+    "当前可行性结论为不可行，或有条件可行的前置条件已变化且未重新接受；阻断推进。",
+  "clar.duplicateReq":
+    "功能需求 {id} 重复出现（首次第 {first} 行，重复第 {duplicate} 行）；同一 REQ ID 不得在多张基线表/多行重复声明。",
+  "clar.registryError": "设计注册表解析/校验错误：{message}",
+  "art.agentsOverwrite":
+    "AGENTS.md 插件管理区存在人工修改且新提交未包含这些修改；请把人工内容移入用户区，或显式 overwrite=\"replace\" 覆盖。",
+  "hot.entryMissing": "热修缺少最小入口包（hotfix-note/授权/复现/回滚/验证策略）：{message}",
+  "def.secondJudgmentMissing":
+    "缺陷 {id} 为 blocker 或存在争议：tester verify/reject 前需要第二判断（resolved ESC 接受项精确含 defect:{id}，含 :verify/:reject 变体）。",
+  "def.badDispute": "缺陷争议或第二判断记录非法：{message}",
+  "role.unknownPreset":
+    "当前 preset 不属于需求流程角色，也未列入 leadPresets；拒绝访问需求工具（fail-closed）。",
+  "base.badDeclaration": "基线后置声明非法：{message}",
+  "base.targetMissing": "基线后置目标未创建：{message}",
+  "base.evidenceMissing": "基线后置目标已创建但缺少当前指纹通过证据：{message}",
+  "base.targetedRejected":
+    "targeted 不接受基线后置声明（不进入基线，走缺陷局部回归 req_verify(scope=\"targeted\")）。",
+  "ign.writeFailed": "忽略规则初始化写入失败：{message}",
+  "ign.notConfirmed": "忽略规则迁移需要 lead 显式 apply=true 且 confirm=true；未确认时拒绝任何写入。",
+  "ign.trackedForbidden": "全仓索引仍有禁止入库产物：{message}",
+  "store.counterBehind":
+    "持久计数器低于历史最大编号（{kind}：counter={counter}，max={max}）；已按最大值修正，不回退、不复用。",
 
   // ---------------------------------------------------------------- feasibility
   "feas.badVerdict": "可行性结论必须是“可行 / 有条件可行 / 不可行”之一。",

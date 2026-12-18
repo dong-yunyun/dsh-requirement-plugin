@@ -44,7 +44,10 @@
   `commands.register()` 仍落在该 Agent 的 scoped layer。
 - **失败隔离**：命令注册失败只降级命令（工具保留）；挂载异常只记日志并返回，不向
   `agent/created`（serial 事件）抛出，避免回滚 Agent 创建。
-- **例外**：`mountAllSessions: true` 时任何 preset 的会话都挂载工具与命令。
+- **preset 权限 fail-closed（TODO 72）**：`roleForPreset` 只把名册 preset 映射到对应角色，或把插件配置
+  `leadPresets` 显式列出的主会话 preset 映射为 `req-lead`；未知/缺失 preset 返回 `null`，不挂载工具/命令，
+  直接调用工具抛 `ERR-ROLE-001`。`mountAllSessions: true` 保留兼容但不再为未知 preset 授予角色权限
+  （只对已识别角色/显式 `leadPresets` 生效）；`req_doctor` 显示 `leadPresets` 与未识别提示。
 - **诊断**：`<插件目录>/.runtime.log` 是临时诊断产物（每次 `apply()` 清空重写，JSONL），
   记录 `apply.*` / `agent.created`（三来源）/ `preset.selected` / `mount.*` / `status.mount`。
 
@@ -60,7 +63,13 @@
   ```text
   标准: clarifying -> clarification_review -> design_p1 -> design_p1_review -> design_p2 -> design_p2_review -> development -> code_review -> test_design -> test_code_review -> testing -> ga_analysis -> ga
   简易: clarifying --req_mode(simple)--> simple_design -> simple_review -> development -> code_review -> test_design -> test_code_review -> testing -> ga_analysis -> ga
+  热修: development -> code_review -> test_design -> test_code_review -> testing -> ga_analysis -> ga
   ```
+  热修不做“事后补设计”：`testing` 后直接 `ga_analysis`（不再进入 `design_p1/p2` 评审）。热修在
+  `req_dev_start` 前必须已提交 `hotfix-note`（最小入口包：问题描述、根因假设、影响范围、复现用例与验证、
+  热修授权、回滚策略、验证策略）并通过授权（插件签发 confirmationId/显式标注 lead-attested，或 resolved
+  ESC 的 acceptedItems 精确含 `hotfix:<需求ID>`）；缺失拒绝且不执行基线（`ERR-HOT-001`）。旧热修
+  （legacy）仍按旧 5 节/无授权兼容并提示。
 
 - **合并交付件（轻量）**：`simple-design`（文件 `design-simple.md`），作者 `req-designer-p2`；只做一次
   统一评审（评审人 `req-quality-reviewer`），通过后直接进入 `development`。**目标是 15–30 分钟写完、
@@ -216,6 +225,53 @@
 | `testing` | 测试 | AGENTS.md 一致、全用例证据、test-report「计划 vs 实际执行」「未覆盖/未自动化条目」（未覆盖/未自动化/人工走查项逐条须已 resolved 且 acceptedItems 明确接受的 ESC，否则阻断）与「缺陷回归验证」章节、分层缺陷回归（TS-19）、NFR 证据、缺陷全闭环、指纹一致、git 交付产物审计；TS-22 构建与工具链验证（执行缓存清理命令并重新构建通过、锁文件/工具链固定版本入库、缓存未入索引且被忽略、网络边界与文档一致）；界面类/前端变更的 smoke 证据（TS-18）与设计声明交付文件对账；按冻结的用例执行 |
 | `ga_analysis` | 改进分析人 | 只提交项目无关的通用改进项（先取完生命周期摘要与已有改进项清单；同模式用 `mergeInto` 合并，不新建编号）、git 交付产物审计、测试报告风险接受校验（未接受的未覆盖风险阻断）、smoke 与交付文件对账 |
 | `ga` | 主控 | AGENTS.md 一致、生成 `ga.md`（含「已接受的升级与豁免」）、本地文档导出、冻结需求、git 交付产物审计 |
+
+**角色流与历史一致性（第 2B-1 组，TODO 67/71/72/73/75/76/94/29）**：
+
+- **CR 历史 append-only（TODO 67）**：`req_change(open)` 不再物理删除旧 artifact/review：下游交付件从
+  `state.artifacts` 移出并标记 `status="superseded"`（保留在 `artifactHistory`，含 `supersededBy=CR-NNN`/时间/
+  哈希/版本），下游评审标记 `superseded`（其 open 意见/观察标 `superseded`），`ChangeRequest` 记录
+  `supersededArtifacts`/`supersededReviewRounds`/`reportedImpact`/`effectiveImpact`。Q/F/OBS/BUG/EV/CR/ESC
+  与评审轮次、交付件版本改由持久计数器 `state.counters` 分配（`src/history.ts`），旧 state 加载时从当前最大编号
+  初始化并只升不降；`latestReview` 只选未 supersede 的活动评审。
+- **问题集 revision（TODO 73/K1）**：`state.questionsRevision` 在 add/answer/dispose 时递增；冻结后新增/回答
+  问题使 `scope.frozen=false`、`scope.pendingQuestionChanges` 记录问题 ID、`scope.staleReason` 记原因，并令
+  `clarification_review`/`simple_review` 的评审哈希（含 questionsRevision）变化导致旧批准失效。重冻结前每个
+  待处置问题必须有合法 disposition：`incorporated`（refs 在当前澄清件中且澄清件已更新）、`no-impact`（≥10 字符
+  具体理由 + 确认人）、`superseded`（指出已答替代 Q-ID）；`req_question(action="dispose", ...)` 登记。
+  旧需求（legacy）按旧规则兼容。
+- **scope 绑定（TODO 75/K3）**：`req_scope_confirm` 写入 `scope.feasibilityHash`/`conditionsHash`/
+  `questionsRevision`；`clarification_review` 及之后阶段门禁实时重读当前 `feasibility.md` 的 verdict/条件哈希，
+  不一致报 `ERR-CLAR-062`、当前不可行或 conditional 条件变化未重新接受报 `ERR-CLAR-063`；冻结核对
+  `scope.questionsRevision` 与 `pendingQuestionChanges`（`ERR-CLAR-050/051`）；澄清人在评审阶段重交
+  `feasibility` 使 scope 失效并需重新冻结/评审。
+- **重复 REQ ID（TODO 76/K4）**：`collectBaselineRequirementRows` 收集的同一 REQ ID 在行内/跨表重复均报
+  `ERR-CLAR-076`（带首次与重复行号）；声明条数等于去重数量也不能掩盖；`designRegistry.errors` 合并进
+  `validateClarification` 自身 errors 并阻断。
+- **基线后置目标（TODO 94）**：`req_config({baselineDeferred})` / `req_dev_start({deferredBaselineCommands})`
+  声明本需求才创建的目标（`command` 必须已配置且非 `targeted`；`targets` 非空 ≤20、仓库相对安全路径、不得是
+  过程/结果产物/glob；`reason` 非占位；同一 target 不得声明给两个 command）。基线前目标**全部不存在**才自动
+  延后该命令（不运行、不产生 baseline 证据、不计 failures、不要求 expected）；任一目标已存在则正常执行并走
+  expected 分诊。最终验证（development 出口/testing/ga_analysis）实时要求目标全部存在（`ERR-BASE-002`）且该命令
+  有当前槽位指纹下非 baseline、exit=0 证据（`ERR-BASE-003`）；`completed`/`expected`/`acceptedItems` 均不可
+  豁免；`req_verify`/`req_advance`/`req_dev_start` 锁内同步 deferred 状态并记事件
+  `baseline.deferred.declared/promoted/missing`。
+- **项目脚手架与忽略迁移（TODO 29/OPT-11）**：`detectProject`（`src/project-detect.ts`）为唯一探测来源
+  （`autoDetectCommands` 委托，输出不变）；`req_scaffold`（仅主控、`apply` 需 `confirm:true`，默认只读预览）
+  `mode:"init"` 按技术栈生成 `build/build.mjs|ps1|sh`（`--clean`/`-Clean` 只清缓存/产物，不删源码、锁文件与根
+  build 脚本）、有依据的 `.nvmrc`/`.python-version`、`AGENTS.md` 骨架（含过程产物目录分组）与可选
+  `build/smoke.mjs`，幂等且不覆盖已有文件；`mode:"migrate-ignore"` 先只读预览，apply 需 `confirm:true`，
+  向 `.git/info/exclude` 追加缺失模式（不改 `.gitignore`、不提交、不删本地文件、不改写历史）并用
+  `git rm --cached` 分批移出已追踪的禁止入库产物，输出一次性清理提交命令与验收命令（`req_doctor({full:true})`）；
+  事件 `ignore.migrated`。`buildIgnoreTemplate()` 由共享 `DELIVERABLE_RULES` 渲染分组模板；
+  `auditGitDeliverables` 文案追加统一可复制清理块；`req_create` 输出忽略规则分组摘要与已有仓库迁移提示。
+- **角色执行细节（TODO 72/J11）**：`maxAutoContinuations` 为总硬上限，另支持 `maxStageAutoContinuations`
+  （默认 6，阶段切换重置）与 `maxNoProgressContinuations`（默认 2）；任一命中暂停并记 `pauseReason`/事件；
+  `req_drive(resume)` 重置阶段/无进展预算但默认不清总计数（仅 `resetTotal:true` 或 `/req-resume` 为零）；
+  `writeAgentsGuide` 保留 `<!-- user-notes:start/end -->` 用户区，插件管理区被人工修改且新提交未包含时
+  默认拒绝（`ERR-ART-022` + 差异），`req_artifact(overwrite="replace")` 显式覆盖并记事件；门禁比较剥离用户区。
+  缺陷 `dispute`（开发/主控，需理由）与 blocker/争议缺陷的 tester verify/reject 需第二判断（resolved ESC
+  接受项精确含 `defect:<id>` 或 `defect:<id>:verify|reject`，否则 `ERR-DEF-020`；`secondJudgment` 记录）。
 
 **缺陷回归门禁（分层，TS-19）**：`req_defect(action="fix")` 记录影响面 `impactScope?: "local" | "global"`
 （缺省/旧缺陷按 `global`）、`affectedTests?: string[]`（局部修复必填非空）、`impactAnalysis?: string`；
@@ -736,7 +792,8 @@ label（规范化后全等，≥2 字符）或完整通配项 `*`/`全部`。提
 `req_*`：`req_create`、`req_mode`、`req_list`、`req_status`、`req_brief`、`req_config`、`req_question`、
 `req_scope_confirm`、`req_artifact`、`req_review_input`、`req_review_submit`、`req_finding`、
 `req_advance`、`req_change`、`req_dev_start`、`req_verify`、`req_defect`、`req_escalate`、
-`req_ga`、`req_cancel`、`req_drive`、`req_improvement`、`req_doctor`（共 23 个）。
+`req_ga`、`req_cancel`、`req_drive`、`req_improvement`、`req_scaffold`、`req_doctor`（核心工具；
+另有 `req_preflight`/`req_protocol` 等只读工具，共 26 个工具）。
 
 `/req-*`：`/req-new`、`/req-status`、`/req-next`、`/req-answer`、`/req-pause`、`/req-resume`、
 `/req-cr`、`/req-improvements`、`/req-improvement`、`/req-doctor`（共 10 个）。

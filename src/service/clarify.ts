@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
-import type { ArtifactKind, RequirementState } from "../types.js";
-import { ROLE, STAGE_META, AGENTS_MARKER } from "../constants.js";
+import type { ArtifactKind, HotfixAuthorization, QuestionDisposition, RequirementState } from "../types.js";
+import { ROLE, STAGE_META, AGENTS_MARKER, AGENTS_USER_START, AGENTS_USER_END } from "../constants.js";
 import { syncRequirementDocs } from "../docsync.js";
 import {
   artifactFile,
@@ -49,6 +49,63 @@ import {
   qaMarkdown,
   traceabilityMarkdown,
 } from "./common.js";
+import { allocateArtifactVersion, appendArtifactRecord } from "../history.js";
+import {
+  computeFeasibilityHashes,
+  pendingQuestionDispositionBlockers,
+} from "../scope-binding.js";
+import { isWorkflowV2 } from "../workflow-version.js";
+import {
+  extractUserRegions,
+  replaceFirstUserRegion,
+  stripAgentsUserRegion,
+  userRegionHasContent,
+} from "../agents-guide.js";
+export { stripAgentsUserRegion } from "../agents-guide.js";
+
+/** Mark the frozen scope stale after a semantic question change (TODO 73/K1, v2 only). */
+function invalidateScopeForQuestions(
+  state: RequirementState,
+  questionIds: string[],
+  reason: string,
+): void {
+  if (!isWorkflowV2(state)) return;
+  if (!state.scope.frozen) return;
+  state.scope.frozen = false;
+  state.scope.staleReason = reason;
+  const pending = new Set(state.scope.pendingQuestionChanges ?? []);
+  for (const id of questionIds) pending.add(id);
+  state.scope.pendingQuestionChanges = [...pending];
+}
+
+/** Parse the hotfix authorization fields from the hotfix-note `热修授权` section. */
+function parseHotfixAuthorization(content: string, state: RequirementState): HotfixAuthorization | undefined {
+  const section = /^##\s+.*热修授权.*$([\s\S]*?)(?=^##\s|$(?![\s\S]))/m.exec(content)?.[1] ?? "";
+  const text = section || content;
+  const field = (names: string[]): string | undefined => {
+    for (const name of names) {
+      const match = new RegExp(`${name}\\s*[:：]\\s*([^\\n]+)`).exec(text);
+      if (match && match[1].trim()) return match[1].trim().replace(/^[`*"']+|[`*"']+$/g, "");
+    }
+    return undefined;
+  };
+  const confirmationId = field(["confirmationId", "确认ID", "确认编号"]);
+  if (!confirmationId) return undefined;
+  const confirmedBy = field(["确认人", "confirmedBy"]) ?? "";
+  const confirmedAt = field(["确认时间", "confirmedAt", "时间"]) ?? "";
+  const sourceText = field(["来源", "source"]) ?? "";
+  const source: HotfixAuthorization["source"] =
+    /主控代录|lead-attested/i.test(sourceText) ? "lead-attested" : "plugin-ask";
+  const questionId = field(["确认问题", "questionId", "question"]);
+  return {
+    confirmationId,
+    source,
+    trustLevel: source === "plugin-ask" ? "host-ui-answered" : "lead-attested",
+    confirmedBy: confirmedBy || (source === "plugin-ask" ? "UI 客户端（身份未验证）" : ""),
+    confirmedAt: confirmedAt || nowIso(),
+    ...(questionId ? { questionId } : {}),
+  };
+}
 
 function writeQa(state: RequirementState): void {
   writeGenerated(state.controlDir, state.id, "qa.md", qaMarkdown(state));
@@ -71,13 +128,69 @@ export async function questionAction(
   controlDir: string,
   context: { agent: string; sessionID: string },
   input: {
-    action: "add" | "answer";
+    action: "add" | "answer" | "dispose";
     requirementId?: string;
     questions?: Array<{ text: string; why?: string; blocking?: boolean }>;
     answers?: Array<{ questionId: string; answer: string }>;
+    questionId?: string;
+    disposition?: QuestionDisposition;
+    note?: string;
+    refs?: string[];
+    confirmedBy?: string;
   },
 ): Promise<string> {
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
+  if (input.action === "dispose") {
+    return withState(
+      controlDir,
+      id,
+      { actor: context.agent, action: "clarification.questions.dispose" },
+      (state) => {
+        const author = STAGE_META[state.stage].author;
+        if (context.agent !== ROLE.lead && context.agent !== author) {
+          throw new Error(`只有主控或当前阶段作者可以处置问题；当前是 ${context.agent}。`);
+        }
+        assertStage(state, ["clarifying", "clarification_review", "simple_design", "simple_review"]);
+        const question = state.questions.find((entry) => entry.id === input.questionId);
+        if (!question) throw new Error(`澄清问题不存在：${input.questionId ?? "(空)"}`);
+        const disposition = input.disposition;
+        if (
+          disposition !== "incorporated" &&
+          disposition !== "no-impact" &&
+          disposition !== "superseded"
+        ) {
+          throw new Error(
+            `非法 disposition：${String(disposition)}（只允许 incorporated / no-impact / superseded）。`,
+          );
+        }
+        const note = String(input.note ?? "").trim();
+        const refs = (input.refs ?? []).map((item) => String(item ?? "").trim()).filter(Boolean);
+        if (disposition === "incorporated" && refs.length === 0) {
+          throw new Error("[ERR-CLAR-051] incorporated 处置必须提供非空 refs（澄清件中的 REQ/章节）。");
+        }
+        if (disposition === "no-impact") {
+          if (note.length < 10) {
+            throw new Error("[ERR-CLAR-051] no-impact 处置必须提供 ≥10 字符的具体理由。");
+          }
+          if (isWorkflowV2(state) && !String(input.confirmedBy ?? "").trim()) {
+            throw new Error("[ERR-CLAR-051] no-impact 处置必须记录确认人（confirmedBy）。");
+          }
+        }
+        if (disposition === "superseded" && !/\bQ-\d{3}\b/.test(note)) {
+          throw new Error("[ERR-CLAR-051] superseded 处置的说明必须指出替代问题 ID（Q-NNN）。");
+        }
+        question.disposition = disposition;
+        question.dispositionNote = note;
+        question.dispositionBy = context.agent;
+        question.dispositionAt = nowIso();
+        question.dispositionRefs = refs;
+        if (input.confirmedBy?.trim()) question.dispositionConfirmedBy = input.confirmedBy.trim();
+        state.questionsRevision = (state.questionsRevision ?? 0) + 1;
+        writeQa(state);
+        return `已登记问题 ${question.id} 的处置：${disposition}（questionsRevision=${state.questionsRevision}）。`;
+      },
+    );
+  }
   if (input.action === "add") {
     assertRole(context, [ROLE.clarifier]);
     return withState(
@@ -90,16 +203,21 @@ export async function questionAction(
         assertStage(state, ["clarifying", "clarification_review", "simple_design"]);
         const questions = input.questions ?? [];
         if (questions.length === 0) throw new Error("至少提供一个澄清问题。");
+        const addedIds: string[] = [];
         for (const question of questions) {
           if (!question.text?.trim()) throw new Error("澄清问题不能为空。");
+          const newId = nextQuestionId(state);
+          addedIds.push(newId);
           state.questions.push({
-            id: nextQuestionId(state),
+            id: newId,
             text: question.text.trim(),
             why: question.why?.trim(),
             blocking: question.blocking !== false,
             status: "open",
           });
         }
+        state.questionsRevision = (state.questionsRevision ?? 0) + questions.length;
+        invalidateScopeForQuestions(state, addedIds, "question-added");
         const open = state.questions.filter(
           (question) => question.blocking && question.status === "open",
         );
@@ -107,6 +225,7 @@ export async function questionAction(
         return [
           `已添加 ${questions.length} 个澄清问题。`,
           `当前未回答的阻塞问题：${open.length}`,
+          `问题集版本 questionsRevision=${state.questionsRevision ?? 0}`,
           "下一步：主控向需求提出人提问，并用 req_question(action=answer) 记录回答。",
         ].join("\n");
       },
@@ -131,6 +250,7 @@ export async function questionAction(
       const answers = input.answers ?? [];
       if (answers.length === 0) throw new Error("至少提供一条回答。");
       const ambiguous = /随便|都行|你定|你们定|按你说的|不知道|不确定|无所谓|看情况/;
+      const answeredIds: string[] = [];
       for (const item of answers) {
         const question = state.questions.find((entry) => entry.id === item.questionId);
         if (!question) throw new Error(`澄清问题不存在：${item.questionId}`);
@@ -144,21 +264,38 @@ export async function questionAction(
         question.status = "answered";
         question.answer = answer;
         question.answeredAt = nowIso();
+        // A re-answer invalidates any previous disposition and requires re-disposition.
+        question.disposition = undefined;
+        question.dispositionNote = undefined;
+        question.dispositionBy = undefined;
+        question.dispositionConfirmedBy = undefined;
+        question.dispositionAt = undefined;
+        question.dispositionRefs = undefined;
+        answeredIds.push(question.id);
       }
+      state.questionsRevision = (state.questionsRevision ?? 0) + answers.length;
+      invalidateScopeForQuestions(state, answeredIds, "question-answered");
       const open = state.questions.filter(
         (question) => question.blocking && question.status === "open",
       );
       writeQa(state);
       const simpleStage = state.stage === "simple_design" || state.stage === "simple_review";
+      const stale = state.scope.pendingQuestionChanges ?? [];
       return [
         `已记录 ${answers.length} 条回答。`,
         `剩余未回答阻塞问题：${open.length}`,
+        `问题集版本 questionsRevision=${state.questionsRevision ?? 0}`,
+        stale.length
+          ? `范围冻结已失效：冻结后发生变化的问题 ${stale.join("、")}；请更新澄清件后重新 req_scope_confirm，或登记 no-impact 处置。`
+          : "",
         open.length === 0
           ? simpleStage
             ? "下一步：设计人（req-designer-p2）按回答更新简易设计（simple-design）并提交；统一评审通过后由主控推进。"
             : "下一步：主控向需求提出人确认范围与约束，然后调用 req_scope_confirm。"
           : "请继续追问剩余问题。",
-      ].join("\n");
+      ]
+        .filter(Boolean)
+        .join("\n");
     },
   );
 }
@@ -171,6 +308,8 @@ export async function confirmScope(
     confirmedBy?: string;
     note?: string;
     feasibilityConditionsAccepted?: boolean;
+    confirmationId?: string;
+    conditionsConfirmationId?: string;
   },
 ): Promise<string> {
   assertRole(context, [ROLE.lead]);
@@ -202,6 +341,13 @@ export async function confirmScope(
       if (feasibilityCheck.errors.length > 0) {
         throw new Error(`可行性文件未通过校验：\n${formatValidation(feasibilityCheck)}`);
       }
+      const v2 = isWorkflowV2(state);
+      const pendingBlockers = pendingQuestionDispositionBlockers(state, clarification);
+      if (v2 && pendingBlockers.length > 0) {
+        throw new Error(
+          `冻结后的问题变更尚未全部处置，不能重新冻结范围：\n- ${pendingBlockers.join("\n- ")}`,
+        );
+      }
       const data = clarificationCheck.data as
         | { requirements?: string[] }
         | undefined;
@@ -210,28 +356,57 @@ export async function confirmScope(
         | "feasible"
         | "conditional"
         | "not_feasible";
+      const conditions = ((feasibilityCheck.data?.conditions as string[] | undefined) ?? [])
+        .map((item) => String(item ?? "").trim())
+        .filter(Boolean);
       if (verdict === "not_feasible") {
         throw new Error("可行性结论为不可行，不能冻结范围；请升级真人决定取消或修订。");
       }
-      if (verdict === "conditional" && input.feasibilityConditionsAccepted !== true) {
-        throw new Error("有条件可行的前置条件尚未被需求提出人接受。");
+      const previousScope = state.scope;
+      const previousConditionsHash = previousScope.conditionsHash;
+      const conditionsChanged =
+        verdict === "conditional" &&
+        previousConditionsHash !== undefined &&
+        previousConditionsHash !== computeFeasibilityHashes(feasibility).conditionsHash;
+      if (
+        verdict === "conditional" &&
+        (input.feasibilityConditionsAccepted !== true &&
+          (previousScope.feasibilityConditionsAccepted !== true || conditionsChanged || previousScope.frozen !== true))
+      ) {
+        throw new Error(
+          conditionsChanged
+            ? "[ERR-CLAR-063] 有条件可行的前置条件已发生变化，必须重新取得需求提出人对新条件的接受（feasibilityConditionsAccepted=true）。"
+            : "有条件可行的前置条件尚未被需求提出人接受。",
+        );
       }
       const hash = artifactHash(state, "clarification");
       if (!hash) throw new Error("无法计算澄清件哈希。");
+      const hashes = computeFeasibilityHashes(feasibility);
+      const confirmedAt = nowIso();
+      const questionsRevision = state.questionsRevision ?? 0;
       state.scope = {
         frozen: true,
         baselineRequirementIds: requirements,
         clarificationHash: hash,
-        confirmedAt: nowIso(),
+        feasibilityHash: hashes.feasibilityHash,
+        conditionsHash: hashes.conditionsHash,
+        questionsRevision,
+        confirmedAt,
         confirmedBy: input.confirmedBy?.trim() || state.proposer,
         feasibilityConditionsAccepted:
           verdict === "conditional"
-            ? input.feasibilityConditionsAccepted === true
+            ? input.feasibilityConditionsAccepted === true ||
+              (previousScope.feasibilityConditionsAccepted === true && !conditionsChanged && previousScope.frozen === true)
             : true,
+        ...(verdict === "conditional" ? { conditionsConfirmedAt: confirmedAt } : {}),
+        ...(input.confirmationId?.trim() ? { confirmationId: input.confirmationId.trim() } : {}),
+        ...(input.conditionsConfirmationId?.trim()
+          ? { conditionsConfirmationId: input.conditionsConfirmationId.trim() }
+          : {}),
       };
       state.feasibility = {
         verdict,
-        conditions: (feasibilityCheck.data?.conditions as string[] | undefined) ?? [],
+        conditions,
         confirmedByReviewer: false,
       };
       writeGenerated(
@@ -245,6 +420,18 @@ export async function confirmScope(
             note: input.note ?? "",
             requirements,
             clarificationHash: hash,
+            feasibilityHash: hashes.feasibilityHash,
+            conditionsHash: hashes.conditionsHash,
+            questionsRevision,
+            pendingQuestionDispositions: (previousScope.pendingQuestionChanges ?? []).map((qid) => {
+              const question = state.questions.find((item) => item.id === qid);
+              return {
+                questionId: qid,
+                disposition: question?.disposition ?? null,
+                note: question?.dispositionNote ?? "",
+                refs: question?.dispositionRefs ?? [],
+              };
+            }),
             feasibilityVerdict: verdict,
             feasibilityConditionsAccepted: state.scope.feasibilityConditionsAccepted,
           },
@@ -255,15 +442,40 @@ export async function confirmScope(
       return [
         `范围已冻结（${requirements.length} 条需求）：${requirements.join("、")}`,
         `澄清件哈希：${hash.slice(0, 16)}`,
-        `可行性：${verdict}`,
+        `可行性：${verdict}（feasibilityHash=${hashes.feasibilityHash.slice(0, 12)}，conditionsHash=${hashes.conditionsHash.slice(0, 12)}）`,
+        `问题集版本：questionsRevision=${questionsRevision}`,
         "下一步：主控调用 req_advance 进入澄清评审。",
       ].join("\n");
     },
   );
 }
 
-export function writeAgentsGuide(state: RequirementState, content: string): string {
+function buildUnifiedDiff(previous: string, current: string): string {
+  const prevLines = previous.split("\n");
+  const nextLines = current.split("\n");
+  const diff: string[] = [];
+  const max = Math.max(prevLines.length, nextLines.length);
+  for (let index = 0; index < max; index += 1) {
+    if (prevLines[index] === nextLines[index]) continue;
+    if (prevLines[index] !== undefined) diff.push(`- ${prevLines[index]}`);
+    if (nextLines[index] !== undefined) diff.push(`+ ${nextLines[index]}`);
+    if (diff.length >= 40) {
+      diff.push("…（差异已截断）");
+      break;
+    }
+  }
+  return diff.join("\n");
+}
+
+export function writeAgentsGuide(
+  state: RequirementState,
+  content: string,
+  options: { previousRegistered?: string; overwrite?: "merge" | "replace" } = {},
+): string {
   const file = resolveInside(state.codeDir, "AGENTS.md").absolute;
+  let body = content.includes(AGENTS_MARKER)
+    ? content
+    : `${content.replace(/\s+$/, "")}\n\n${AGENTS_MARKER}\n`;
   if (existsSync(file)) {
     const existing = readText(file);
     const isOurs = existing.includes(AGENTS_MARKER);
@@ -272,10 +484,43 @@ export function writeAgentsGuide(state: RequirementState, content: string): stri
         `AGENTS.md 已存在且不是本插件生成：${file}。请先把现有内容合并进交付件，或重命名现有文件后重试。`,
       );
     }
+    if (isOurs) {
+      const overwrite = options.overwrite === "replace";
+      const incomingRegions = extractUserRegions(body);
+      const existingRegions = extractUserRegions(existing);
+      if (!overwrite) {
+        // Human edits inside the plugin-managed region must not be silently overwritten.
+        if (options.previousRegistered !== undefined) {
+          const previousManaged = stripAgentsUserRegion(options.previousRegistered);
+          const currentManaged = stripAgentsUserRegion(existing);
+          const incomingManaged = stripAgentsUserRegion(body);
+          if (currentManaged !== previousManaged && !incomingManaged.includes(currentManaged)) {
+            const diff = buildUnifiedDiff(
+              previousManaged.split("\n").slice(0, 200).join("\n"),
+              currentManaged.split("\n").slice(0, 200).join("\n"),
+            );
+            throw new Error(
+              `[ERR-ART-022] AGENTS.md 插件管理区存在人工修改，新提交未包含这些修改，默认拒绝覆盖：${file}\n` +
+                `差异（上次注册 → 当前文件，已截断）：\n${diff}\n` +
+                `解决方式：1) 把人工内容移入用户区（${AGENTS_USER_START} / ${AGENTS_USER_END}）后重新提交；` +
+                `2) 显式确认整体覆盖：req_artifact(kind="agents-guide", overwrite="replace", ...)。`,
+            );
+          }
+        }
+        // Preserve the existing user region when the incoming content's user region is empty.
+        if (!userRegionHasContent(incomingRegions) && existingRegions.length > 0) {
+          const preserved = existingRegions.map((region) => region.raw).join("\n");
+          if (incomingRegions.length > 0) {
+            body = replaceFirstUserRegion(body, preserved);
+          } else if (body.includes(AGENTS_MARKER)) {
+            body = body.replace(AGENTS_MARKER, `${preserved}\n\n${AGENTS_MARKER}`);
+          } else {
+            body = `${body.replace(/\s+$/, "")}\n\n${preserved}\n\n${AGENTS_MARKER}\n`;
+          }
+        }
+      }
+    }
   }
-  const body = content.includes(AGENTS_MARKER)
-    ? content
-    : `${content.replace(/\s+$/, "")}\n\n${AGENTS_MARKER}\n`;
   atomicWrite(file, body);
   return file;
 }
@@ -394,6 +639,7 @@ export async function artifactAction(
     content?: string;
     data?: unknown;
     dryRun?: boolean;
+    overwrite?: "merge" | "replace";
   },
 ): Promise<string> {
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
@@ -430,7 +676,12 @@ export async function artifactAction(
       {
         actor: context.agent,
         action: "artifact.submit",
-        detail: { kind: input.kind },
+        detail: {
+          kind: input.kind,
+          ...(input.kind === "agents-guide" && input.overwrite === "replace"
+            ? { overwrite: "replace" }
+            : {}),
+        },
       },
       (current) => {
       // Everything that depends on mutable state is re-checked inside the lock: a concurrent
@@ -458,6 +709,22 @@ export async function artifactAction(
           throw new Error(
             "范围已冻结，澄清件内容发生变化。请先由主控发起变更请求（req_change），再修改澄清件。",
           );
+        }
+      }
+      let feasibilityStaleNote = "";
+      if (input.kind === "feasibility" && isWorkflowV2(current) && current.scope.frozen) {
+        const hashes = computeFeasibilityHashes(content);
+        const changedHash =
+          (current.scope.feasibilityHash &&
+            current.scope.feasibilityHash !== hashes.feasibilityHash) ||
+          (current.scope.conditionsHash &&
+            current.scope.conditionsHash !== hashes.conditionsHash);
+        if (changedHash) {
+          current.scope.frozen = false;
+          current.scope.staleReason = "feasibility-changed";
+          current.feasibility.confirmedByReviewer = false;
+          feasibilityStaleNote =
+            "[ERR-CLAR-062] 可行性/条件在范围冻结后发生变化：范围冻结与已有评审已失效，需重新调用 req_scope_confirm 并重新评审。";
         }
       }
       // Write artifact first, then AGENTS.md, then register in state. On any failure restore the
@@ -493,19 +760,26 @@ export async function artifactAction(
       try {
         written = writeArtifact(current.controlDir, current.id, input.kind, content);
         if (input.kind === "agents-guide") {
-          writtenGuide = writeAgentsGuide(current, content);
+          writtenGuide = writeAgentsGuide(current, content, {
+            previousRegistered: previousArtifact,
+            overwrite: input.overwrite,
+          });
         }
-        const old = current.artifacts[input.kind];
+        if (input.kind === "hotfix-note") {
+          const authorization = parseHotfixAuthorization(content, current);
+          if (authorization) current.hotfixAuthorization = authorization;
+        }
         const parsedBlock = parseStructuredArtifact(content, input.kind);
         const marker = parseGeneratedMarkers(content)[0];
-        current.artifacts[input.kind] = {
+        const version = allocateArtifactVersion(current, input.kind);
+        const record = {
           kind: input.kind,
           path: written.path,
           sha256: written.sha256,
           submittedAt: nowIso(),
           submittedBy: context.agent,
-          version: (old?.version ?? 0) + 1,
-          format: parsedBlock.present ? "structured" : "markdown",
+          version,
+          format: (parsedBlock.present ? "structured" : "markdown") as "structured" | "markdown",
           ...(parsedBlock.present ? { schemaVersion: 1 } : {}),
           ...(marker
             ? {
@@ -516,6 +790,7 @@ export async function artifactAction(
               }
             : {}),
         };
+        appendArtifactRecord(current, record);
         if (input.kind === "clarification" || input.kind === "simple-design") {
           // TODO 52: sync the NFR-ID ledger under the same lock (IDs are never reused; indicator
           // text changes extend aliases; deletions without a CR stay active and fail validation).
@@ -559,6 +834,10 @@ export async function artifactAction(
         `- 格式：${parseStructuredArtifact(content, input.kind).present ? "structured（payload schemaVersion=1）" : "markdown（遗留）"}`,
         current.stage !== entryStage
           ? `- 阶段已变化：${entryStage} → ${current.stage}（已按当前阶段重新校验）`
+          : "",
+        feasibilityStaleNote ? `- ${feasibilityStaleNote}` : "",
+        input.kind === "agents-guide" && input.overwrite === "replace"
+          ? "- 已按 overwrite=replace 显式覆盖 AGENTS.md（事件已记录）。"
           : "",
         writtenGuide ? `- 已写入代码目录根：${writtenGuide}` : "",
         writtenGuide ? "- 请提交 AGENTS.md 后再运行 req_verify。" : "",
