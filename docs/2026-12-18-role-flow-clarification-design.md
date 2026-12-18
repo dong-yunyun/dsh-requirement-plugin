@@ -18,11 +18,17 @@
 >   1. **K11（TODO 74）增加语义变化分类**：新增 `PacketChangeClass`（`wording-format` / `semantic` + 语义域）、基于结构化 packet 语义模型差异的确定性分类、`invalidationMatrix` 细粒度失效与最小受影响集；与 CR `impact`、J4 append-only 历史、F5–F8、OPT-08 批次、M1 设计版本、TODO 91 指纹/ChangeClass、TODO 60 `staleReview`、TODO 83 证据设计版本共用同一变更分类事实源（§3.3、§3.5、§4.3、§4.10 及 §2.5/§5/§6/§7/§8/§9/§10 同步）。
 >   2. **J1（TODO 65）适用性判定必须先改为结构化事实来源**：新增 `src/applicability-facts.ts`（`ApplicabilityFacts`/`deriveApplicabilityFacts`/`checklistItemApplicability`）；J1 的 required/naAllowed/NA 门禁依赖结构化事实并在锁内重算，事实来源未落地前 J1 不单独上线（§4.1、§3.5、§7 及相应章节同步）。
 >   3. I5 引用按最新评审口径改为既有 `req-tester` 的隔离 assignment（不新增/不引用已废弃的 `req-test-designer`）。
+> - **2026-12-18 r3（依据 `docs/2026-12-18-host-capability-probe.md` 修订 J2 确认链）**：
+>   1. **删除不存在的 Host 确认 API 依赖**：Host 的 `ask_user_question`/`userQuestions` 不返回 `confirmationId`/`answerId`，无 `findAnswer`/verify API，无回答者身份认证，也不证明“回答者=需求提出人”。原 `src/host-confirmation.ts` 的 `HostConfirmationSource.find()/HostConfirmationEvent` 适配模型改为**插件发起的真实 UI 问答桥**：插件工具在 `execute` 内通过 `ctx.get('userQuestions').ask({questions, agent: exec.agent, signal, wait:{callId}})` 发起阻塞式 UI 问答，答案由 UI 直接返回插件代码（不经 lead 模型）；`ask()` 要求精确的 live **root** Agent，子代理 origin 被拒（`DELEGATED_CALLER`），headless/无 answerer 返回 `NO_PROVIDER`。
+>   2. **插件自签发一次性确认记录**：`confirmationId` 由插件在 `ask` 返回后生成并写入 `ConfirmationRecord`，记录 `requirementId`、`item/action`、问题/选项摘要 hash、`stateDigest`/state 版本、答案、`answeredAt`、`sessionID`、`callId`、`policyVersion`、一次性 `nonce`、`expiresAt`；消费时校验存在/未用/未过期/摘要/nonce/state 版本。lead 模型不能签发、不能代填答案、不能伪造 `confirmationId`（客户端传入的 `confirmationId` 只作为对既有插件记录的引用校验，不采信自填凭证）。
+>   3. **信任档位修正为两档**：`host-ui-answered`（`source:"plugin-ask"`，经 Host 中介的真实 UI 回答，**不证明回答者身份**）与 `lead-attested`（主控代录）。`requireHost`/高风险动作（范围确认、真人裁决/豁免、热修授权、策略降档、缺陷第二判断）在 `userQuestions` 缺失/无 answerer/非 live root/ask 失败时 fail-closed；普通动作可 `lead-attested` 兜底并显式标 `trust:"lead-attested"`；任何 `lead-attested` 高风险项不得宣称真人确认，记入 GA 残余风险。
+>   4. **最小 Host 接口仅作为未来增强**（`userQuestions.ask` 返回 Host 签发 `confirmationId`/`answerId` 并持久化/提供 verify、用户主体认证），非本设计前置；同步 §2.2/§2.3/§2.5/§3.1/§3.5/§4.2/§4.7/§4.8/§5/§6/§7/§8/§9/§10/§11 与 J3/K5/K8 的来源绑定（`ConfirmationRecord`/`confirmationId` 引用）。
+>   5. **与 I5 隔离的一致性**：隔离 `design-isolation` assignment 不发起真人确认/提问（`ask_user_question` 被 `restrict` 屏蔽，`req_question`/`req_escalate`/`req_scope_confirm` 被 `guard` 拒绝，且子代理 origin 本身会被 `ask` 拒绝）；如隔离测试设计需要真人确认，由主控（live root Agent）通过确认工具发起 `ask` 后再把结果/材料投递给隔离 assignment（见 `docs/2026-12-18-test-design-isolation-design.md` §3.1.2）。
 
 ## 0. 决策摘要（TL;DR）
 
 1. **先封授权与交付绕过，再改流程体验**：J1（检查项全 NA）、J2（真人确认链）、J5（GA 分析 fallback）、J8（分支/工作区/HEAD 交付）为第一批；K1～K4 的源头一致性与重复 ID 同期封装为第一批内的澄清基础 PR；J13 与 K12 的排序在 §7.1 合并成一套路线图，两组顺序均保留可追溯。
-2. **一个信任边界三档标注**：Host 提供真实 `ask_user_question` 回答凭证时记为 `host-verified`（`confirmationId` 由 Host 生成并校验）；Host 暂无该能力时记为 `lead-attested`（主控代录，**不是独立真人证明**），高风险豁免（`policy:` 降档、`smoke:browser`、`scope:`/`file:`、高风险 NFR 的接受等）不得宣称强身份验证并在 GA/评审材料中显式列出“未独立验证的接受项”。`confirmationId` 绝不采信客户端自填，必须能在 Host 记录或 state 确认记录中对应上。
+2. **一个信任边界两档标注**：插件工具发起的真实 UI 问答记 `host-ui-answered`（插件调用 Host `userQuestions.ask`，**由 Host 中介的 UI 回答**，不等于回答者身份证明；`confirmationId` 由**插件**在 ask 返回后签发并记录一次性确认记录）；无法走 UI 问答时记 `lead-attested`（主控代录/兜底，**不是独立真人证明**）。`requireHost` 或高风险动作（范围确认、真人裁决/豁免、热修授权、策略降档、缺陷第二判断）在 `userQuestions` 缺失/无 answerer/非 live root/ask 失败时 fail-closed；普通动作可 `lead-attested` 兜底但显式标 `trust:"lead-attested"`。高风险豁免（`policy:` 降档、`smoke:browser`、`scope:`/`file:`、高风险 NFR 的接受等）不得宣称强身份验证，并在 GA/评审材料中显式列出“未独立验证的接受项”。`confirmationId` 绝不采信客户端自填，必须对应 state 中插件签发的未用/未过期记录。
 3. **问题模型与事实源收口**：`Question` v2 增加候选/推荐/版本/回答历史/`answeredBy`/`confirmationId`/`disposition`；`questionsRevision` 驱动范围与评审失效（K1）。所有已答问题编译进版本化 `ClarificationPacket`，`qa.md` 只作审计输入（K2/K11）；下游作者/评审/测试只消费同一 `packetVersion`。**2026-12-18 修订**：packet 增加语义模型摘要 `semanticHash` 与 **语义变化分类**（`PacketChangeClass`：`wording-format`/`semantic` + 语义域）：组成字段变化恒产生新 `packetVersion`/`packetHash` 并留审计；但下游失效按结构化语义差异分级——`wording-format` 不使设计/代码评审/测试计划/测试代码/验证证据失效，`semantic` 按 `invalidationMatrix` 只使受影响域失效（§4.10）。
 4. **历史只追加、ID 永不复用**：CR 不再物理删除下游交付件/评审，改为 `superseded` 标记 + active 选择；版本、轮次、F/OBS/Q/BUG/EV/CR/ESC/CONF 全部用持久计数器/历史最大值分配（J4）；损坏 state 目录显式报错、ID 从目录名/持久序列分配、绝不覆盖（J9）。
 5. **提取核心语义为硬校验，数量指标降级**：新需求（`workflowVersion: 2`）下技术栈未确认、ANG 行无结论、逐角度不做项缺行/占位、验收语义缺来源、可行性结论非枚举/依据为空、重复 REQ ID 均为 error；候选≥8/范围外≥5/NFR 行数等数量指标由“风险派生覆盖”替代（K6/K7/K10），旧需求保持 legacy 行为并可显式迁移，不用“旧夹具”永久软放行。
@@ -57,7 +63,7 @@
 ### 1.2 目标
 
 1. 让评审结论、真人确认、问题/回答、范围冻结、可行性、验收语义、技术栈与下游消费形成**一条可追溯、可失效、可校验的链**，而不是五份可能互相矛盾的自述。
-2. 让“谁确认了什么”有明确信任档位：Host 可验证时存凭证并校验；Host 不可验证时诚实标注 `lead-attested`，高风险条目不冒充强身份验证。
+2. 让“谁确认了什么”有明确信任档位：插件发起的真实 UI 问答保存插件签发的一次性确认记录并校验；无 `userQuestions`/无 answerer/非 live root 时高风险动作 fail-closed，普通动作诚实标注 `lead-attested`，高风险条目不得冒充强身份验证、记入 GA 残余风险。
 3. 让历史（CR 前后交付件、评审轮次、意见/观察/问题/缺陷/证据/确认）只追加、不丢、不复用 ID。
 4. 让新需求的关键语义为硬校验、数量指标让位于风险派生；旧需求按创建版本兼容且可迁移。
 5. 让交付入口/出口统一检查分支、工作区、HEAD 与证据，避免未提交内容或错误分支进入交付。
@@ -68,7 +74,7 @@
 - 不重写 OPT-01 结构化交付件（`req-artifact` 围栏块）、OPT-02 错误码注册表、OPT-05 状态锁/迁移/归档、OPT-08 批次、OPT-09 缓存、OPT-10 nextActions/策略档位、OPT-12 脱敏与路径安全；本设计只在接口处接入（如 packet 提供 payload 来源、确认记录进状态、错误码登记）。
 - 不重做 TODO 50（H3）的 16 类 NFR 适用性挑战、TODO 44～49（I5，按最新评审为既有 `req-tester` 的隔离 assignment）的 TDP/计划冻结/TC 映射、TODO 51～64 的 Evidence v2 与统一证据矩阵；本设计只接 `nfrApplicabilityMode`、`testDesignIsolation`、`evidencePolicy` 与 `implementationInput` 字段。J1 只读 H3 的 `state.nfrApplicability` 作为结构化事实之一，不重建 H3 校验。
 - 不重写 M1/M7 的设计版本绑定（`designRevision`/`implementationInput`）；本设计只提供 `packetVersion`/`clarificationPacket` 并用其填充 M1/M7 所需字段。
-- 不新增固定命令槽位、不新增重型审批层（例如评审前强制人类会议）；确认链的 Host 能力是**可选适配器**，不是本方案可运行的前置条件。
+- 不新增固定命令槽位、不新增重型审批层（例如评审前强制人类会议）；确认链依赖 Host 现有的 `userQuestions.ask` 作为 UI 问答通道（不要求 Host 新增确认/verify API，也不假设 Host 签发 `confirmationId` 或证明回答者身份）；该通道不可用时高风险动作 fail-closed、普通动作 `lead-attested` 兜底，不阻塞插件启动。
 - 不改设计文档、不改 TODO/third-review-todo、不改源码/测试/lib、不运行测试、不提交 git。
 - 不把“主控代录”包装成密码学身份验证；不承诺插件能在无 Host 支持时证明屏幕另一端是人。
 
@@ -81,9 +87,9 @@
 | 失效由数据驱动 | 问题 revision、范围冻结、可行性 hash、packet hash、交付件哈希任一变化 → 相关批准自动失效，不靠“回答时间”猜 |
 | 历史只追加 | 不物理删除 artifact/review/finding/observation；active 选择与 supersede 链分离；ID/版本单调 |
 | 新要求硬校验、旧需求可迁移 | `state.workflowVersion`（缺省 1/legacy，新需求 2）决定新增严格规则；安全底线（重复 ID、锁内复查、损坏 state、ID 不复用）不分版本 |
-| 失败封闭 | Host 凭证验证失败/阶段变化/材料变化/损坏 state/非法枚举一律拒绝并给出错误码，不降级为通过 |
+| 失败封闭 | 插件 UI 问答失败（`userQuestions` 缺失/无 answerer/非 live root/ask 抛错）、确认记录校验失败、阶段变化、材料变化、损坏 state、非法枚举一律拒绝并给出错误码，不降级为通过 |
 | 不重复实现 | 证据引用、确认链、问题模型、packet、历史、分支检查各只有一处实现；评审/门禁/服务共用 |
-| 按风险加负担 | NA 只限条件项；反证说明只限高风险项；确认链不要求每个问题都带 Host 凭证；K10 去掉无意义数量门槛 |
+| 按风险加负担 | NA 只限条件项；反证说明只限高风险项；确认链不要求每个普通问题都走 UI 问答（普通可 lead-attested 兜底，高风险动作必须走插件发起的 ask）；K10 去掉无意义数量门槛 |
 
 ### 1.5 固定 TODO 映射表
 
@@ -114,13 +120,19 @@
 
 现状中“当前事实”散落在：① `requirement.md` 原始描述；② `state.questions` + `qa.md`；③ `clarification.md`/`design-simple.md`；④ `feasibility.md`；⑤ `state.scope`/`state.feasibility` 快照。它们之间没有版本/hash 关系：问题回答可以只停在 `qa.md`（K2）；scope 不绑 feasibility（K3）；技术栈只靠“确认”字样（J3/K8）；验收语义没有来源（K8）。
 
-同时存在四类被当成“真人确认”的东西：Host 真实提问回答、主控代录（`confirmedBy`/`decision`/`acceptedItems`）、角色自述（作者写“提出人确认”）、以及会话归属（`leadSessionID`）。本设计把它们分档，并把前三类落成结构化记录；`leadSessionID` 只保留“路由归属”，不再暗示授权。
+同时存在四类被当成“真人确认”的东西：插件经 Host `userQuestions.ask` 取得的中介 UI 回答（不等同回答者身份）、主控代录（`confirmedBy`/`decision`/`acceptedItems`）、角色自述（作者写“提出人确认”）、以及会话归属（`leadSessionID`）。本设计把它们分档，并把前三类落成结构化记录；`leadSessionID` 只保留“路由归属”，不再暗示授权。
 
 ### 2.2 目标数据流
 
 ```
-Host ask_user_question（可选能力）
-        │  (可用) confirmationId / 问题+答案摘要 / 时间 / 确认人
+插件工具（req_scope_confirm / req_escalate(resolve) / req_question(answer) / 热修授权 / 缺陷第二判断）
+        │  工具 execute 内调用 ctx.get('userQuestions').ask(
+        │     {questions: 从可信 state 派生（需求ID/待确认项或动作/state 版本或hash/一次性 nonce/Approve|Reject 标签）,
+        │      agent: exec.agent, signal: exec.signal, wait:{callId: exec.callId}})
+        │  要求精确 live root Agent；答案由 UI 直接返回插件代码（不经 lead 模型）
+        │  ask 返回后插件签发一次性 confirmationId 并记录：
+        │     requirementId/item/action/问题选项摘要hash/stateDigest/答案/answeredAt/sessionID/callId/policyVersion/nonce
+        │  （无 userQuestions/无 answerer/非 live root/ask 失败：高风险+requireHost → fail-closed；普通 → lead-attested 兜底）
         ▼
 req_question(add/answer/dispose) ──▶ Question v2（options/recommended/revision/answerHistory/disposition）
         │                                    │
@@ -128,7 +140,7 @@ req_question(add/answer/dispose) ──▶ Question v2（options/recommended/rev
         │                         questionsRevision++（语义性问题 add/answer/改答）
         │                                    │
 req_scope_confirm / req_escalate(resolve)    │ 使 scope.frozen=false、相关评审失效（K1）
-        │   └── ConfirmationRecord(CONF-NNN, source, trustLevel)
+        │   └── ConfirmationRecord(CONF-NNN, source:"plugin-ask"|"lead-recorded", trustLevel)
         ▼
 ClarificationPacket vN（clarificationHash/feasibilityHash/conditionsHash/questionsRevision/packetHash）
         │  ← 编译：REQ/验收语义+来源/范围/NFR/技术栈/可行性/问题处置/确认
@@ -140,39 +152,50 @@ ClarificationPacket vN（clarificationHash/feasibilityHash/conditionsHash/questi
 
 ### 2.3 信任边界模型（J2 核心）
 
+**Host 能力事实（2026-12-18 实测，见 `docs/2026-12-18-host-capability-probe.md`）**：
+- `ask_user_question` 只返回 `{answers:[{id, selected:[], custom?}]}`，**没有** `confirmationId`/`answerId`/签名；`userQuestions` 的请求/答案也无身份/凭证字段。
+- 插件可在工具 `execute` 内取 `ctx.get('userQuestions')`，调用 `ask({questions, agent: exec.agent, signal: exec.signal, wait:{callId: exec.callId}})` 发起**阻塞式真实 UI 问答**，答案由 UI 直接返回插件代码（不经 lead 模型）；`ask()` 以 `agent` 调用时必须是**精确的 live root Agent**，子代理 origin 会被 `DELEGATED_CALLER` 拒绝；headless/无 answerer 返回 `NO_PROVIDER`。
+- Host **不校验**回答者是否为需求提出人，只代表当前 Session 的已连接 UI 客户端；没有回答者身份认证。
+- Host 无 `findAnswer/verify` 类确认查询 API；`dsh-user-approval` 只表达 allowed-once/rejected 权限语义，不作为通用确认链（见 §9.1）。
+
 | 档位 | 来源 | 生成方式 | 能证明什么 | 不能证明什么 | 展示要求 |
 |---|---|---|---|---|---|
-| `host-verified` | `source: "host-ask"` | Host 在真实 `ask_user_question` 回答后签发 `confirmationId`（或登记回答事件），插件按会话/问题 hash/答案 hash/时间窗核对 | Host 记录到一次提问回答，且答案摘要与确认内容一致 | 不证明回答者是否人类（取决于 Host/客户端配置）；不替代业务正确性 | 显示 `confirmationId` 摘要与“Host 记录”标注 |
-| `lead-attested` | `source: "lead-recorded"` | 主控调用工具代录 `confirmedBy`/`answer`/`acceptedItems` | 主控会话记录了这条确认 | **不是独立真人证明**；AI 主控可写任意文本 | 必须标注“主控代录、非独立真人证明”；高风险接受项进入 GA「未独立验证的接受项」 |
+| `host-ui-answered` | `source: "plugin-ask"` | 插件工具在 `execute` 内调用 Host `userQuestions.ask`（live root Agent、阻塞式），UI 返回答案后由**插件**签发一次性 `confirmationId` 并记录问题/选项摘要 hash、state digest、答案、`answeredAt`、`sessionID`、`callId`、策略版本、`nonce` | 插件经 Host 中介向当前 Session 的已连接 UI 发问并拿到回答，答案摘要与记录一致（可审计可消费校验） | **不证明**回答者是否需求提出人本人（无身份认证）；不证明“屏幕对面是人”；不替代业务正确性；`confirmationId` 不是 Host 签发/不可伪造凭证 | 显示 `confirmationId` 摘要与“Host 中介 UI 回答（不验证回答者身份）”标注；不写“真人已确认/身份已验证” |
+| `lead-attested` | `source: "lead-recorded"` | 主控调用工具代录 `confirmedBy`/`answer`/`acceptedItems`（无 UI 问答或普通动作兜底） | 主控会话记录了这条确认 | **不是独立真人证明**；AI 主控可写任意文本 | 必须标注“主控代录、非独立真人证明”；高风险接受项进入 GA「未独立验证的接受项」/残余风险 |
 | 角色自述 | — | 交付件 Markdown 中的“提出人确认”文字 | 作者声称 | 不进入确认链，不作为门禁依据（v2） | 仅作说明 |
 
-**Host 能力探测（可选适配器）**：新增 `src/host-confirmation.ts`：
+**插件侧确认链（`src/host-confirmation.ts` + `src/confirmations.ts`）**：
 
 ```ts
-export interface HostConfirmationEvent {
-  confirmationId: string;   // Host 签发的不透明 ID（插件只存摘要/原值，不自造）
-  sessionID: string;
-  question: string;         // 原始问题文本
-  answer: string;           // 原始回答文本
-  answeredAt: string;       // ISO
-  answeredBy?: string;      // Host 已知的确认人（没有则省略）
-  tool?: string;            // 如 ask_user_question
+// src/host-confirmation.ts：Host userQuestions 桥（薄适配；service 不直接依赖 Host 对象）
+export interface HostAskQuestion {
+  id: string;                 // 插件生成，如 "confirm" / "item-1"
+  header?: string;
+  question: string;           // 由插件从可信 state 渲染
+  options?: Array<{ label: string; description?: string }>;
+  multiSelect?: boolean;
 }
-export interface HostConfirmationSource {
-  /** 是否真实可用（不是配置声明，是探测结果）。 */
-  available(): boolean;
-  /** 查找与 (sessionID, questionHash, answerHash) 匹配且不早于 since 的回答；无则 undefined。 */
-  find(input: { sessionID: string; questionHash: string; answerHash: string; since?: string }): HostConfirmationEvent | undefined;
-  /** 可选：Host 提供会话级回答列表时用于审计展示。 */
-  list?(sessionID: string): HostConfirmationEvent[];
+export interface HostAskAnswer { id: string; selected: string[]; custom?: string; }
+export interface HostQuestionsBridge {
+  /** 探测结果（不是配置声明）：ctx.get('userQuestions') 是否存在且提供 ask()。 */
+  probe(): { available: boolean; reason?: string };
+  /** 阻塞式发问；必须传精确 live root Agent；无 answerer/非 root/失败抛 ErrConfAsk。 */
+  ask(input: { questions: HostAskQuestion[]; agent: unknown; signal?: AbortSignal; callId?: string }): Promise<{ answers: HostAskAnswer[] }>;
 }
-export function detectHostConfirmationSource(ctx: unknown): HostConfirmationSource | undefined;
+export function resolveHostQuestionsBridge(ctx: unknown): HostQuestionsBridge;
 ```
 
-- 探测顺序：`ctx.get('askUserQuestion')` 若暴露 `findAnswer/confirmationFor`（或等价方法）则适配；否则探测 `ctx.get('approvals'|'interactions')` 是否存在可查询的回答记录；都没有则返回 `undefined`。**不**读取聊天历史/模型消息来拼凑“真人证明”；探测失败或抛异常一律视为不可用（不阻断插件启动）。
-- 客户端传入 `confirmationId` 时：若适配器可用，必须 `find()` 命中且 `questionHash`/`answerHash` 匹配（对问题/答案做去空白+Unicode NFKC+小写规范化后 sha256），否则拒绝 `ERR-CONF-002`；若适配器不可用但传了 `confirmationId`，同样拒绝 `ERR-CONF-002`（不能采信无法验证的 ID），并提示“当前 Host 未提供确认能力，请省略 confirmationId 由主控代录并标注 lead-attested”。
-- 配置 `confirmations: { requireHost?: boolean }`（默认 `false`；仅 operator 配置可改，AI/主控不能通过工具改）。`requireHost=true` 且适配器不可用时：涉及高风险接受/降档/热修授权的动作直接拒绝 `ERR-CONF-004`，普通范围确认要求 `host-verified`，没有则 `ERR-CONF-001`。默认 `false` 时允许 `lead-attested`，但所有下游展示按上表标注。
-- **高风险接受项分类**（`HIGH_RISK_ACCEPTANCE_PREFIXES`，单一来源在 `src/confirmations.ts`）：`policy:`、`smoke:browser`、`scope:`、`file:`、`risk:`（NFR/人工走查风险行）、`defect:`（第二判断）、`hotfix:`；判定函数 `isHighRiskAcceptanceItem(item)`。对高风险项：适配器可用时必须带 `confirmationId`（否则 `ERR-CONF-003`）；适配器不可用时记录 `trustLevel: "lead-attested"`、`highRisk: true`，并要求 `note` 非占位。
+- 发起方式：插件确认类工具（`req_scope_confirm`、`req_escalate(resolve)`、`req_question(answer)`、热修授权、缺陷第二判断、策略降档）在 `execute` 内把 `ctx.get('userQuestions')` 经 `src/host-confirmation.ts` 适配；服务通过注入的桥 + `{agent: exec.agent, signal: exec.signal, callId: exec.callId}` 调用 `ask()`，`wait:{callId}` 与工具调用 id 绑定。**不**读取聊天历史/模型消息拼凑“真人证明”；探测失败/抛异常视为不可用（不阻断插件启动）。
+- 问题由可信 state 派生：需求 ID、待确认项/动作摘要、state 版本与 digest（`questionsRevision`/`scope`/`escalation`/`hotfix` 等）、一次性 `nonce`、明确的 `Approve`/`Reject` 标签（可附自定义理由）。问题文本/选项 digest 由插件计算并写入记录，供消费时比对，防止“换问题/换选项”。
+- 确认记录：`ask` 返回后，插件签发一次性 `confirmationId`（插件生成，非 Host 提供），在 `state.confirmations` 创建 `ConfirmationRecord`（字段见 §3.1：`requirementId`、`target/action`、`questionDigest`、`stateDigest`、`answer`/`answerHash`、`answeredAt`、`sessionID`、`callId`、`policyVersion`、`nonce`、`expiresAt`、`usedAt?`、`consumedBy?`）。消费时校验：记录存在、`confirmationId` 未被使用、未过期、`questionDigest`/`stateDigest`/`nonce`/`policyVersion` 与当前一致、`target` 与动作一致；任一不符拒绝 `ERR-CONF-002`。
+- **lead 不得/无法代填**：lead 模型只能触发工具；问题的生成与 `confirmationId` 的签发都在 `ask` 返回之后由插件代码完成；答案只来自 UI 返回。工具输入中的 `confirmationId` 只能作为对“既有插件签发记录”的**引用**（必须命中未用/未过期/摘要/state 版本校验），客户端自填/伪造 `confirmationId` 一律拒绝 `ERR-CONF-002`；lead 不能通过参数注入答案（`answer`/`selected`/`decision` 由插件记录，不取客户端值；`acceptedItems`/`reason` 等是待确认动作本身，须与 ask 的问题摘要绑定）。
+- 配置 `confirmations: { requireHost?: boolean }`（默认 `false`；仅 operator 配置可改，AI/主控不能通过工具改）。`requireHost=true`：范围确认/裁决/豁免/热修授权等必须为 `host-ui-answered`（`plugin-ask`）；`userQuestions` 不可用/无 answerer/非 live root/ask 失败 → 直接拒绝 `ERR-CONF-004`/`ERR-CONF-007`；普通问答无 UI 能力 → `ERR-CONF-001`。默认 `false` 时：
+  - **高风险动作**（范围确认、`req_escalate(resolve)` 的真人裁决/豁免、热修授权、策略降档、缺陷第二判断）：必须走插件发起的 `ask` + `ConfirmationRecord`；`userQuestions` 缺失/无 answerer/非 live root/ask 失败 → **fail-closed**（`ERR-CONF-007`/`ERR-CONF-003`），不允许 lead-attested 冒充；
+  - **普通动作**（非高风险问题回答/技术栈确认等）：可 `lead-attested` 兜底，但记录显式 `trustLevel:"lead-attested"`、展示“主控代录、非独立真人证明”；
+  - 历史上已存在的 `lead-attested` 高风险项不得被改写为强确认，进入 GA 残余风险。
+- **高风险接受项分类**（`HIGH_RISK_ACCEPTANCE_PREFIXES`，单一来源在 `src/confirmations.ts`）：`policy:`、`smoke:browser`、`scope:`、`file:`、`risk:`（NFR/人工走查风险行）、`defect:`（第二判断）、`hotfix:`；判定函数 `isHighRiskAcceptanceItem(item)`；另有高风险**动作**判定 `isHighRiskConfirmationAction(kind, target)`（范围确认、escalation 裁决/豁免、热修授权、策略降档、缺陷第二判断）。
+- **信任标注**：`host-ui-answered` 的文案固定为“Host 中介的 UI 回答（插件发起；不验证回答者身份）”，不得写“Host 已验证/真人已确认”；`lead-attested` 固定为“主控代录、非独立真人证明”；`leadSessionID` 只作路由，不作授权。
+- **最小 Host 接口（未来增强，非前置）**：若需不可伪造/可跨进程验证的确认，Host 应在 `userQuestions.ask` 返回 Host 签发的 `confirmationId`/`answerId`，把问题/答案/时间/`callId` 写入持久 session 事件或提供 verify API，并提供用户主体认证；当前不依赖、不假装存在。
 
 ### 2.4 版本与兼容总策略
 
@@ -200,7 +223,7 @@ export function detectHostConfirmationSource(ctx: unknown): HostConfirmationSour
 | REV | `ERR-REV-062` | 分页投递记录缺少材料版本/版本与当前不一致（GA 分析必须启用 digest） | review-input |
 | CLAR | `ERR-CLAR-040` | 技术栈缺章/未记录需求提出人确认（v2 error；legacy warning）；复用 OPT-02 既有码 | validation tech-stack |
 | CLAR | `ERR-CLAR-041` | 技术栈确认未绑定已回答阻塞问题 Q-ID / 确认人 / 确认时间 | validation tech-stack |
-| CLAR | `ERR-CLAR-042` | 技术栈确认引用的 Q 不存在/未回答/确认记录不匹配或伪造 confirmationId | validation / confirmations |
+| CLAR | `ERR-CLAR-042` | 技术栈确认引用的 Q 不存在/未回答/确认记录不匹配或 `confirmationId` 非插件签发/未用/摘要与 state 版本不匹配 | validation / confirmations |
 | CLAR | `ERR-CLAR-050` | 冻结后语义性问题 add/answer 未重新冻结或未登记不改范围/验收理由 | clarify / gates |
 | CLAR | `ERR-CLAR-051` | 问题回答处置缺失/非法（incorporated 缺映射、no-impact 缺理由、superseded 未替代） | question-model / confirmScope |
 | CLAR | `ERR-CLAR-052` | 问题选项/推荐项/optionId 非法（技术栈问题缺候选或推荐） | question-model |
@@ -221,12 +244,13 @@ export function detectHostConfirmationSource(ctx: unknown): HostConfirmationSour
 | CLAR | `ERR-CLAR-076` | 基线需求重复 REQ ID（跨表重复同一 ID） | collectBaselineRequirementRows |
 | CLAR | `ERR-CLAR-077` | 基线注册表解析/校验错误（`designRegistry.errors` 合并进澄清校验） | validateClarification |
 | CLAR | `ERR-CLAR-078` | 风险派生范围覆盖缺失：与需求相关维度无结论/不做项/理由（K10 v2） | checkScopeBounding |
-| CONF | `ERR-CONF-001` | 缺少必须的真人确认记录（范围/裁决/高风险接受/热修授权） | confirmations / gates |
-| CONF | `ERR-CONF-002` | confirmationId 无法在 Host 记录中验证（伪造/过期/问题或答案摘要不匹配/当前无 Host 能力） | host-confirmation / confirmations |
-| CONF | `ERR-CONF-003` | 高风险接受/降档在 Host 能力可用时未提供已验证 confirmationId | confirmations |
-| CONF | `ERR-CONF-004` | 配置 requireHost=true 但 Host 确认能力不可用 | host-confirmation |
-| CONF | `ERR-CONF-005` | 确认记录与目标（Q/ESC/scope/hotfix）绑定不一致或重复绑定 | confirmations / services |
-| CONF | `ERR-CONF-006` | 确认人/确认时间缺失或占位（v2） | confirmations |
+| CONF | `ERR-CONF-001` | 缺少必须的确认记录（范围/裁决/高风险接受/热修授权；`requireHost` 下普通确认无 `plugin-ask` 记录且无升级） | confirmations / gates |
+| CONF | `ERR-CONF-002` | 插件签发的 `confirmationId` 校验失败（记录不存在/已用/过期/问题选项摘要或 state 版本/nonce/策略版本不匹配/target 不符），或客户端自填/伪造 `confirmationId`（非插件签发或未对应 state 记录） | confirmations / host-confirmation |
+| CONF | `ERR-CONF-003` | 高风险动作/接受（范围确认、裁决/豁免、`policy:`、`smoke:browser`、`scope:`/`file:`、`risk:`、`defect:`、`hotfix:`）未获得插件发起的 UI 确认记录（`plugin-ask`）或未提供有效的插件签发 `confirmationId` | confirmations / service |
+| CONF | `ERR-CONF-004` | 配置 `requireHost=true` 但 Host `userQuestions` 不可用（缺失/无 answerer/非 live root/ask 失败） | host-confirmation / confirmations |
+| CONF | `ERR-CONF-005` | 确认记录与目标（Q/ESC/scope/hotfix/defect）绑定不一致或重复绑定 | confirmations / services |
+| CONF | `ERR-CONF-006` | 确认人/确认时间缺失或占位（v2；`lead-attested` 时 `confirmedBy`/`recordedBy` 必填；`plugin-ask` 时 `answeredAt`/`sessionID`/`callId` 必填） | confirmations |
+| CONF | `ERR-CONF-007` | 插件发起的 UI 问答失败（`ctx.get('userQuestions')` 缺失、无 answerer/`NO_PROVIDER`、调用者非 live root Agent/`DELEGATED_CALLER`、ask 抛错或超时）→ 高风险动作 fail-closed；普通动作可降为 `lead-attested` 并显式标注 | host-confirmation / confirmations |
 | STORE | `ERR-STORE-010` | 需求状态文件损坏/无法读取（显式列出，不静默跳过） | store scan |
 | STORE | `ERR-STORE-011` | 需求目录已存在/ID 冲突，拒绝覆盖 | createRequirementState |
 | STORE | `ERR-STORE-012` | 持久计数器/序列低于既有目录或历史最大值（重算并告警，不得回退） | requirement-ids / history |
@@ -266,7 +290,7 @@ export function detectHostConfirmationSource(ctx: unknown): HostConfirmationSour
 
 ## 3. 统一基础模型（先定义一次）
 
-### 3.1 确认记录与 Host 适配（`src/confirmations.ts` + `src/host-confirmation.ts`）
+### 3.1 确认记录与 Host UI 问答桥（`src/confirmations.ts` + `src/host-confirmation.ts`）
 
 ```ts
 // src/types.ts
@@ -274,51 +298,66 @@ export type ConfirmationKind =
   | "scope" | "feasibility-conditions" | "tech-stack" | "question-answer"
   | "escalation" | "hotfix-authorization" | "defect-second-judgment" | "policy";
 
-export type ConfirmationSource = "host-ask" | "lead-recorded";
-export type ConfirmationTrust = "host-verified" | "lead-attested";
+export type ConfirmationSource = "plugin-ask" | "lead-recorded";
+export type ConfirmationTrust = "host-ui-answered" | "lead-attested";
 
 export interface ConfirmationRecord {
-  id: string;                       // CONF-NNN，持久计数器分配，永不复用
+  id: string;                       // CONF-NNN，持久计数器分配，永不复用（记录 ID）
   kind: ConfirmationKind;
   source: ConfirmationSource;
-  trustLevel: ConfirmationTrust;   // 由 source + 校验结果推导，永不取客户端输入
-  confirmationId?: string;         // Host 签发（source=host-ask 时必填）
+  trustLevel: ConfirmationTrust;   // 由 source 推导，永不取客户端输入
+  confirmationId: string;          // 插件在 ask 返回后签发的一次性 ID（source=plugin-ask 必填；非 Host 提供）
+  requirementId: string;
   questionId?: string;             // Q-NNN
-  questionHash?: string;           // sha256(normalize(question.text))
+  questionDigest: string;          // sha256(normalize(questions 文本+选项标签+Approve/Reject 标签))
+  stateDigest: string;             // sha256(stableStringify({questionsRevision, packetVersion?, scopeHash?, targetStateDigest, nonce, policyVersion}))
+  nonce: string;                   // 一次性随机串（随问题展示给 UI 的可核对值）
+  policyVersion: number;           // 确认策略版本（问题/选项摘要算法、trust 规则版本）
   answer: string;                  // 记录的答案/裁决原文（展示时经 OPT-12 脱敏）
   answerHash: string;              // sha256(normalize(answer))
-  confirmedBy: string;             // 确认人（Host 记录优先；lead-attested 为主控代录值）
+  answeredAt: string;              // ask 返回时间/插件记录时间（source=plugin-ask）
+  sessionID?: string;              // 发起 ask 的 live root Agent 会话
+  callId?: string;                 // 工具调用 id（wait:{callId}）
+  confirmedBy: string;             // plugin-ask: "UI 客户端（身份未验证）"；lead-attested: 主控代录值
   recordedBy: string;              // 调用 actor（通常是 req-lead）
   recordedAt: string;
-  confirmedAt?: string;            // Host 事件时间或主控声明的确认时间
+  expiresAt: string;               // 一次性确认记录过期时间
+  usedAt?: string;                 // 被消费时间（一次性）
+  consumedBy?: string;             // 消费动作/目标
   target: { type: "scope" | "question" | "escalation" | "hotfix" | "defect" | "packet"; ref: string };
-  highRisk?: boolean;              // 目标条目属于高风险接受/降档
+  highRisk?: boolean;              // 目标条目/动作属于高风险接受/降档/授权
   note?: string;
+  identityVerified: false;         // 恒 false：Host 无回答者身份认证，不证明回答者=需求提出人
 }
 ```
 
+`src/host-confirmation.ts`（≤140 行；薄桥，仅依赖 `types`/`util`）：`resolveHostQuestionsBridge(ctx)` 取 `ctx.get('userQuestions')` 并暴露 `probe()`/`ask({questions, agent, signal, callId})`（内部调用 `userQuestions.ask({questions, agent, signal, wait:{callId}})`）；`ask` 要求 live root Agent，捕获 `DELEGATED_CALLER`/`NO_PROVIDER`/异常并返回可诊断错误（`ERR-CONF-007`）；**不**存在 `findAnswer/verify/confirmationFor` 适配（Host 无此 API）。
+
 `src/confirmations.ts` 导出（≤220 行，仅依赖 `types`/`util`）：
 
-- `normalizeConfirmationText(text: string): string`（trim、NFKC、压缩空白、小写）与 `confirmationDigest(question, answer)`；
-- `classifyAcceptanceItems(items: string[]): { highRisk: string[]; normal: string[] }`；
-- `createConfirmationRecord(state, input: { kind, target, question?, answer, confirmedBy?, confirmationId?, note?, hostSource?, sessionID? }): ConfirmationRecord`：
-  - 若提供 `confirmationId`：要求 `hostSource` 可用且 `find()` 命中并 hash 匹配 → `source:"host-ask"`、`trustLevel:"host-verified"`、`confirmedBy = event.answeredBy ?? input.confirmedBy`、`confirmedAt = event.answeredAt`；否则抛 `ERR-CONF-002`；
-  - 未提供：`source:"lead-recorded"`、`trustLevel:"lead-attested"`；`confirmedBy` 非占位（v2 下缺/占位抛 `ERR-CONF-006`）；`highRisk` 且 `requireHost` → `ERR-CONF-001/004`；
-  - 分配 `CONF-NNN`（`allocateId(state, "confirmation")`），push `state.confirmations`，返回记录；
-- `findCurrentConfirmation(state, kind, targetRef)`、`confirmationTrustLabel(record)`（返回“Host 记录（confirmationId=…）”或“主控代录、非独立真人证明”）、`highRiskAcceptanceWithoutHost(state)`（给 GA/材料用）；
-- 输入校验：`confirmedBy`、`answer` 不得是 `user` 默认值？允许显示名为 `user` 的提出人，但 `confirmedBy` 必须显式给出且非占位；`lead-attested` 时 `recordedBy` 必填（actor）。
+- `normalizeConfirmationText(text: string): string`（trim、NFKC、压缩空白、小写）、`confirmationDigest(question, answer)`、`questionDigest(questions)`、`confirmationStateDigest(input)`；
+- `classifyAcceptanceItems(items: string[]): { highRisk: string[]; normal: string[] }` 与 `isHighRiskConfirmationAction(kind, target, acceptedItems?)`（范围确认、escalation 裁决/豁免、热修授权、策略降档、缺陷第二判断为高风险动作）；
+- `askAndRecordConfirmation(state, bridge, input: { kind, target, requirementId, actionSummary, questions: 由可信 state 派生, agent, signal?, callId?, sessionID?, highRisk? }): Promise<ConfirmationRecord>`：
+  - 生成一次性 `nonce` 与 `stateDigest`；问题固定含 `requirementId`、动作/待确认项、state 版本/hash 摘要、`nonce`、明确的 `Approve`/`Reject` 标签（或该问题的结构化选项）；
+  - 调 `bridge.ask`（`wait:{callId}`）；**答案只取 UI 返回**（`answers[].selected/custom`），lead 传入的 answer/decision 字段不被采信；校验选中的是允许标签/选项，否则 `ERR-CONF-002`；
+  - `ask` 失败（缺 `userQuestions`/无 answerer/非 live root/抛错/超时）→ 抛 `ERR-CONF-007`（由调用方按风险等级 fail-closed 或降为 `lead-attested`）；
+  - 成功后插件分配 `CONF-NNN` + 一次性 `confirmationId`，写 `source:"plugin-ask"`、`trustLevel:"host-ui-answered"`、`answeredAt`、`sessionID`、`callId`、`questionDigest`、`stateDigest`、`nonce`、`policyVersion`、`expiresAt`、`identityVerified:false`；push `state.confirmations`；
+- `consumeConfirmation(state, confirmationId, input: { kind, target, expectedQuestionDigest?, expectedStateDigest? }): ConfirmationRecord`：记录存在、未使用、未过期、`questionDigest`/`stateDigest`/`nonce`/`policyVersion`/target 与当前一致；通过后写 `usedAt`/`consumedBy` 并返回；否则 `ERR-CONF-002`/`ERR-CONF-005`；
+- `createLeadAttestedConfirmation(state, input: { kind, target, answer, confirmedBy, note?, highRisk? }): ConfirmationRecord`：`source:"lead-recorded"`、`trustLevel:"lead-attested"`；`confirmedBy` 非占位（缺/占位 `ERR-CONF-006`）；`highRisk` 动作/接受项在 `requireHost` 或高风险 fail-closed 规则下拒绝（`ERR-CONF-003`/`ERR-CONF-004`），普通动作允许但显式 `lead-attested`；
+- `findCurrentConfirmation(state, kind, targetRef)`、`confirmationTrustLabel(record)`（返回“Host 中介 UI 回答（插件发起，身份未验证；confirmationId=…）”或“主控代录、非独立真人证明”）、`highRiskAcceptanceWithoutHost(state)`（给 GA/材料残余风险用）；
+- 输入校验：`lead-attested` 时 `confirmedBy`/`recordedBy` 必填；`plugin-ask` 时 `answeredAt`/`sessionID`/`callId` 必填；`confirmationId` 只由插件生成，任何客户端传入只作 `consumeConfirmation` 的引用校验。
 
-服务侧接线：
+服务侧接线（**确认在工具 `execute` 内发起；service 通过注入的 `bridge` + `{agent: exec.agent, signal: exec.signal, callId: exec.callId}` 调用 `ask`**）：
 
 | 动作 | 变化 |
 |---|---|
-| `req_scope_confirm`（`clarify.ts:155`） | 新输入 `confirmationId?`；在锁内创建/绑定 `ConfirmationRecord(kind:"scope", target:{type:"scope", ref: id})`，写 `state.scope.confirmationId`/`confirmationSource`；`confirmedBy` 仍接受输入但 v2 必须非占位；`scope-baseline.json`/`state` 记录信任档位；返回文案注明信任档位 |
-| `req_escalate(resolve)`（`ga.ts:197`） | 新输入 `confirmationId?`、`confirmedBy?`；按 `acceptedItems` 分类高风险；Host 可用且含高风险项时要求 `confirmationId`（`ERR-CONF-003`）；创建 `ConfirmationRecord(kind:"escalation", target:{type:"escalation", ref: escalation.id})`；写 `Escalation.confirmationId?/confirmationSource?/confirmedBy?/highRisk?`；旧 state 无这些字段按 legacy 解释 |
-| `req_question(answer)`（`clarify.ts:102`） | 写 `Question` 回答历史；记录/引用 `ConfirmationRecord(kind:"question-answer", target:{type:"question", ref: Q-id})`；技术栈等结构化问题绑定 `optionId` |
-| `req_create(hotfix)` / `req_dev_start` | 热修授权：`hotfix-note` 的授权节 + `ConfirmationRecord(kind:"hotfix-authorization", target:{type:"hotfix", ref: id})` 或 resolved ESC 的 `acceptedItems` 精确含 `hotfix:<id>`；`req_dev_start` 调用 `hotfixEntryBlockers`（§4.7） |
-| `req_defect(verify/reject)` | blocker/争议缺陷第二判断：要求 resolved ESC 的 `acceptedItems` 精确含 `defect:<id>` 或 `defect:<id>:verify|reject`（§4.8） |
-| `req_escalate(resolve)` 用于策略降档 | `acceptedItems` 含 `policy:<...>`：创建 `ConfirmationRecord(kind:"policy")`，高风险分类命中 |
-| 评审材料/GA 文档 | `acceptedEscalationsSection`（`review-input.ts:303-321`）增加“来源/信任档位/confirmationId 摘要”列；GA 新增「未独立验证的高风险接受」节（§4.4） |
+| `req_scope_confirm`（`clarify.ts:155`） | 高风险动作：先 `askAndRecordConfirmation(kind:"scope", target:{type:"scope", ref: id}, 问题=需求ID/范围摘要/state 版本/hash/nonce/Approve-Reject)`；成功后绑定 `state.scope.confirmationId`/`confirmationSource`/`confirmationTrust`；`userQuestions` 不可用/无 answerer/非 live root → fail-closed（`ERR-CONF-007`/`ERR-CONF-003`）；`requireHost=true` 时强制 `plugin-ask`（`ERR-CONF-004`）；可选输入 `confirmationId?` 只可引用既有未用插件记录（校验 `ERR-CONF-002`），不采信自填 `confirmedBy` 作为凭据；`scope-baseline.json`/`state` 记录信任档位；返回文案注明信任档位 |
+| `req_escalate(resolve)`（`ga.ts:197`） | 真人裁决/豁免=高风险动作：`acceptedItems` 分类高风险；调用 `askAndRecordConfirmation(kind:"escalation", target:{type:"escalation", ref: escalation.id}, 问题=acceptedItems 摘要/decision 摘要/state 版本/nonce/Approve-Reject)`；成功创建记录并写 `Escalation.confirmationId?/confirmationSource?/confirmationTrust?/confirmedBy?/highRisk?`；无 UI 能力 → fail-closed（`ERR-CONF-003`/`ERR-CONF-007`）；旧 state 无这些字段按 legacy 解释（不得宣称真人确认） |
+| `req_question(answer)`（`clarify.ts:102`） | 写 `Question` 回答历史；普通问题回答可 `plugin-ask`（若 UI 可用且 lead 触发 ask，答案取 UI 返回）或 `lead-attested` 兜底（仅普通问题，显式 `source:"lead-recorded"`/`trustLevel:"lead-attested"`）；技术栈等结构化问题绑定 `optionId`；记录/引用 `ConfirmationRecord(kind:"question-answer", target:{type:"question", ref: Q-id})` |
+| `req_create(hotfix)` / `req_dev_start` | 热修授权=高风险动作：`ConfirmationRecord(kind:"hotfix-authorization", target:{type:"hotfix", ref: id}, source:"plugin-ask")`（插件 `ask` 确认）或 resolved ESC 的 `acceptedItems` 精确含 `hotfix:<id>`（其 ESC 裁决须按 J2 走 `plugin-ask`）；无 UI 能力 → fail-closed（`ERR-CONF-003`/`ERR-CONF-007`）；`hotfix-note` 授权节引用 `confirmationId`/ESC；`req_dev_start` 调用 `hotfixEntryBlockers`（§4.7） |
+| `req_defect(verify/reject)` | blocker/争议缺陷第二判断：高风险动作，要求 resolved ESC 的 `acceptedItems` 精确含 `defect:<id>` 或 `defect:<id>:verify|reject`（ESC 裁决走 `plugin-ask`）或 `ConfirmationRecord(kind:"defect-second-judgment", source:"plugin-ask")`；无 UI 能力 → fail-closed（§4.8） |
+| `req_escalate(resolve)` 用于策略降档 | `acceptedItems` 含 `policy:<...>`：创建 `ConfirmationRecord(kind:"policy", source:"plugin-ask")`（高风险动作；插件 `ask` 确认），无 UI 能力 → fail-closed |
+| 评审材料/GA 文档 | `acceptedEscalationsSection`（`review-input.ts:303-321`）增加“来源/信任档位/confirmationId 摘要/确认人（身份未验证）”列；GA 新增「未独立验证的高风险接受」节（§4.4） |
 
 ### 3.2 Question v2 与问题修订（`src/question-model.ts`）
 
@@ -332,10 +371,10 @@ export interface QuestionOption {
 export interface QuestionAnswer {
   answer: string;
   answeredAt: string;
-  answeredBy: string;        // 确认人；lead-recorded 时为主控代录值
+  answeredBy: string;        // 确认人；lead-recorded 时为主控代录值；plugin-ask 时为 UI 回答（身份未验证）
   recordedBy: string;        // actor
-  source: "host-ask" | "lead-recorded";
-  confirmationId?: string;   // CONF-NNN
+  source: "plugin-ask" | "lead-recorded";
+  confirmationId?: string;   // 插件签发的一次性确认 ID（plugin-ask 时对应 ConfirmationRecord）
   questionRevision: number;  // 回答时的问题版本
   optionId?: string;         // 结构化选项（技术栈等固定问题必填，须存在于 options）
 }
@@ -370,8 +409,8 @@ export interface Question {
 
 `src/question-model.ts` 导出（≤220 行，仅依赖 types/util）：
 
-- `appendAnswer(state, question, input: { answer, answeredBy, recordedBy, optionId?, confirmationId?, source, hostVerifiedAt? })`：保留旧历史，push 新 `QuestionAnswer`，更新投影字段；若 `optionId` 给出必须存在于 `options`；返回新记录；`state.questionsRevision++`；若问题已回答且此前有 `disposition`，清空 disposition 并要求重新处置（`ERR-CLAR-050` 在冻结门禁触发）。
-- `disposeQuestion(state, questionId, input: { disposition, refs?, note?, by, confirmed? })`：`incorporated` 需 `refs` 非空且每个 ref 在澄清件中存在对应 REQ/小节（由 packet 构建校验）；`no-impact` 需 `note` 非占位（≥10 字符具体理由）且 v2 需确认记录（Host 或 `lead-attested` 且带 `confirmedBy`/时间，记在 `ConfirmationRecord(kind:"question-answer")` 或字段 `dispositionBy/At`）；`superseded` 需 `note` 指出替代问题 `Q-xxx` 且替代问题已存在；`state.questionsRevision++`。
+- `appendAnswer(state, question, input: { answer, answeredBy, recordedBy, optionId?, confirmationId?, source: "plugin-ask"|"lead-recorded", answeredViaAt? })`：保留旧历史，push 新 `QuestionAnswer`，更新投影字段；若 `optionId` 给出必须存在于 `options`；返回新记录；`state.questionsRevision++`；若问题已回答且此前有 `disposition`，清空 disposition 并要求重新处置（`ERR-CLAR-050` 在冻结门禁触发）；`source==="plugin-ask"` 时须引用有效 `ConfirmationRecord`（`consumeConfirmation` 校验）并写 `answeredBy` 为 UI 回答（身份未验证），不采信客户端自填 `answer` 代替 ask 结果。
+- `disposeQuestion(state, questionId, input: { disposition, refs?, note?, by, confirmed? })`：`incorporated` 需 `refs` 非空且每个 ref 在澄清件中存在对应 REQ/小节（由 packet 构建校验）；`no-impact` 需 `note` 非占位（≥10 字符具体理由）且 v2 需确认记录（普通动作可由插件 `ask` 取得 `host-ui-answered`，或 `lead-attested` 且带 `confirmedBy`/时间；记在 `ConfirmationRecord(kind:"question-answer")` 或字段 `dispositionBy/At`）；`superseded` 需 `note` 指出替代问题 `Q-xxx` 且替代问题已存在；`state.questionsRevision++`。
 - `validateQuestionsModel(state)`：检查 id 唯一、`answerHistory` 非空时最新项等于投影、`optionId` 合法（`ERR-CLAR-052/053`）；`pendingQuestionChanges(state)` 返回冻结后发生变化且未处置的问题 ID（用于 K1 失效）。
 - `questionRevisionOf(state)`。
 
@@ -603,8 +642,8 @@ export interface RequirementState {
 | 模块 | 职责 | 行数目标 | 依赖方向 |
 |---|---|---|---|
 | `src/workflow-version.ts`（新） | `workflowVersionOf`/`isWorkflowV2`/降档授权判定辅助 | ≤80 | types |
-| `src/host-confirmation.ts`（新） | Host 确认能力探测/适配接口/find 校验窗口 | ≤140 | types |
-| `src/confirmations.ts`（新） | 确认记录创建/高风险分类/信任标签/查找 | ≤220 | types/util/host-confirmation |
+| `src/host-confirmation.ts`（新） | Host `userQuestions` 桥（`probe`/`ask` 阻塞式 UI 问答；live root 校验/错误透传；无 find/verify API） | ≤140 | types |
+| `src/confirmations.ts`（新） | 确认记录创建（`askAndRecordConfirmation`/`createLeadAttestedConfirmation`）/一次性 `confirmationId` 签发与消费校验/高风险分类/信任标签/查找 | ≤220 | types/util/host-confirmation |
 | `src/question-model.ts`（新） | Question v2 校验/回答追加/处置/修订计算 | ≤220 | types/util |
 | `src/clarification-packet.ts`（新） | packet 编译/hash（含 semanticHash）/版本/当前性校验/落盘 | ≤320 | types/util/question-model/表解析/packet-change |
 | `src/packet-change.ts`（新，K11 修订） | packet 语义模型构建、字段级语义 diff、`PacketChangeClass`/语义域/受影响域、`PacketChangeAssessment`（引用 OPT-01 semantic 模型、design-registry 结构化条目；不读作者自报） | ≤260 | types/util/OPT-01 语义 helper/design-registry/change-impact |
@@ -803,19 +842,29 @@ export function assertFactsBoundToCurrentArtifacts(facts: ApplicabilityFacts, st
 
 ### 4.2 J2 + J3 + K5 + K8（TODO 66）真人确认链、问题模型与来源绑定
 
-#### 4.2.1 J2 真人确认链与信任边界（模型见 §3.1）
+#### 4.2.1 J2 真人确认链与信任边界（模型见 §3.1；依据 `host-capability-probe.md` 修订）
 
-- 新增/修改见 §3.1 表；`req_scope_confirm`、`req_escalate(resolve)`、`req_question(answer/dispose)`、热修授权、缺陷第二判断、策略降档全部落 `ConfirmationRecord`。
-- `state.scope` 增加 `confirmationId?`、`confirmationSource?: "host-ask"|"lead-recorded"`；`Escalation` 增加 `confirmationId?`、`confirmationSource?`、`confirmedBy?`、`highRisk?: boolean`。
-- `req_scope_confirm` 返回与 `scope-baseline.json` 记录信任标签；若 `host-ask`，`confirmedBy` 取 Host 记录；否则标明“主控代录、非独立真人证明”。
-- 高风险接受（`policy:`/`smoke:browser`/`scope:`/`file:`/`risk:`/`defect:`/`hotfix:`）：Host 可用时必须 `confirmationId`；不可用时 `lead-attested` + `highRisk: true` + `note`，并在 GA 文档「未独立验证的高风险接受项」与评审材料「已接受的升级与豁免」中额外标注。
-- 展示：`review-input.ts:303-321` 的 `acceptedEscalationsSection` 增加“来源/信任档位/confirmationId（截断）/确认人”列与脚注；`ga.ts` 的 `acceptedEscalationLines` 同步；`common.ts` `statusText` 的范围确认行显示信任档位；`scope-baseline.json` 同步。
-- **折中与边界**：Host 暂无 `ask_user_question` 凭证能力时，本设计不会伪造身份验证；`lead-attested` 仍是“主控代录”。高风险项在 Host 不可用时的唯一硬要求是“显式来源标注 + note + 进入 GA 残余风险”，不阻断正常流程；operator 可配置 `confirmations.requireHost=true` 使高风险/降档/热修在无 Host 能力时直接失败（`ERR-CONF-004`），但这属于部署选择，默认不启用，避免无 Host 能力的环境完全不可用。`leadSessionID` 只保留 `assertLeadSession` 路由约束（`driveAction(bind)` 可接管会话），**不**作为真人授权凭证；README/SPEC 信任边界节（OPT-12 已规划位置）补一句“会话归属≠提出人确认”。
+- **确认请求由插件工具发起（真实 UI 问答）**：`req_scope_confirm`、`req_escalate(resolve)`、`req_question(answer)`、热修授权、缺陷第二判断、策略降档等确认类工具在 `execute(args, exec)` 内取 `ctx.get('userQuestions')`，调用 `ask({questions, agent: exec.agent, signal: exec.signal, wait:{callId: exec.callId}})`（阻塞式）。问题由插件从**可信 state** 确定性生成：需求 ID、待确认项/动作摘要、state 版本与 digest（`questionsRevision`/`scope`/`escalation`/`hotfix` 状态摘要）、一次性 `nonce`、明确的 `Approve`/`Reject` 标签（可附自定义理由）；答案由 UI 直接返回插件代码，**不经过 lead 模型**。`ask` 只接受精确的 live **root** Agent；子代理 origin 被 `DELEGATED_CALLER` 拒绝；headless/无 answerer 返回 `NO_PROVIDER`。
+- **插件签发一次性 confirmationId 与完整记录**：`ask` 返回后插件在 `state.confirmations` 创建 `ConfirmationRecord`（`id:CONF-NNN` + 插件签发的一次性 `confirmationId`；`requirementId`、`kind`、`target/action`、`questionDigest`、`stateDigest`、`nonce`、`answer`、`answeredAt`、`sessionID`、`callId`、`policyVersion`、`expiresAt`、`identityVerified:false`、`trustLevel:"host-ui-answered"`、`source:"plugin-ask"`）；消费时校验记录存在、`confirmationId` 未用、未过期、`questionDigest`/`stateDigest`/`nonce`/`policyVersion`/target 与当前一致（`consumeConfirmation`，否则 `ERR-CONF-002`/`ERR-CONF-005`）。`state.scope` 增加 `confirmationId?`、`confirmationSource?: "plugin-ask"|"lead-recorded"`、`confirmationTrust?: "host-ui-answered"|"lead-attested"`；`Escalation` 增加 `confirmationId?`、`confirmationSource?`、`confirmationTrust?`、`confirmedBy?`、`highRisk?: boolean`；`Defect.secondJudgment`、`hotfix-note` 引用同一 `confirmationId`。
+- **lead 模型不得/无法代填**：问题文本/选项由插件生成，`confirmationId` 只在 `ask` 返回后由插件签发；答案只取 UI 返回值（`answers[].selected/custom`），工具输入中的 `answer`/`decision`/`confirmedBy` 不作为强确认依据。客户端传入的 `confirmationId` 只能引用既有插件签发且未用的记录，自填/伪造/篡改摘要一律 `ERR-CONF-002`。`ask_user_question` 工具本身没有 `confirmationId`/`answerId`/签名，本设计不依赖它出具凭证。
+- **失败封闭矩阵**（`userQuestions` 缺失/无 answerer/非 live root/`ask` 抛错或超时 → `ERR-CONF-007`）：
+
+| 场景 | 默认（`requireHost=false`） | `requireHost=true` |
+|---|---|---|
+| 高风险动作（范围确认、真人裁决/豁免、热修授权、策略降档、缺陷第二判断；及含 `policy:`/`smoke:browser`/`scope:`/`file:`/`risk:`/`defect:`/`hotfix:` 的接受项） | 必须 `plugin-ask` + `ConfirmationRecord`；无 UI 能力 → **fail-closed**（`ERR-CONF-003`/`ERR-CONF-007`），不允许 lead-attested 冒充 | **fail-closed**（`ERR-CONF-004`/`ERR-CONF-007`） |
+| 普通动作（普通问题回答、技术栈确认、非高风险备注确认） | 可 `plugin-ask`；无 UI 能力时可 `lead-attested` 兜底，记录显式 `source:"lead-recorded"`、`trustLevel:"lead-attested"`，展示“主控代录、非独立真人证明” | 必须 `plugin-ask`；无 UI 能力 → `ERR-CONF-004`/`ERR-CONF-001` |
+| 历史/已存在的 `lead-attested` 高风险项 | 保留但标注 `highRisk:true`+`trustLevel:"lead-attested"`；不得改写为强确认，进入 GA「未独立验证的高风险接受项」/残余风险；后续新动作必须走 `plugin-ask` | 同样按残余风险列出，且新增高风险动作 fail-closed |
+
+- **展示与审计**：`review-input.ts:303-321` 的 `acceptedEscalationsSection` 增加“来源/信任档位/`confirmationId`（截断）/确认人（身份未验证）”列与脚注（`host-ui-answered` 标注“Host 中介 UI 回答、不验证回答者身份”；`lead-attested` 标注“主控代录、非独立真人证明”）；`ga.ts` 的 `acceptedEscalationLines` 同步；GA 文档新增「未独立验证的高风险接受项」节（§4.4）；`common.ts` `statusText` 的范围确认行显示信任档位；`scope-baseline.json` 同步。可选审计 hook：`ctx.on('tools/result')` / `ctx.on('session/event')` / 包装 `user-questions/request` 只作观察审计，**不作为**信任来源（阻塞式回答没有单独 answer 事件/投影）。
+- **边界与折中**：`host-ui-answered` 只证明“插件经 Host 向当前 Session 的已连接 UI 发问并拿到回答”，**不证明**回答者是否需求提出人本人（Host 无身份认证）、不证明“屏幕对面是人”；文档与展示不得写“真人已确认/身份已验证”。`leadSessionID` 只保留 `assertLeadSession` 路由约束（`driveAction(bind)` 可接管会话），**不**作为真人授权凭证；README/SPEC 信任边界节（OPT-12 已规划位置）补一句“会话归属≠提出人确认”“Host 中介 UI 回答≠提出人身份证明”。`dsh-user-approval` 只表达 allowed-once/rejected 权限语义且需要 open turn/`never` 策略会直接拒绝，不用作通用确认链。
+- **与 I5 隔离 assignment 的一致性**：`design-isolation` 隔离 assignment 中 `ask_user_question` 被 `restrict` 屏蔽，`req_question`/`req_escalate`/`req_scope_confirm` 被 `guard` 拒绝，且子代理 origin 会被 `ask` 拒绝；**隔离测试设计不发起真人确认/提问**。如需真人确认，由主控（live root Agent）用确认工具发起 `ask` 并把结果/材料投递给隔离 assignment（见 `docs/2026-12-18-test-design-isolation-design.md` §3.1.2/§3.1.4）。
+- **与 J3/K5/K8 的来源绑定**：技术栈确认（J3）的 `ConfirmationRecord` 可为 `plugin-ask`（若 lead 经 UI 问答）或普通动作的 `lead-attested` 兜底，至少一条确认记录且 `confirmedBy`/opts 一致（`ERR-CLAR-041/042`）；问题回答历史（K5）`QuestionAnswer.source` 为 `plugin-ask`|`lead-recorded` 并引用 `confirmationId`；验收来源凭证（K8）可引用 `CONF-NNN`/`confirmationId`；K3 重冻结条件的确认记录同样带信任档位。
+- **最小 Host 接口（未来增强，非前置）**：若 Host 在 `userQuestions.ask` 返回 Host 签发 `confirmationId`/`answerId`、把问答持久化为 session 事件或提供 verify API、并支持用户主体认证，可替换插件自签发/自校验实现；当前不依赖、不假装存在。
 
 #### 4.2.2 J3 技术栈确认校验与简易模式补问路径
 
 - `validateClarification(markdown, denylist?, options?: { state?: RequirementState; workflowVersion?: number })`、`validateSimpleDesign(markdown, state?)`：`checkTechStackConfirmation(markdown, out, ctx)`：
-  - v2：必须存在技术栈章节（`技术栈与运行环境`/`技术栈`），章节内必须有结构化行/字段：`确认人：<非占位>`、`确认时间：<YYYY-MM-DD 或 ISO>`、`确认问题：Q-NNN`（Q 必须存在、`status==="answered"`、`kind` 为 `tech-stack`/文本含技术栈）、`确认项：<optionId 或选项文本>`；若 `state` 中有 `ConfirmationRecord`（kind `tech-stack`/`question-answer`，`questionId` 匹配）则校验 `confirmedBy` 与之一致，至少需一条确认记录（`lead-attested` 也可）→ 缺失/字段不全 `ERR-CLAR-041`；Q 不存在/未答/确认不匹配/伪造 confirmationId → `ERR-CLAR-042`；整章缺失或未记录确认 → `ERR-CLAR-040`（v2 error）。
+  - v2：必须存在技术栈章节（`技术栈与运行环境`/`技术栈`），章节内必须有结构化行/字段：`确认人：<非占位>`、`确认时间：<YYYY-MM-DD 或 ISO>`、`确认问题：Q-NNN`（Q 必须存在、`status==="answered"`、`kind` 为 `tech-stack`/文本含技术栈）、`确认项：<optionId 或选项文本>`；若 `state` 中有 `ConfirmationRecord`（kind `tech-stack`/`question-answer`，`questionId` 匹配）则校验 `confirmedBy` 与之一致，至少需一条确认记录（`lead-attested` 也可）→ 缺失/字段不全 `ERR-CLAR-041`；Q 不存在/未答/确认不匹配/`confirmationId` 非插件签发或未用/摘要或 state 版本不匹配 → `ERR-CLAR-042`；整章缺失或未记录确认 → `ERR-CLAR-040`（v2 error）。
   - legacy：保留 warning（缺技术栈/无确认记录），但修正“只扫‘确认’二字”的缺陷：确认记录改为检测 `确认人`+`确认时间` 或 `Q-NNN` 结构（legacy 缺仍 warning，输出文案保持兼容或仅细化）。
   - 简易模式：`validateSimpleDesign` 的 §1.1 按同一规则校验（当前 `validation.ts:2101` 仅 warning）；模板 §1.1 增加 `确认问题：Q-NNN`、`确认时间`、`确认项`。
 - 模板同步：`clarification` 的「技术栈与运行环境（需求提出人确认）」章节与 `simple-design` §1.1 增加字段行与示例；`common.ts` clarifier 指令（`496`）与 designer 指令（`503-507`）同步“必须引用 Q 与确认记录”。
@@ -830,7 +879,7 @@ export function assertFactsBoundToCurrentArtifacts(facts: ApplicabilityFacts, st
 - `req_question` 三动作与字段、`question-model.ts` 规则、持久 ID 与历史追加见 §3.2。
 - `qaMarkdown`（`common.ts:579`）扩展为展示 `revision`、状态、最新回答与处置（历史在 `qa.md` 追加“回答历史”或由 packet/审计展示，旧列保留兼容）。
 - `Question` 回答再次提交：追加 `answerHistory` 新项、更新投影；旧答案仍保留可审计（K12 场景 5）。`ambiguous` 检查（`clarify.ts:119`）保留，针对最新回答。
-- 迁移：旧 state 的 `Question` 无 `answerHistory` 时由 `normalizeState` 用 `answer/answeredAt` 合成一条 `lead-recorded` 历史（`answeredBy` 取 `state.proposer` 或 `""`，不伪造 Host 凭证）；`revision` 默认 1；`disposition` 缺失按“未处置”处理（legacy 需求不强制，v2 需求冻结前要求）。
+- 迁移：旧 state 的 `Question` 无 `answerHistory` 时由 `normalizeState` 用 `answer/answeredAt` 合成一条 `lead-recorded` 历史（`answeredBy` 取 `state.proposer` 或 `""`，不伪造 `plugin-ask` 凭证/`confirmationId`）；`revision` 默认 1；`disposition` 缺失按“未处置”处理（legacy 需求不强制，v2 需求冻结前要求）。
 - 测试（`test/question-model.test.mjs`）：选项/推荐/optionId 校验；回答 A→B 历史保留两次与回答人/确认凭证；`questionsRevision` 每次变更递增；`disposition` 合法/非法（incorporated 缺 refs、no-impact 缺理由、superseded 无替代）→ `ERR-CLAR-051`；选项非法 → `ERR-CLAR-052`；旧 state 无历史合成与损坏历史 → `ERR-CLAR-053`；`qa.md` 展示与 `nextQuestionId` 不复用（结合 CR 场景）。
 
 #### 4.2.4 K8 验收口径与技术栈确认绑定来源
@@ -969,20 +1018,20 @@ export interface GaAnalysis {
    - `## 2. 根因假设`（至少一条可验证假设）
    - `## 3. 影响范围`（受影响功能/用户/风险）
    - `## 4. 复现用例与验证`（复现 TC-ID 或复现步骤与预期；后续 targeted/全局验证引用）
-   - `## 5. 热修授权`（`确认人`/`确认时间`/`确认问题 Q-NNN` 或 `confirmationId`/ESC-xxx；`acceptedItems` 精确含 `hotfix:<id>`；标注来源 `Host 记录`/`主控代录`）
+   - `## 5. 热修授权`（`确认人`/`确认时间`/`确认问题 Q-NNN` 或 `confirmationId`（插件签发的一次性确认 ID）/ESC-xxx；`acceptedItems` 精确含 `hotfix:<id>`；标注来源 `Host 中介 UI 回答（插件发起，身份未验证）`/`主控代录`；无 UI 能力时 fail-closed）
    - `## 6. 回滚策略`（回滚条件/步骤/数据影响）
    - `## 7. 验证策略`（最小的 targeted/回归/构建验证与证据要求；不要求完整 14 角度/NFR 表）
    `validateHotfixNote(markdown, options?: { state?; v2? })`：检查 7 节存在且正文非占位（≥一定长度/关键字段），v2 下缺任一节/占位/授权字段缺 → error `ERR-HOT-001`；legacy 旧模板 5 节仍可解析（若 `hotfix-note` 已存在且 legacy 仅 warning）。`validateArtifact(hotfix-note)` 传 state。
 3. 授权与门禁 `src/hotfix.ts` `hotfixEntryBlockers(state)`：
    - 要求 `hotfix-note` 已在 `state.artifacts` 激活且通过校验（未提交/校验失败 → `ERR-HOT-001`）；
-   - 授权：热修任务中需有 `ConfirmationRecord(kind:"hotfix-authorization", target:{type:"hotfix", ref: state.id})` **或** resolved ESC 的 `acceptedItems` 精确含 `hotfix:<id>`（`escalationAcceptsText` 精确匹配沿用 TODO 35 统一接受器）；缺失 → `ERR-HOT-001`；
+   - 授权：热修任务中需有 `ConfirmationRecord(kind:"hotfix-authorization", target:{type:"hotfix", ref: state.id}, source:"plugin-ask")`（插件发起 UI 确认，`trustLevel:"host-ui-answered"`）**或** resolved ESC 的 `acceptedItems` 精确含 `hotfix:<id>`（该 ESC 裁决按 J2 走 `plugin-ask`；`escalationAcceptsText` 精确匹配沿用 TODO 35 统一接受器）；缺失 → `ERR-HOT-001`；`userQuestions` 不可用/无 answerer/非 live root → fail-closed（`ERR-CONF-003`/`ERR-CONF-007`），不降为 lead-attested；
    - `dev.ts` `startDevelopment`：在运行基线命令前调用 `hotfixEntryBlockers(state)`（热修时），失败直接抛错且**不执行基线**、不设置 `developmentStartedAt`；`assertStage` 等保持。
    - `hotfix-note` 提交：`allowedArtifacts("development")` 保持含 `hotfix-note`；要求 `req_dev_start` 前已提交（开发阶段作者 `req-developer` 提交；`req_artifact` 允许在 `development` 提交 `hotfix-note`、`dev-report`、`agents-guide`）；`hotfix-note` 提交后 `dev-report` 仍必需。
 4. `gates.ts` development：热修不要求 clarification/design 交付件（现状已如此）；`code_review` 之后流程同普通，`testing → ga_analysis → ga`；`ga` 交付前 `canAdvance` 已覆盖 `ga_analysis`。
 5. `index.js`/`common.ts`/`roles.js`/`README`/`SPEC`：`req_create` 描述、热修 brief（`development` 简报说明先提交 hotfix-note 与授权再 `req_dev_start`；`common.ts` developer 指令补热修入口要求）、`hotfix` 不再提示“后续补两阶段设计”；`docs/SPEC.md` 热修流程与状态机更新；检查项（`CHECKLISTS` 可新增或复用 `TS-19`/`TS-16` 说明，不强制新增编号；简报/角色文案同步最小入口要求）。
 6. `req_question`/澄清对热修不开放（stage=development），技术栈/角度等不强制（K9 轻量入口替代完整澄清）；`req_change` 在热修中仍可用（CR 走 simple? 热修模式不是 simple；`changeAction` 使用 `state.mode==="simple"` 判断，热修默认 standard → CR 后进入 clarifying，这与热修“绕过澄清”冲突：规定热修发起 CR 时仍回到 clarifying（补齐澄清后再回开发），或由产品确认；本设计取：热修 CR 按普通 standard 处理，回 clarifying，由主控/澄清角色补最小澄清，不保留热修快捷绕过；文档注明）。
 
-**测试**（新建 `test/hotfix-flow.test.mjs`）：完整热修状态图 `development→code_review→test_design→test_code_review→testing→ga_analysis→ga`（不再出现 design_p1/p2）；`testing` 时 `canAdvance` 目标为 `ga_analysis`（`ERR-HOT-002` 旧路径不复存在）；未提交 `hotfix-note`/缺授权/缺回滚/缺复现 TC 时 `req_dev_start` 被拒且不执行基线（`developmentStartedAt` 未设置）；有 Host 确认或 resolved ESC `hotfix:<id>` 且 hotfix-note 完整时 `req_dev_start` 成功；legacy 旧热修 state 仍可推进（无新字段按旧 5 节/无授权兼容，仅 warning 或明确迁移提示）；CR 在热修中的阶段语义按上述规则；模板/brief/persona/SPEC 断言。
+**测试**（新建 `test/hotfix-flow.test.mjs`）：完整热修状态图 `development→code_review→test_design→test_code_review→testing→ga_analysis→ga`（不再出现 design_p1/p2）；`testing` 时 `canAdvance` 目标为 `ga_analysis`（`ERR-HOT-002` 旧路径不复存在）；未提交 `hotfix-note`/缺授权/缺回滚/缺复现 TC 时 `req_dev_start` 被拒且不执行基线（`developmentStartedAt` 未设置）；有插件 UI 确认记录（`confirmationId` 校验通过）或 resolved ESC `hotfix:<id>` 且 hotfix-note 完整时 `req_dev_start` 成功；`userQuestions` 不可用/无 answerer/非 live root 时 fail-closed（`ERR-CONF-003`/`ERR-CONF-007`）；legacy 旧热修 state 仍可推进（无新字段按旧 5 节/无授权兼容，仅 warning 或明确迁移提示）；CR 在热修中的阶段语义按上述规则；模板/brief/persona/SPEC 断言。
 
 ### 4.8 J11（TODO 72）各角色执行细节
 
@@ -1013,9 +1062,9 @@ export interface GaAnalysis {
 
 - `types.ts` `Defect` 增加 `disputed?: { by: Role; at: string; note: string }`、`secondJudgment?: { kind: "human-acceptance" | "quality-review"; escalationId?: string; confirmationId?: string; by: string; at: string; note: string }`。
 - `dev.ts` `defectAction`：新增 `action: "dispute"`（仅 `req-developer`/`req-lead`，缺陷须处于 `fixed`/`open` 且非 `verified`/`rejected`；写 `disputed` 与备注、事件 `defect.dispute`）；`verify`/`reject`（仅 tester）：若 `defect.severity === "blocker"` 或 `defect.disputed`：
-  - 必须存在 resolved ESC 且 `acceptedItems` 精确包含 `defect:<id>`（或 `defect:<id>:verify` / `defect:<id>:reject`；复用统一接受器 TODO 35）；找到后写 `defect.secondJudgment`（含 `escalationId`/`confirmationId`/`note`/`at`）；缺失 → 抛 `ERR-DEF-020`；已有但格式非法/绑定错误 → `ERR-DEF-021`；
+  - 必须存在 resolved ESC 且 `acceptedItems` 精确包含 `defect:<id>`（或 `defect:<id>:verify` / `defect:<id>:reject`；复用统一接受器 TODO 35）；该 ESC 的裁决由主控（live root Agent）经插件 `ask` 取得 UI 回答并写入插件签发的 `confirmationId`（高风险动作，无 UI 能力 → fail-closed `ERR-CONF-003`/`ERR-CONF-007`；tester 通常为子代理/隔离会话，不自行发起 ask）；找到后写 `defect.secondJudgment`（含 `escalationId`/`confirmationId`（插件签发、未用/未过期/摘要匹配校验通过）/`note`/`at`）；缺失 → 抛 `ERR-DEF-020`；已有但格式非法/绑定错误 → `ERR-DEF-021`；
   - 非 blocker 且无争议：tester 自提自验仍允许（保持“开发外独立验证”口径，不强制第二判断）。
-- `index.js` `req_defect` schema 增加 `action:"dispute"`、`note`；`common.ts` tester 指令与 `roles.js` tester persona 同步“blocker/争议需提出人或质量评审第二判断，用 req_escalate resolve acceptedItems 含 defect:<id> 记录”；`gates.ts` testing 缺陷关闭检查保持（verified/rejected）。
+- `index.js` `req_defect` schema 增加 `action:"dispute"`、`note`；`common.ts` tester 指令与 `roles.js` tester persona 同步“blocker/争议需提出人或质量评审第二判断，由主控用 req_escalate resolve acceptedItems 含 defect:<id> 记录（插件发起 UI 问答，confirmationId 由插件签发；tester 不自行发起 ask）”；`gates.ts` testing 缺陷关闭检查保持（verified/rejected）。
 - 测试（扩展 `test/defect-regression-layering.test.mjs` 或新建 `test/defect-second-judgment.test.mjs`）：blocker 缺陷无第二判断 `verify`/`reject` 拒绝 `ERR-DEF-020`；有 resolved ESC 精确接受 `defect:<id>` 通过；不相关 acceptedItems 不通过；developer `dispute` 后非 blocker 也需第二判断；普通非 blocker 无争议 tester 可自验；非法争议/绑定错误 `ERR-DEF-021`。
 
 #### 4.8.4 其余角色
@@ -1074,7 +1123,7 @@ export interface GaAnalysis {
     * **`semantic`**：语义模型任一字段值变化（含 REQ 描述/验收标准/优先级、验收语义四项、范围/不做项、约束、NFR 16 类行/零适用/优先级/指标、技术栈、可行性/条件、问题/回答/处置、契约/UI 条目、designInput、unresolved、openChangeRequest）→ `changeClass:"semantic"`；`domains` 为受影响域集合（一个变更可多域）；`changedPaths`/`affectedReqIds`/`affectedItemIds` 给出可解析的最小集；
     * 语义变化但无法唯一归类 → `domains:["other"]`、`impactClass:"conservative-full"`、`ambiguous:true`；
     * 结构化语义模型缺失/解析失败/legacy 无模型 → **不能判 wording**：`changeClass:"semantic"`、`impactClass:"conservative-full"`、`modelSource:"legacy-unavailable"`、`ambiguous:true` 并告警（v2 直接 `ERR-CLAR-065`；旧文档走保守旧规则并显式告警，不得静默）；
-    * **歧义/不确定一律升级为 semantic；AI/作者不得自行降级**；只有评审人/真人可通过结构化确认（`ConfirmationRecord` 或 resolved ESC 的 `acceptedItems` 精确包含 `packet-change:wording:<assessmentId>`）把**具体项**确认为 wording-format，记录 `confirmedDowngrade{by, role, confirmationId?, at, reason}`；确认后仍保留原始语义 diff 与人工确认记录供审计；未确认前按 semantic 执行失效。
+    * **歧义/不确定一律升级为 semantic；AI/作者不得自行降级**；只有评审人/真人可通过结构化确认（`ConfirmationRecord`，真人确认须由主控经插件发起的 UI 问答 `plugin-ask` 取得、`confirmationId` 由插件签发；或 resolved ESC 的 `acceptedItems` 精确包含 `packet-change:wording:<assessmentId>`，该 ESC 裁决同样经 `plugin-ask`）把**具体项**确认为 wording-format，记录 `confirmedDowngrade{by, role, confirmationId?, trustLevel?, at, reason}`；确认后仍保留原始语义 diff 与人工确认记录供审计；未确认前按 semantic 执行失效。
 - 语义域（`PacketChangeDomain`，§3.3）：`req-acceptance`、`acceptance-semantics`、`scope`、`constraints`、`nfr-applicability`、`tech-stack`、`feasibility`、`questions`、`contracts`、`design-input`、`other`。分类只依赖上述结构化 diff，**不读取** `req_change.impact` 自报、作者说明、评审意见自由文本或正文关键词；**不只比 hash**（`packetHash` 变化不等于 semantic，`semanticHash` 才是判定依据之一）。
 - 与 CR 的自报 `impact`：
   - `req_change`/`req_artifact`/`clarification` 的输入 `impact: "wording"` 仅为“作者/主控预期”；实际分类由插件计算。若自报 wording 而结构化 diff 为 semantic → **自动升级**为 semantic（`effectiveImpact:"semantic"`；`reported` 记录；`ERR-CLAR-066`；触发 CR 重新评估/重新冻结/受影响域失效），不得按自报 wording 放行；若自报 scope 而实际为某语义域 → 仍按实际域失效（scope 的保守并集不被低估）；只有人工确认（上条）才能把某个具体项降为 wording-format，且不得改变“组成字段变化 → 新 packetVersion”的事实。
@@ -1256,13 +1305,13 @@ export interface ClarificationQualityMetrics {
 
 | 模板/章节 | 改动 | 对应条目 |
 |---|---|---|
-| `clarification`「技术栈与运行环境」 | 增加 `确认问题：Q-NNN`、`确认人`、`确认时间`、`确认项`/`confirmationId` 字段与示例；说明“未记录不得进入设计” | J3/K8 |
+| `clarification`「技术栈与运行环境」 | 增加 `确认问题：Q-NNN`、`确认人`、`确认时间`、`确认项`/`confirmationId`（插件签发的一次性确认 ID，或注明“主控代录 lead-attested”）字段与示例；说明“未记录不得进入设计”“Host 中介 UI 回答不验证回答者身份” | J3/K8 |
 | `clarification`「验收口径语义」 | 增加 `来源（提出人/既有契约/评审接受）`、`来源凭证` 两列与填写示例 | K8 |
 | `clarification` §10 范围框定/§10.1 逐角度不做项 | 说明风险派生：相关维度展开、无关项一句理由；不再写“≥8/≥5”硬门槛（v2 校验为风险派生；legacy 旧提示保留或标注“旧规则”） | K10 |
 | `clarification` 澄清角度覆盖表 | 说明 14 行齐全、每行结论或“不适用：理由”（v2 error） | K6 |
 | `feasibility` | 增加 `结论枚举：feasible|conditional|not_feasible` 行；前置条件格式加完成标准；依据三项与风险应对表 | K7 |
 | `simple-design` §1.1/§12/§3 | 同技术栈确认字段、验收来源两列、风险派生说明、可行性枚举 | J3/K8/K7/K10 |
-| `hotfix-note` | 重写为 7 节（问题描述、根因假设、影响范围、复现用例与验证、热修授权、回滚策略、验证策略） | J10/K9 |
+| `hotfix-note` | 重写为 7 节（问题描述、根因假设、影响范围、复现用例与验证、热修授权（`confirmationId` 由插件签发/来源 `Host 中介 UI 回答` 或 `主控代录`）、回滚策略、验证策略） | J10/K9 |
 | `test-plan`/`test-report`/`dev-report` | 仅加“设计/澄清包版本（packetVersion/semanticHash）”与最近变更分类记录提示（不新增必需章节；通道由 v2 校验按 state 记录） | K11 |
 | 评审清单/简报/persona 文案 | 可 NA 项说明“适用性由插件按结构化事实（`ApplicabilityFacts`）派生，NA 须引用事实来源”；证据引用材料具体来源/行/ID；评审模板不提供“自报不适用”表单 | J1 |
 | `agents-guide` | 文末提供 `AGENTS_USER_START/END` 用户区占位说明 | J11 |
@@ -1277,9 +1326,9 @@ export interface ClarificationQualityMetrics {
 | 工具 | 新参数/描述 |
 |---|---|
 | `req_artifact` | `overwrite?: "merge"|"replace"`（仅 agents-guide；replace 需显式确认）；描述补 packet 绑定/AGENTS 冲突；**返回** `packetVersion`/`semanticHash`/`PacketChangeClass`/`domains`/`changedPaths`/`invalidated`/`textualChecks`（clarification/simple-design 提交）；不接受客户端自报变更分类 |
-| `req_question` | `action` 增加 `dispose`；`questions[]` 增加 `kind/options/recommendedOptionId/recommendedReason/semantic`；`dispose` 参数（`questionId/disposition/dispositionRefs/dispositionNote`）；`answers[]` 增加 `optionId/confirmationId/confirmedBy`；描述补简易模式设计人可 add、处置要求 |
-| `req_scope_confirm` | `confirmationId?`、`confirmedBy` 保持；描述补信任档位与 packet 生成（返回 packetVersion/packetHash/semanticHash/变更分类与受影响清单） |
-| `req_escalate` | `resolve` 增加 `confirmationId?`、`confirmedBy?`；描述补高风险分类与信任标注；用于人工确认 `packet-change:wording:<assessmentId>` 时记录结构化降级确认 |
+| `req_question` | `action` 增加 `dispose`；`questions[]` 增加 `kind/options/recommendedOptionId/recommendedReason/semantic`；`dispose` 参数（`questionId/disposition/dispositionRefs/dispositionNote`）；`answers[]` 增加 `optionId/confirmedBy`（`confirmedBy` 仅 `lead-attested` 时采信；`answer` 在 `plugin-ask` 时取 UI 返回，不取客户端自填）；描述补简易模式设计人可 add、处置要求、确认由插件发起 UI 问答 |
+| `req_scope_confirm` | 高风险动作：工具内由插件经 `ctx.get('userQuestions').ask` 发起阻塞式 UI 问答并签发一次性 `confirmationId`（记录写入 `ConfirmationRecord`）；`confirmedBy` 仅 `lead-attested` 时采信；描述补信任档位（`host-ui-answered`/`lead-attested`）与 packet 生成（返回 packetVersion/packetHash/semanticHash/变更分类与受影响清单）；无 UI 能力 → fail-closed（`ERR-CONF-003/007`），`requireHost` → `ERR-CONF-004` |
+| `req_escalate` | `resolve`：真人裁决/豁免=高风险动作，工具内由插件发起的 `ask` 取 UI 回答（问题含 acceptedItems/decision 摘要/state 版本/nonce/Approve-Reject），插件签发 `confirmationId`；`confirmedBy`/`confirmationId` 不可自填作为凭据；描述补高风险分类、信任标注、无 UI 能力 fail-closed；用于人工确认 `packet-change:wording:<assessmentId>` 时记录结构化降级确认 |
 | `req_review_submit` | checklist 项加 `naReason/applicabilityBasis`；顶层加 `counterEvidence`；描述补“NA 适用性由插件按结构化事实派生（`ApplicabilityFacts`）；可 NA 项须引用事实；批准要求 required 全 pass；证据引用材料来源/行/ID；高风险零发现需反证说明” |
 | `req_change` | 描述补 `impact` 只是自报预期；插件按结构化语义 diff 计算 `reportedImpact`/`effectiveImpact`/`PacketChangeClass`/`affectedDomains`/`resumeStage`；自报 wording 实为 semantic 自动升级；返回受影响最小集；不接受 AI 降级 |
 | `req_packet_diff`（新增可选，只读） | 作者预检：输入候选 `kind`/`content` 或当前活动 packet；返回同一 `classifyPacketChange` 的分类/`changedPaths`/受影响域/`invalidation` 预览与 legacy/歧义告警；不写盘/不改 state/不产事件；不改命令槽位 |
@@ -1290,18 +1339,18 @@ export interface ClarificationQualityMetrics {
 
 ### 5.4 角色（`roles.js` + `src/service/common.ts`）
 
-- `req-lead`：信任边界与确认记录、简易模式补问调度、`leadPresets` 说明、阶段预算说明、热修授权前置、缺陷第二判断升级路径；`req_change` 的 `impact` 只是自报，实际分类由插件计算（不得要求 AI 降级）；`packet-change:wording:<id>` 仅在真人裁决时记录。
+- `req-lead`：信任边界与确认记录（确认由插件工具调用 Host `userQuestions.ask` 向用户 UI 发起，lead 不能代填答案/签发 `confirmationId`；`host-ui-answered` 仅“Host 中介 UI 回答、身份未验证”，`lead-attested` 是主控代录；无 UI 能力时高风险动作 fail-closed，不伪造确认）、简易模式补问调度、`leadPresets` 说明、阶段预算说明、热修授权前置、缺陷第二判断升级路径（由 lead 作为 live root 发起 ask，测试者不自行发起）；`req_change` 的 `impact` 只是自报，实际分类由插件计算（不得要求 AI 降级）；`packet-change:wording:<id>` 仅在真人裁决时记录；隔离测试设计 assignment 不发起提问/确认，如需真人确认由 lead 完成后投递。
 - `req-clarifier`：技术栈问题必须结构化（2–4 候选+推荐+理由）、问题处置（incorporated/no-impact/superseded）与 Q&A 编译进澄清件、0 问题不做机械凑数、风险派生范围/角度覆盖、可行性严格枚举与条件完成标准、packet 冻结说明；提交前用 `req_packet_diff` 预检语义变化分类（纯措辞 vs 语义域）。
 - `req-designer-p1/p2`：只消费 `clarification-packet.json`（含版本/`semanticHash`）、验收来源/技术栈/可行性以 packet 为准、简易模式可直接 `req_question(add)`；设计变更需注意改的是语义域（按矩阵可能使下游重做）还是纯表述（audit-only）。
 - 评审角色（quality/reviewer-p1/reviewer-p2）：J1（required/NA 由结构化事实派生、证据引用、反证说明）、J6（材料版本变化会被拒收）、packet 版本/`semanticHash`/最近变更分类展示、NFR/H3 零适用按既有设计；J1 可 NA 项必须引用事实依据，不得凭正文关键词/自报“不涉及”批准。
 - `req-developer`：热修先交 hotfix-note 与授权；`AGENTS.md` 用户区/覆盖确认；`req_dev_start`/`req_verify` 分支要求；packet 版本记录；缺陷 dispute 路径。
-- `req-tester`：blocker/争议第二判断；空列表 GA 分析理由（analyst）；测试/报告记录 packet 版本。
+- `req-tester`：blocker/争议第二判断（由主控 live root Agent 经插件 `ask` 取得真人接受，tester 不自行发起 `ask`；隔离测试设计 assignment 不发起确认/提问）；空列表 GA 分析理由（analyst）；测试/报告记录 packet 版本。
 - `req-code-reviewer`：J1/J6 与 TODO 33 范围；`req-improvement-analyst`：J5/J6。
 - 所有 persona 范围文字（`CL-01..` 等）若 OPT-03 未落地则与 constants 同步；重跑 `scripts/gen-patch.mjs` 生成 `cordis.patch.yml`。
 
 ### 5.5 文档同步
 
-`README.md`（信任边界、热修流程、新工具参数、状态字段/兼容）、`docs/SPEC.md`（§澄清流程/状态字段/信任边界/热修状态机/评审清单/材料 digest/确认链/包版本/**语义变化分类与失效矩阵**/**J1 结构化适用性事实来源**）、`docs/MIGRATION.md`（workflowVersion/历史/计数器/损坏 state 处理/legacy 无结构化语义模型与适用性事实的保守行为）、`AGENTS.md` 模板（用户区标记说明）。不修改 `TODO.md`/`third-review-todo.md`（由另一人负责）。
+`README.md`（信任边界、热修流程、新工具参数、状态字段/兼容）、`docs/SPEC.md`（§澄清流程/状态字段/信任边界（Host 中介 UI 回答≠身份证明；`confirmationId` 由插件签发；无 UI 能力时高风险 fail-closed）/热修状态机/评审清单/材料 digest/确认链/包版本/**语义变化分类与失效矩阵**/**J1 结构化适用性事实来源**/与 I5 隔离 assignment 的关系）、`docs/MIGRATION.md`（workflowVersion/历史/计数器/损坏 state 处理/legacy 无结构化语义模型与适用性事实的保守行为/旧 `host-verified` 记录迁移为 `lead-attested` 且不宣称强身份）、`AGENTS.md` 模板（用户区标记说明）。不修改 `TODO.md`/`third-review-todo.md`（由另一人负责）。
 
 ---
 
@@ -1333,7 +1382,7 @@ export interface ClarificationQualityMetrics {
 |---|---|---|---|
 | `workflowVersion` | 新需求 2 | operator 迁移/真人授权 | v2→1 需 resolved + `acceptedItems` 含 `policy:workflow-v2-downgrade`；J1 结构化事实/ K11 语义模型随 v2 强制（无独立 AI 可改开关） |
 | 变更分类降级（`packet-change:wording:<assessmentId>`） | 不降级（歧义/默认 semantic） | 仅评审人结构化确认或真人 resolved `acceptedItems` | AI/作者不得自报/降级；降级记录 `confirmedDowngrade` 与原 diff；不改变新 packetVersion |
-| `confirmations.requireHost` | `false` | operator 配置 | 只能由部署方开启；AI 不能关闭已开启的 requireHost（`ERR-CONF-004` 不可被主控规避） |
+| `confirmations.requireHost` | `false` | operator 配置 | 只能由部署方开启；开启后确认必须为插件发起的 `userQuestions.ask`（`host-ui-answered`），无 `userQuestions`/无 answerer/非 live root/ask 失败一律拒绝（`ERR-CONF-004`/`ERR-CONF-007`）；AI 不能关闭已开启的 requireHost（不可被主控规避） |
 | `maxStageAutoContinuations`/`maxNoProgressContinuations`/`maxAutoContinuations` | 6/2/20 | operator 配置；lead 不可通过工具改 | 改小由 operator；AI 不得自行放宽（配置校验拒绝主控工具修改未暴露字段） |
 | `leadPresets` | `[]` | operator 配置 | 只允许显式主会话 preset；未知 preset 永不自动成为 lead |
 
@@ -1362,7 +1411,7 @@ export interface ClarificationQualityMetrics {
 | **PR-1 基础** | 基础设施（无独立 TODO，服务 65～77）；含 `src/change-impact.ts`（单一 `INVALIDATION_MATRIX`，供 K11/CR/M1/91/60/83/OPT-08 复用） | `src/workflow-version.ts`、`src/history.ts`、`src/requirement-ids.ts`、`src/store.ts`、`src/types.ts`、`src/constants.ts`（错误码/元数据骨架）、`src/change-impact.ts` | `test/history-monotonic.test.mjs`（基础部分）、`test/state-scan-ids.test.mjs`、`test/change-impact-matrix.test.mjs`（矩阵/规则摘要/与 91 槽位映射） | 旧 state 加载/行为不变；新需求 v2；计数器/scan/矩阵单测通过 |
 | **PR-2A 结构化适用性事实来源** | 65 前置（2026-12-18 修订；J1 必须先建事实来源） | `src/applicability-facts.ts`、`src/types.ts`（`ApplicabilityFacts`）、`src/constants.ts`（`ChecklistItem.naFactKey` 元数据映射）、只读消费 `ui-design.ts`/`smoke.ts`/`design-registry.ts`/H3 record/`change-impact.ts` | `test/applicability-facts.test.mjs` | §4.1.0 正反例通过：事实来源单一、不从关键词/自述推导；无 UI 无契约/H3 零适用已确认按事实允许 NA；v2 缺事实 fail-closed；legacy 显式标记；事实变化驱动适用性自动变化 |
 | **PR-2B J1 检查项门禁** | 65（依赖 PR-2A；PR-2A 未合入不得单独上线） | `src/constants.ts`、`src/types.ts`、`src/review-evidence.ts`、`src/service/review.ts`、`src/gates.ts`、`src/service/common.ts`、`roles.js`、`index.js` | `test/review-checklist-enforcement.test.mjs` | §4.1.1 正反例通过（含锁内重算事实、自报 NA 与事实矛盾 `ERR-REV-056`、过期 facts `ERR-REV-057`、事实缺失 `ERR-REV-055`）；TODO 41 的 A5.1 复用本函数 |
-| **PR-3 确认链+问题+技术栈+来源** | 66（J2/J3/K5/K8） | `src/host-confirmation.ts`、`src/confirmations.ts`、`src/question-model.ts`、`src/service/clarify.ts`、`src/service/ga.ts`、`src/validation.ts`、`src/service/common.ts`、`src/types.ts`、`src/constants.ts`、`index.js`、`roles.js` | `test/question-model.test.mjs`、`test/confirmation-chain.test.mjs`（新）、扩展 `tech-stack-clarification.test.mjs`、`acceptance-semantics.test.mjs` | 确认记录/信任档位/问题历史/技术栈绑定/验收来源正反例通过；Host 不可用降级路径有测试 |
+| **PR-3 确认链+问题+技术栈+来源** | 66（J2/J3/K5/K8） | `src/host-confirmation.ts`（`userQuestions` 桥：`probe`/`ask`）、`src/confirmations.ts`（`askAndRecordConfirmation`/`consumeConfirmation`/`createLeadAttestedConfirmation`/插件签发一次性 `confirmationId`）、`src/question-model.ts`、`src/service/clarify.ts`、`src/service/ga.ts`、`src/validation.ts`、`src/service/common.ts`、`src/types.ts`、`src/constants.ts`、`index.js`、`roles.js` | `test/question-model.test.mjs`、`test/confirmation-chain.test.mjs`（新；stub `userQuestions.ask` 模拟 UI 回答/`NO_PROVIDER`/`DELEGATED_CALLER`/超时）、扩展 `tech-stack-clarification.test.mjs`、`acceptance-semantics.test.mjs` | 确认记录/信任档位（`host-ui-answered`/`lead-attested`）/问题历史/技术栈绑定/验收来源正反例通过；`userQuestions` 缺失/无 answerer/非 live root 时高风险 fail-closed、普通 `lead-attested` 兜底与 GA 残余风险标注有测试；`confirmationId` 一次性/过期/摘要与 state 版本/nonce 校验、客户端自填被拒有测试 |
 | **PR-4 GA 分析 fallback** | 68 | `src/ga-analysis.ts`、`src/service/ga.ts`、`src/improvements.ts`、`src/types.ts`、`index.js`、`src/service/common.ts` | `test/ga-analysis-fallback.test.mjs` | §4.4 正反例；GA 文档区分状态/fallback/rationale |
 | **PR-5 J8 接口交付** | J8（并入 33，与 TODO 33 PR 合并） | `src/flow-gates.ts`、`src/git.ts`、`src/service/dev.ts`、`src/gates.ts`、`src/types.ts`（Evidence gitHead/gitBranch）、`index.js` | 并入 TODO 33 测试（branch/clean/head 用例） | §4.14 用例通过；与 TODO 33 范围/哈希口径一致 |
 | **PR-6 K1/K3 范围失效与可行性绑定** | 73、75 | `src/service/clarify.ts`、`src/gates.ts`、`src/flow-gates.ts`、`src/validation.ts`、`src/types.ts`、`src/constants.ts`、`src/service/common.ts` | `test/question-revision-invalidation.test.mjs`、`test/scope-feasibility-binding.test.mjs` | K12 场景 1、3 通过；legacy 不报错 |
@@ -1398,7 +1447,7 @@ export interface ClarificationQualityMetrics {
 
 **J13 四批对应的端到端入口**：
 
-- J13-1（授权与交付绕过）：J1 全 NA/核心 NA 批准拒绝与结构化事实派生（PR-2A+PR-2B）、J2 确认链三档、J5 GA 分析 fallback、J8 分支/脏树/HEAD、K12 场景 1/2/3/6，统一见 `test/applicability-facts`、`test/review-checklist-enforcement`、`test/confirmation-chain`、`test/ga-analysis-fallback`、TODO 33 测试、`test/question-revision-invalidation`、`test/clarification-packet`。
+- J13-1（授权与交付绕过）：J1 全 NA/核心 NA 批准拒绝与结构化事实派生（PR-2A+PR-2B）、J2 确认链（插件发起的 Host UI 问答 + 插件签发一次性确认记录 / `lead-attested` 两档；无 `userQuestions`/无 answerer/非 live root 时高风险 fail-closed）、J5 GA 分析 fallback、J8 分支/脏树/HEAD、K12 场景 1/2/3/6，统一见 `test/applicability-facts`、`test/review-checklist-enforcement`、`test/confirmation-chain`、`test/ga-analysis-fallback`、TODO 33 测试、`test/question-revision-invalidation`、`test/clarification-packet`。
 - J13-2（历史与状态）：CR 后版本/轮次/ID 单调（`test/history-monotonic`）、损坏 state 不覆盖（`test/state-scan-ids`）、A1/A2 锁/`blockedOn` 由 TODO 31 测试（并行）。
 - J13-3（材料与并发）：材料 digest 复核（`test/review-material-digest`）、锁内复查/补偿（`test/artifact-commit-atomicity`）、I4 评审后变化（TODO 60 测试）。
 - J13-4（流程与角色）：技术栈/补问（PR-3）、热修（`test/hotfix-flow`）、角色细节（`test/role-autodrive`、`test/agents-guide-merge`、`test/defect-second-judgment`）、K10/K6（PR-14）、packet 与语义变化预检/角色文案（PR-13A/13B、`req_packet_diff`）。
@@ -1412,7 +1461,7 @@ export interface ClarificationQualityMetrics {
 | 条目 | 正例（通过） | 反例（拒绝/阻断） | 错误码 |
 |---|---|---|---|
 | J1/65 | 全部 required pass + 具体证据；结构化事实证明不适用（无 UI/无契约/H3 零适用已确认等）且带理由+引用当前事实的 NA 通过；高风险零发现带反证；事实变化后适用性自动变化 | 全 NA 批准；核心项 NA；NA 无理由/未引用事实；**结构化事实为 UI/适用却自报 NA**；**自报事实/过期 factsDigest**；**v2 事实来源缺失/不可派生（不得静默 legacy）**；空/占位/不存在 ID 证据；高风险零发现无 counterEvidence；旧批准 required 非 pass | REV-050..057 |
-| J2/66 | lead-attested 记录带信任标注；Host 可用时 confirmationId 命中；高风险带备注+GA 标注 | 伪造/无 Host 能力却传 confirmationId；高风险 Host 可用未带；requireHost 无能力；确认人与目标错配/缺失 | CONF-001..006 |
+| J2/66 | 插件工具经 `userQuestions.ask`（live root）取 UI 回答 → 插件签发一次性 `confirmationId` + 记录（问题/选项摘要、stateDigest、nonce、answeredAt、sessionID、callId、policyVersion）；记录被消费一次后失效；`lead-attested` 普通动作带“主控代录、非独立真人证明”标注；高风险带 GA 残余风险标注 | 客户端自填/伪造 `confirmationId`、重复使用/过期/问题或选项摘要或 state 版本/nonce 不匹配；`userQuestions` 缺失/无 answerer（`NO_PROVIDER`）/非 live root（`DELEGATED_CALLER`）/ask 抛错或超时下高风险仍放行或宣称真人确认；lead 模型代填答案；`requireHost` 无 UI 能力；确认人与目标错配/缺失 | CONF-001..007 |
 | J3/66 | v2 技术栈章节含 Q/确认人/时间/确认记录；simple designer add→lead answer→更新设计 | v2 缺章/缺确认/无 Q 绑定/引用未答 Q/确认不匹配；standard designer 越权 add | CLAR-040..042 |
 | J4/67 | CR 后版本/轮次/ID 递增，历史可查，active 选择正确 | 版本回 1；F/OBS 重用；旧 open 意见阻塞；旧 state 丢历史（迁移断言） | STORE-012（计数器回退） |
 | J5/68 | analyst 失败 attempt+错误详情；空列表带 rationale+digest；GA 文档状态清晰 | lead 自述 fail 无尝试/无详情；空列表无理由；fallback 未标注；状态矛盾 | GA-001..004 |
@@ -1433,6 +1482,7 @@ export interface ClarificationQualityMetrics {
 - 共享夹具优先：`test/fixtures.mjs`（`feasibilityMd`、clarification/simple-design 构造）、`test/gate-fixtures.mjs` 增加 v2 兼容的最小内容（技术栈确认字段、14 角度+逐角度不做项、验收语义来源列、可行性枚举/依据/风险正文、hotfix-note 7 节、检查项证据引用格式）。测试中直接调用纯校验器（`validateClarification(md)` 等）默认 legacy，旧断言（章节缺失文案、NFR 数量、角度 warning 等）保持不变；走 `createRequirement`/`validateArtifact(kind, content, state)` 的新需求路径为 v2，相关夹具按 v2 更新或显式把 state 标 `workflowVersion: 1` 做 legacy 断言。
 - 需要逐文件同步的测试（按区域列举，不等于全部）：`lifecycle.test.mjs`（澄清/可行性/评审清单证据/GA 分析 rationale）、`isolation.test.mjs`（空列表提交需 rationale、材料 digest）、`scope-bounding.test.mjs`、`acceptance-semantics.test.mjs`、`tech-stack-clarification.test.mjs`、`clarification-angles.test.mjs`、`clarification-baseline.test.mjs`、`constraint-inheritance.test.mjs`、`simple-mode-handoff/minor/p0.test.mjs`、`test-design-framework.test.mjs`（`normalizeChecklist` 3 参/元数据）、`change-extension.test.mjs`（CR 历史/评审 superseded）、`rules.test.mjs`/`plugin.test.mjs`（banner/工具 schema/预设）、`design-coverage-gate.test.mjs`（gaAnalysis 手工状态与 GA 文档）、`gate-fixtures.mjs` 及 `ui-smoke-gate`/`design-implementation-reconcile`/`build-toolchain-*` 的夹具（若经 `createRequirementState` 新需求则补 v2 字段）。
 - 保留 legacy 断言：每个校验器测试文件保留至少一条“旧 4 列表/旧 NFR 数量/旧评审无新字段”兼容断言，证明旧需求不被破坏。
+- **2026-12-18 r3 确认链夹具（依据 host-capability-probe）**：`test/fixtures.mjs` 增加 `userQuestionsStub({answers?, mode?: "ok"|"no-provider"|"delegated-caller"|"throw"|"timeout", agentKind?})`（stub `ask({questions, agent, signal, wait})`，`ok` 时仅当 `agent` 为 stub 标记的 live root 返回 `{answers:[{id,selected,custom?}]}`；`no-provider` 抛 `NO_PROVIDER`、`delegated-caller` 抛 `DELEGATED_CALLER`）；`test/confirmation-chain.test.mjs` 覆盖：正常 ask→记录→消费；`ask` 返回后 `confirmationId` 由插件签发且唯一；改问题/选项/state 版本/nonce/过期/重复使用 → `ERR-CONF-002`；客户端传 `confirmationId` 无对应记录 → `ERR-CONF-002`；lead 代填 answer/confirmedBy 不生效；高风险动作在 `no-provider`/`delegated-caller`/`throw` 下 fail-closed（`ERR-CONF-003`/`ERR-CONF-007`）；普通动作可 `lead-attested` 兜底且展示标注；`requireHost=true` 时全部拒绝（`ERR-CONF-004`）；GA 文档/评审材料展示 `confirmationId` 摘要与“Host 中介 UI 回答、身份未验证”脚注、高风险 `lead-attested` 进入残余风险；与隔离 design-isolation assignment 的“不发起确认/提问”断言（`req_escalate`/`req_question` 被 guard 拒绝，见 `test-design-isolation` 测试）。
 - **2026-12-18 修订新增夹具/测试**：`test/fixtures.mjs` 增加 `applicabilityFactsFixture(overrides)`（结构化状态/结构化 payload/结构化事实摘要；仅通过结构化来源构造，**不提供从正文关键词/自述推导的夹具**）与 `packetWithoutSemanticChange`/`packetWithSemanticChange(domains)`；新增 `test/applicability-facts.test.mjs`、`test/packet-change-classification.test.mjs`、`test/change-impact-matrix.test.mjs`；扩展 `test/review-checklist-enforcement.test.mjs`（`normalizeChecklist` 增加 facts、锁内重算、`ERR-REV-055..057`）、`test/history-monotonic.test.mjs`（CR 分域失效/wording CR resumeStage）、`test/change-extension.test.mjs`（CR `reportedImpact`/`effectiveImpact`/`packetChange`）、`test/test-design-framework.test.mjs`（`normalizeChecklist` 调用签名/元数据）、`test/isolation.test.mjs`（材料/状态展示 semanticHash/变更分类）、`test/plugin.test.mjs`（`req_packet_diff`/schema/描述），并保留 legacy 无结构化事实/语义模型的告警与保守断言。
 
 ### 8.3 验证命令（仅列，不在本设计执行）
@@ -1446,7 +1496,7 @@ export interface ClarificationQualityMetrics {
 
 ### 9.1 折中与边界条件
 
-1. **J2 Host 确认能力受限**：插件当前无法保证 DSH Host 提供 `ask_user_question` 回答凭证。本设计的处理是：定义可选 `HostConfirmationSource` 适配器与探测；不可用时全部记为 `lead-attested` 且**如实标注**，高风险项不宣称强身份验证，进入 GA 残余风险；提供 operator 开关 `requireHost` 在需要强保证的部署中强制失败，而不是默认把所有环境卡死。**边界**：`host-verified` 也只能证明“Host 记录了一次回答”，不能证明“回答者一定是需求提出人本人”，文档与展示不得夸大；`leadSessionID` 永不作为授权凭证。
+1. **J2 确认链基于 Host `userQuestions.ask`（不是不存在的确认凭证 API）**：依据 `docs/2026-12-18-host-capability-probe.md`，`ask_user_question` 无 `confirmationId`/`answerId`/签名、Host 无回答者身份认证；但插件工具可在 `execute` 内调用 `userQuestions.ask`（live root Agent、阻塞式）拿到真实 UI 回答，由插件签发一次性 `confirmationId` 并记录摘要/state 版本/nonce/答案/时间/会话/callId。处理：高风险动作（范围确认、真人裁决/豁免、热修授权、策略降档、缺陷第二判断）必须走插件 `ask` + `ConfirmationRecord`；`userQuestions` 缺失/无 answerer/非 live root/ask 失败时，`requireHost=true` 或高风险动作 **fail-closed**（`ERR-CONF-004`/`ERR-CONF-007`/`ERR-CONF-003`），普通动作可 `lead-attested` 兜底并显式标注“主控代录、非独立真人证明”；历史 `lead-attested` 高风险项不得改写为强确认，进入 GA 残余风险。**边界**：`host-ui-answered` 只证明“插件经 Host 向当前会话的已连接 UI 发问并拿到回答”，**不证明**回答者是否需求提出人本人、不证明“屏幕对面是人”；不依赖、不虚构 Host 的 verify/签发 API；`leadSessionID` 永不作为授权凭证；未来 Host 若提供签发 `confirmationId`/`answerId` + 持久化/verify + 用户主体认证可作为可选增强。
 2. **J11 lead 权限收紧与历史配置**：`mountAllSessions=true` 的旧意图是“普通主会话可发起需求”。直接 fail-closed 可能让依赖该开关的部署无法启动需求；折中是提供显式 `leadPresets` 配置（operator 把主会话 preset 列入即可），未知 preset 永不自动成为 lead；`mountAllSessions` 保留但不扩权，并在 doctor/日志提示迁移。**边界**：`requirement-lead` 始终可用；不能由 AI/主控工具修改 `leadPresets`。
 3. **K10 减重与既有测试兼容**：不删除 legacy 规则/不断言；所有取消数量门槛的新规则只在 v2 生效；NFR 数量门槛的移除依赖 TODO 50（H3）落地，若 H3 未落地则 v2 暂保留旧 NFR 数量规则（避免“零适用+旧规则”空窗）；为减少夹具爆炸，v2 严格规则通过共享夹具 builder 统一更新，纯校验器直调默认 legacy。**边界**：v2 仍要求 ANG 14 行、逐角度不做项 14 行、验收来源、技术栈确认、可行性正文；这些是语义必需，不是数量凑数；相关维度必须展开，无关维度一句理由即可。
 4. **J10 热修语义二选一**：选择取消 `testing→design_p1` 绕行；代价是热修不再有“事后补设计”文档（`hotfix-note` 承担最小记录）；若产品后续要求事后审计，另立可选流程，不在状态机硬编码。**边界**：热修仍走完整 `code_review → test_design → test_code_review → testing → ga_analysis → ga`（仅合并/跳过澄清与两阶段设计）；热修 CR 回到 clarifying（不保留捷径），避免 CR 绕过评审。
@@ -1463,7 +1513,8 @@ export interface ClarificationQualityMetrics {
 
 | 风险 | 影响 | 缓解 |
 |---|---|---|
-| Host 永远不提供确认能力，确认链被视为“没落地” | 高风险接受的真实身份仍不可证明 | 信任档位显式标注 + GA 残余风险 + `requireHost` 可选强制；把“Host 确认适配器”列为可选增强；文档不承诺强身份验证 |
+| Host `userQuestions` 不可用/无 answerer/仅子代理或 headless 调用（`NO_PROVIDER`/`DELEGATED_CALLER`）导致无法发起 UI 问答 | 高风险动作被阻断（fail-closed）或普通动作只能 `lead-attested`，用户体验受影响 | 插件在工具 `execute` 内用 live root Agent 发起；`probe` 探测并给出可操作错误（`ERR-CONF-007`/`ERR-CONF-004`）；高风险 fail-closed，普通动作显式 `lead-attested` 兜底并进入 GA 残余风险；文档如实标注“Host 中介 UI 回答≠身份证明”；把 Host 签发/verify/用户认证接口列为可选增强 |
+| 确认链被误实现为“依赖 Host 签发 confirmationId/verify API”或“lead 代填答案” | 在真实 Host 上不可运行，或把主控代录包装成真人确认 | 明确插件自签发一次性 `confirmationId` 与记录结构（问题/选项摘要、stateDigest、nonce、answeredAt、sessionID、callId、policyVersion）；lead 只能触发工具不能签发/代填；`consumeConfirmation` 校验存在/未用/未过期/摘要/state 版本；测试覆盖伪造/复用/过期/摘要不符与 `userQuestions` 缺失 |
 | v2 严格规则导致大量既有夹具失败 | 实施 PR 反复修夹具、回归时间长 | 共享 fixture builder + 纯校验器默认 legacy + 每个 PR 只更新相关文件；legacy 兼容断言保留 |
 | 材料 digest 重建导致评审人频繁重取 | 评审体验变差 | 只在提交时校验；材料变化提示明确；评审材料头部展示版本；与评审材料缓存/OPT-09 协同 |
 | append-only 历史导致 state.json/展示膨胀 | 读取/展示变慢 | 展示只列活动+历史计数/按需展开；未来归档策略（不在本设计）；OPT-05 归档/分页可复用 |
@@ -1503,7 +1554,7 @@ export interface ClarificationQualityMetrics {
 
 ### 10.2 不做项（明确边界）
 
-- 不做真实身份认证/密码学签名；不验证“屏幕对面是人”，只区分 Host 记录与主控代录并显式标注。
+- 不做真实身份认证/密码学签名；不验证“屏幕对面是人”，也不证明“回答者=需求提出人”；只区分“插件经 Host `userQuestions.ask` 取得的中介 UI 回答（`host-ui-answered`，`confirmationId` 由插件签发）”“主控代录（`lead-attested`）”并显式标注；不依赖不存在的 Host 确认 verify API（Host 若未来提供签发/verify/主体认证作为可选增强）。
 - 不做跨文件事务/WAL；不引入新的锁子系统（复用 `withState`/OPT-05）。
 - 不恢复已物理删除的历史评审/旧交付件（迁移前已丢失的不补造）。
 - 不强制所有需求启用 `requireHost`；不强制所有角色/问题使用结构化选项（仅固定问题如技术栈）。
@@ -1516,4 +1567,4 @@ export interface ClarificationQualityMetrics {
 
 ## 11. 结论
 
-本设计把第三轮评审 §J/§K 中尚未落盘的条目映射为 TODO 65～77（J8 并入 33、J12 保持、J13/K12 进路线图），并先定义了五个复用基础：确认链（Host/lead-attested 双档显式信任边界）、Question v2 与问题修订、版本化 ClarificationPacket、append-only 历史与单调 ID、评审证据引用。**2026-12-18 按用户最新评审修订**：J1 的 required/NA 适用性必须先建立结构化事实来源（`src/applicability-facts.ts`；PR-2A 先于 PR-2B，事实来源未落地前 J1 不单独上线）；K11 增加语义变化分类（`PacketChangeClass` + `src/packet-change.ts`/`src/change-impact.ts`），以结构化 packet 语义模型差异替代“任何变化全链失效”，wording-format 只做版本/审计、不使下游失效，semantic 按域/失效矩阵最小化，并与 CR/J4、F5–F8、OPT-08、M1、TODO 91、TODO 60、TODO 83 共用同一变更分类事实源；I5 引用按最新评审为既有 `req-tester` 的隔离 assignment（不引用已废弃的 `req-test-designer`）。逐条目给出可开工的接口/字段/函数/错误码/门禁/模板/清单/角色/PR 拆分/正反例/迁移策略；对 J2 Host 能力、J11 权限、J10 热修语义、K10 减重与测试兼容均写明折中与边界。实施时按 §7 的 P0～P6 顺序与 PR-1～PR-17（含 PR-2A/PR-2B、PR-13A/PR-13B）推进，K12 的 7 个场景、新增 J1/K11 场景与 J13 的四批验收在 §7.3 逐条落地。本文件仅新增/修订设计文档，未改动其他文件、未运行测试、未提交 git。
+本设计把第三轮评审 §J/§K 中尚未落盘的条目映射为 TODO 65～77（J8 并入 33、J12 保持、J13/K12 进路线图），并先定义了五个复用基础：确认链（插件经 Host `userQuestions.ask` 取得中介 UI 回答并由插件签发一次性确认记录 / `lead-attested` 两档显式信任边界）、Question v2 与问题修订、版本化 ClarificationPacket、append-only 历史与单调 ID、评审证据引用。**2026-12-18 按用户最新评审修订**：J1 的 required/NA 适用性必须先建立结构化事实来源（`src/applicability-facts.ts`；PR-2A 先于 PR-2B，事实来源未落地前 J1 不单独上线）；K11 增加语义变化分类（`PacketChangeClass` + `src/packet-change.ts`/`src/change-impact.ts`），以结构化 packet 语义模型差异替代“任何变化全链失效”，wording-format 只做版本/审计、不使下游失效，semantic 按域/失效矩阵最小化，并与 CR/J4、F5–F8、OPT-08、M1、TODO 91、TODO 60、TODO 83 共用同一变更分类事实源；I5 引用按最新评审为既有 `req-tester` 的隔离 assignment（不引用已废弃的 `req-test-designer`）。**2026-12-18 依据 `docs/2026-12-18-host-capability-probe.md` 修订 J2**：删除不存在的 Host `confirmationId`/verify 依赖，改为插件工具调用 `userQuestions.ask`（live root、阻塞式）取真实 UI 回答、插件自签发一次性 `confirmationId` 并记录完整摘要/state 版本/nonce；无 `userQuestions`/无 answerer/非 live root 时 `requireHost` 与高风险动作 fail-closed，普通动作可 `lead-attested` 兜底且显式标注、高风险不得宣称强身份并进入 GA 残余风险；隔离测试设计 assignment 不发起确认/提问（由 lead 作为 live root 完成后投递材料）；最小 Host 接口仅作为未来增强。逐条目给出可开工的接口/字段/函数/错误码/门禁/模板/清单/角色/PR 拆分/正反例/迁移策略；对 J2 Host 能力、J11 权限、J10 热修语义、K10 减重与测试兼容均写明折中与边界。实施时按 §7 的 P0～P6 顺序与 PR-1～PR-17（含 PR-2A/PR-2B、PR-13A/PR-13B）推进，K12 的 7 个场景、新增 J1/K11 场景与 J13 的四批验收在 §7.3 逐条落地。本文件仅新增/修订设计文档，未改动其他文件、未运行测试、未提交 git。
