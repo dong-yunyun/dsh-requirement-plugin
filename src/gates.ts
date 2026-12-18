@@ -23,6 +23,7 @@ import {
 import { smokeEvidenceBlockers } from "./smoke.js";
 import { reconciliationBlockers } from "./reconcile.js";
 import { reviewScopeBlockers, reviewScopeHash } from "./review-scope.js";
+import { deriveBlockedReasons } from "./blocked-on.js";
 
 // `executionMode` lives in `util` so the validator can share it without importing `gates`.
 export { executionMode };
@@ -292,8 +293,10 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
     out.blockers.push(`需求状态不是 active：${state.status}`);
     return out;
   }
-  if (state.blockedOn) {
-    out.blockers.push(`当前等待真人处理：${state.blockedOn}`);
+  // `blockedOn` is derived from open questions/escalations/scope state; multiple concurrent
+  // blockers are all reported (the legacy single field could only keep one).
+  for (const reason of deriveBlockedReasons(state)) {
+    out.blockers.push(`当前等待真人处理：${reason}`);
   }
   deliverableAuditGate(state, out);
   // UI/front-end deliveries need real-entry smoke evidence, and every design-declared delivery

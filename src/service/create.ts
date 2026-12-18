@@ -4,16 +4,17 @@ import type { RequirementState, Role } from "../types.js";
 import { ROLE, ROLE_LABEL, STAGE_META } from "../constants.js";
 import {
   createRequirementState,
-  findActiveRequirement,
-  listStates,
   loadState,
-  nextRequirementId,
+  pickActiveRequirement,
+  requirementsRoot,
   resolveRequirementId,
   saveState,
+  scanStates,
   withState,
-  withLock,
   appendEvent,
 } from "../store.js";
+import { withFileLock } from "../state-lock.js";
+import { allocateRequirementId } from "../requirement-ids.js";
 import {
   atomicWrite,
   ensureDir,
@@ -48,6 +49,14 @@ export function detectTitle(description: string): string {
   return (first || "未命名需求").slice(0, 60);
 }
 
+/**
+ * Auto-detect verification commands from the project.
+ *
+ * Some ecosystems (and a package.json with only a `test` script) map the same script to both
+ * `unit` and `functional`. Both slots stay present because the gate requires them, but command
+ * execution de-duplicates identical command strings (`executeCommandPlans` runs each unique
+ * command once and shares the result), so the script never runs twice in one baseline/verify.
+ */
 export function autoDetectCommands(codeDir: string): Record<string, string> {
   const commands: Record<string, string> = {};
   const packageJson = path.join(codeDir, "package.json");
@@ -103,95 +112,138 @@ export async function createRequirement(
   ensureDir(controlDir);
   if (!existsSync(codeDir)) throw new Error(`代码目录不存在：${codeDir}`);
   // The whole workflow (clean tree, `head()`, branch creation, base..HEAD diffs) assumes a git
-  // workspace, so create one instead of demanding one. Kept outside `withLock`: the lock only
-  // covers requirement-state reads/writes.
-  const gitInfo = ensureGitWorkspace(codeDir);
+  // workspace, so create one instead of demanding one.
   const type = input.type === "hotfix" ? "hotfix" : "normal";
   if (type === "hotfix" && !isWorkingTreeClean(codeDir)) {
     throw new Error("热修入口要求代码目录工作区干净；请先提交或清理未提交改动。");
   }
-  return withLock(`${controlDir}:create`, async () => {
-    const id = nextRequirementId(controlDir);
-    const branch = type === "hotfix" ? `hotfix/${id}` : `req/${id}`;
-    let baseCommit: string | undefined;
-    if (type === "hotfix") {
-      baseCommit = head(codeDir);
-      createBranch(codeDir, branch);
-    }
-    const commands = autoDetectCommands(codeDir);
-    const state = createRequirementState({
-      controlDir,
-      codeDir,
-      id,
-      title: input.title?.trim() || detectTitle(description),
-      description,
-      type,
-      proposer: input.proposer?.trim() || "user",
-      branch,
-      autoDrive: input.autoDrive !== false,
-    });
-    state.leadSessionID = context.sessionID;
-    state.config.commands = commands;
-    state.config.autoDetected = true;
-    if (baseCommit) state.baseCommit = baseCommit;
-    if (type === "hotfix") {
-      state.developmentStartedAt = undefined;
-    }
-    saveState(state);
-    appendEvent(controlDir, id, {
-      at: nowIso(),
-      actor: context.agent,
-      action: "requirement.configured",
-      stage: state.stage,
-      revision: state.revision,
-      detail: {
-        commands,
+  // Cross-process control-directory lock: ID allocation (directory names + persistent sequence)
+  // and creation are atomic, so two concurrent req_create calls never collide or overwrite.
+  return withFileLock(
+    path.join(requirementsRoot(controlDir), ".create.lock"),
+    { sessionID: context.sessionID },
+    async () => {
+      const gitInfo = ensureGitWorkspace(codeDir);
+      const scanBefore = scanStates(controlDir);
+      const id = allocateRequirementId(controlDir);
+      const branch = type === "hotfix" ? `hotfix/${id}` : `req/${id}`;
+      let baseCommit: string | undefined;
+      if (type === "hotfix") {
+        baseCommit = head(codeDir);
+        createBranch(codeDir, branch);
+      }
+      const commands = autoDetectCommands(codeDir);
+      const state = createRequirementState({
+        controlDir,
+        codeDir,
+        id,
+        title: input.title?.trim() || detectTitle(description),
+        description,
+        type,
+        proposer: input.proposer?.trim() || "user",
         branch,
-        baseCommit: baseCommit ?? null,
-        git: {
-          initialized: gitInfo.initialized,
-          baselineCommit: gitInfo.baselineCommit ?? null,
+        autoDrive: input.autoDrive !== false,
+      });
+      state.leadSessionID = context.sessionID;
+      state.config.commands = commands;
+      state.config.autoDetected = true;
+      if (baseCommit) state.baseCommit = baseCommit;
+      if (type === "hotfix") {
+        state.developmentStartedAt = undefined;
+      }
+      saveState(state);
+      appendEvent(controlDir, id, {
+        at: nowIso(),
+        actor: context.agent,
+        action: "requirement.configured",
+        stage: state.stage,
+        revision: state.revision,
+        detail: {
+          commands,
+          branch,
+          baseCommit: baseCommit ?? null,
+          ...(scanBefore.corrupted.length
+            ? {
+                corrupted: scanBefore.corrupted.map((entry) => ({
+                  id: entry.id,
+                  code: entry.code,
+                  error: entry.error,
+                })),
+              }
+            : {}),
+          git: {
+            initialized: gitInfo.initialized,
+            baselineCommit: gitInfo.baselineCommit ?? null,
+          },
         },
-      },
-    });
-    return [
-      `已创建需求 ${id}（${state.title}）。`,
-      `- 类型：${type}`,
-      `- 阶段：${state.stage}`,
-      `- 控制目录：${controlDir}`,
-      `- 代码目录：${codeDir}`,
-      `- 分支：${branch}`,
-      `- 基线提交：${baseCommit ?? "(开发入口创建分支时记录)"}`,
-      `- git 工作区：${gitInfo.initialized ? "已初始化" : "已有"}${gitInfo.baselineCommit ? `（基线提交 ${gitInfo.baselineCommit.slice(0, 12)}）` : ""}`,
-      ...(gitInfo.excluded?.length
-        ? [
-            `- 警告：以下过程/结果产物未进入基线提交（保留在本地）：${gitInfo.excluded.slice(0, 10).join("、")}${gitInfo.excluded.length > 10 ? ` 等 ${gitInfo.excluded.length} 个` : ""}`,
-          ]
-        : []),
-      `- 构建/测试命令：${JSON.stringify(commands)}`,
-      "",
-      type === "normal"
-        ? '下一步：询问需求提出人是否使用简易模式（ask_user_question），然后调用 req_mode(action="set", mode="simple"|"standard")；随后按阶段调用 req_brief 并用 subagent 调起作者角色。'
-        : "下一步：调用 req_brief 获取当前角色简报；热修从开发阶段开始，不支持简易模式。",
-    ].join("\n");
-  });
+      });
+      const corruptedLines = scanBefore.corrupted.map(
+        (entry) => `- ⚠ 无法读取：${entry.id}（${entry.code}: ${entry.error}）`,
+      );
+      return [
+        `已创建需求 ${id}（${state.title}）。`,
+        `- 类型：${type}`,
+        `- 阶段：${state.stage}`,
+        `- 流程版本：v${state.workflowVersion ?? 1}`,
+        `- 控制目录：${controlDir}`,
+        `- 代码目录：${codeDir}`,
+        `- 分支：${branch}`,
+        `- 基线提交：${baseCommit ?? "(开发入口创建分支时记录)"}`,
+        `- git 工作区：${gitInfo.initialized ? "已初始化" : "已有"}${gitInfo.baselineCommit ? `（基线提交 ${gitInfo.baselineCommit.slice(0, 12)}）` : ""}`,
+        ...(gitInfo.excluded?.length
+          ? [
+              `- 警告：以下过程/结果产物未进入基线提交（保留在本地）：${gitInfo.excluded.slice(0, 10).join("、")}${gitInfo.excluded.length > 10 ? ` 等 ${gitInfo.excluded.length} 个` : ""}`,
+            ]
+          : []),
+        ...(corruptedLines.length
+          ? [
+              "- 警告：存在无法读取的需求目录（未参与 ID 复用、不会被覆盖；请修复或恢复）：",
+              ...corruptedLines,
+            ]
+          : []),
+        `- 构建/测试命令：${JSON.stringify(commands)}`,
+        "",
+        type === "normal"
+          ? '下一步：询问需求提出人是否使用简易模式（ask_user_question），然后调用 req_mode(action="set", mode="simple"|"standard")；随后按阶段调用 req_brief 并用 subagent 调起作者角色。'
+          : "下一步：调用 req_brief 获取当前角色简报；热修从开发阶段开始，不支持简易模式。",
+      ].join("\n");
+    },
+  );
+}
+
+function corruptedLines(corrupted: Array<{ id: string; code: string; error: string }>): string[] {
+  return corrupted.map((entry) => `- ⚠ 无法读取：${entry.id}（${entry.code}: ${entry.error}）`);
 }
 
 export async function listRequirements(controlDir: string): Promise<string> {
-  const states = listStates(controlDir);
-  if (states.length === 0) return "当前项目还没有需求。";
-  const lines = [
-    "# 需求列表",
-    "",
-    "| ID | 标题 | 类型 | 阶段 | 状态 | 分支 | 更新时间 |",
-    "|---|---|---|---|---|---|---|",
-  ];
-  for (const state of states) {
+  const scan = scanStates(controlDir);
+  const warnings = corruptedLines(scan.corrupted);
+  if (scan.states.length === 0 && warnings.length === 0) return "当前项目还没有需求。";
+  const lines: string[] = [];
+  if (scan.states.length > 0) {
     lines.push(
-      `| ${state.id} | ${state.title.replace(/\|/g, "\\|")} | ${state.type} | ${state.stage} | ${state.status} | ${state.branch} | ${state.updatedAt} |`,
+      "# 需求列表",
+      "",
+      "| ID | 标题 | 类型 | 阶段 | 状态 | 分支 | 更新时间 |",
+      "|---|---|---|---|---|---|---|",
+    );
+    for (const state of scan.states) {
+      lines.push(
+        `| ${state.id} | ${state.title.replace(/\|/g, "\\|")} | ${state.type} | ${state.stage} | ${state.status} | ${state.branch} | ${state.updatedAt} |`,
+      );
+    }
+    lines.push("");
+  }
+  if (warnings.length > 0) {
+    lines.push(
+      "## 无法读取的需求目录（ERR-STORE-010）",
+      "",
+      ...warnings,
+      "",
+      "请手动修复/恢复损坏的 state.json；插件不会跳过它们重新分配或覆盖同名需求。",
+      "",
     );
   }
-  lines.push("");
   return lines.join("\n");
 }
 
@@ -201,19 +253,38 @@ export function getStatus(
   sessionID?: string,
 ): string {
   if (id) return statusText(loadState(controlDir, id));
-  const active = findActiveRequirement(controlDir, sessionID);
-  if (active) return statusText(active);
+  const scan = scanStates(controlDir);
+  const active = pickActiveRequirement(scan.states, sessionID);
+  const warnings = corruptedLines(scan.corrupted);
+  if (active) {
+    const text = statusText(active);
+    if (warnings.length === 0) return text;
+    return [
+      text,
+      "",
+      "## 无法读取的需求目录（ERR-STORE-010）",
+      "",
+      ...warnings,
+    ].join("\n");
+  }
   return listRequirementsSync(controlDir);
 }
 
 function listRequirementsSync(controlDir: string): string {
-  const states = listStates(controlDir);
-  if (states.length === 0) return "当前项目还没有需求。";
-  const lines = ["# 需求列表", "", "| ID | 标题 | 阶段 | 状态 |", "|---|---|---|---|"];
-  for (const state of states) {
-    lines.push(`| ${state.id} | ${state.title.replace(/\|/g, "\\|")} | ${state.stage} | ${state.status} |`);
+  const scan = scanStates(controlDir);
+  const warnings = corruptedLines(scan.corrupted);
+  if (scan.states.length === 0 && warnings.length === 0) return "当前项目还没有需求。";
+  const lines: string[] = [];
+  if (scan.states.length > 0) {
+    lines.push("# 需求列表", "", "| ID | 标题 | 阶段 | 状态 |", "|---|---|---|---|");
+    for (const state of scan.states) {
+      lines.push(`| ${state.id} | ${state.title.replace(/\|/g, "\\|")} | ${state.stage} | ${state.status} |`);
+    }
+    lines.push("");
   }
-  lines.push("");
+  if (warnings.length > 0) {
+    lines.push("## 无法读取的需求目录（ERR-STORE-010）", "", ...warnings, "");
+  }
   return lines.join("\n");
 }
 

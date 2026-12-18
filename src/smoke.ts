@@ -12,14 +12,18 @@
  * When no browser is available the first two layers must still run; the rendering risk must be
  * explicitly accepted by a resolved human escalation whose `acceptedItems` includes `smoke:browser`.
  */
+import path from "node:path";
 import type { RequirementState, Stage } from "./types.js";
 import { buildDesignRegistry } from "./design-registry.js";
 import { changedFiles, codeFingerprint, isGitRepo } from "./git.js";
-import { readArtifact } from "./store.js";
-import { executionMode, readText } from "./util.js";
+import { readArtifact, requirementDir } from "./store.js";
+import { executionMode } from "./util.js";
 import { isUiRequirement } from "./ui-design.js";
 import { escalationAcceptsText } from "./validation.js";
 import { issue, pushIssue, type ValidationIssue } from "./issues.js";
+import { PathError, resolveInside } from "./paths.js";
+import { readEvidenceLog } from "./archive.js";
+import { redactSecrets } from "./redact.js";
 
 export const SMOKE_BROWSER_ACCEPT_ITEM = "smoke:browser";
 
@@ -87,8 +91,9 @@ export function analyzeSmokeLog(text: string): SmokeLogAnalysis {
   for (const line of httpLines) {
     const status = lineValue(line, "status");
     const mime = lineValue(line, "mime");
-    if (status !== "200") add("ERR-SMOKE-011", { line: line.trim().slice(0, 120) });
-    if (!mime) add("ERR-SMOKE-012", { line: line.trim().slice(0, 120) });
+    const excerpt = redactSecrets(line.trim().slice(0, 120));
+    if (status !== "200") add("ERR-SMOKE-011", { line: excerpt });
+    if (!mime) add("ERR-SMOKE-012", { line: excerpt });
   }
 
   const assetLines = lines.filter((line) => /\bSMOKE_ASSET_OK\b/.test(line));
@@ -99,14 +104,14 @@ export function analyzeSmokeLog(text: string): SmokeLogAnalysis {
     const status = lineValue(line, "status");
     const mime = lineValue(line, "mime");
     const bytes = Number.parseInt(lineValue(line, "bytes"), 10);
-    const excerpt = line.trim().slice(0, 120);
+    const excerpt = redactSecrets(line.trim().slice(0, 120));
     if (status !== "200") add("ERR-SMOKE-015", { line: excerpt });
     if (!mime) add("ERR-SMOKE-016", { line: excerpt });
     if (!Number.isFinite(bytes) || bytes <= 0) add("ERR-SMOKE-017", { line: excerpt });
   }
   for (const line of summaryLines) {
     const count = Number.parseInt(lineValue(line, "count"), 10);
-    const excerpt = line.trim().slice(0, 120);
+    const excerpt = redactSecrets(line.trim().slice(0, 120));
     if (!Number.isFinite(count)) {
       add("ERR-SMOKE-018", { line: excerpt });
     } else if (count !== assetLines.length) {
@@ -119,7 +124,7 @@ export function analyzeSmokeLog(text: string): SmokeLogAnalysis {
   for (const line of browserLines) {
     const viewportOk = /viewport\s*=\s*1280\s*[x×]\s*800/i.test(line);
     const interaction = /\binteraction\s*=\s*(\S.*)$/i.exec(line)?.[1]?.trim() ?? "";
-    const excerpt = line.trim().slice(0, 120);
+    const excerpt = redactSecrets(line.trim().slice(0, 120));
     if (!viewportOk) add("ERR-SMOKE-020", { line: excerpt });
     if (interaction.length < 2) add("ERR-SMOKE-021", { line: excerpt });
     if (viewportOk && interaction.length >= 2) validBrowser += 1;
@@ -236,8 +241,21 @@ export function smokeEvidenceIssues(state: RequirementState): ValidationIssue[] 
     }
   }
   let log = "";
+  let safeLogPath: string;
   try {
-    log = readText(latest.logPath);
+    // The evidence log path must live inside the requirement directory (ERR-SEC-001 otherwise).
+    const reqDir = requirementDir(state.controlDir, state.id);
+    safeLogPath = resolveInside(reqDir, path.relative(reqDir, latest.logPath)).absolute;
+  } catch (error) {
+    if (error instanceof PathError) {
+      add("ERR-SEC-001", { candidate: latest.logPath });
+    } else {
+      add("ERR-SMOKE-034", { base, id: latest.id, path: latest.logPath });
+    }
+    return sink.issues;
+  }
+  try {
+    log = readEvidenceLog(safeLogPath);
   } catch {
     add("ERR-SMOKE-034", { base, id: latest.id, path: latest.logPath });
     return sink.issues;

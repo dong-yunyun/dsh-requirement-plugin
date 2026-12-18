@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
-import path from "node:path";
 import type { ArtifactKind, RequirementState } from "../types.js";
 import { ROLE, STAGE_META, AGENTS_MARKER } from "../constants.js";
 import { syncRequirementDocs } from "../docsync.js";
 import {
+  artifactFile,
   loadState,
   nextQuestionId,
   readArtifact,
@@ -16,8 +16,10 @@ import {
   atomicWrite,
   nowIso,
   readText,
+  removeFileIfExists,
   sha256,
 } from "../util.js";
+import { resolveInside } from "../paths.js";
 import { testCodeFingerprint } from "../git.js";
 import { artifactHash } from "../gates.js";
 import {
@@ -88,7 +90,6 @@ export async function questionAction(
         const open = state.questions.filter(
           (question) => question.blocking && question.status === "open",
         );
-        if (open.length > 0) state.blockedOn = "human_question";
         writeQa(state);
         return [
           `已添加 ${questions.length} 个澄清问题。`,
@@ -134,9 +135,6 @@ export async function questionAction(
       const open = state.questions.filter(
         (question) => question.blocking && question.status === "open",
       );
-      if (open.length === 0 && state.blockedOn === "human_question") {
-        state.blockedOn = null;
-      }
       writeQa(state);
       const simpleStage = state.stage === "simple_design" || state.stage === "simple_review";
       return [
@@ -223,7 +221,6 @@ export async function confirmScope(
         conditions: (feasibilityCheck.data?.conditions as string[] | undefined) ?? [],
         confirmedByReviewer: false,
       };
-      if (state.blockedOn === "human_scope") state.blockedOn = null;
       writeGenerated(
         state.controlDir,
         state.id,
@@ -252,8 +249,8 @@ export async function confirmScope(
   );
 }
 
-function writeAgentsGuide(state: RequirementState, content: string): string {
-  const file = path.join(state.codeDir, "AGENTS.md");
+export function writeAgentsGuide(state: RequirementState, content: string): string {
+  const file = resolveInside(state.codeDir, "AGENTS.md").absolute;
   if (existsSync(file)) {
     const existing = readText(file);
     const isOurs = existing.includes(AGENTS_MARKER);
@@ -306,18 +303,12 @@ function allowedArtifacts(stage: RequirementState["stage"]): ArtifactKind[] {
   }
 }
 
-export async function artifactAction(
-  controlDir: string,
+/** Validate author, stage allow-list, content non-empty and the artifact validator for a state. */
+function validateSubmission(
+  state: RequirementState,
   context: { agent: string; sessionID: string },
-  input: {
-    requirementId?: string;
-    kind: ArtifactKind;
-    content: string;
-    dryRun?: boolean;
-  },
-): Promise<string> {
-  const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
-  const state = loadState(controlDir, id);
+  input: { kind: ArtifactKind; content: string },
+): ReturnType<typeof validateArtifact> {
   const author = STAGE_META[state.stage].author;
   if (!author) throw new Error(`当前阶段 ${state.stage} 不接收交付件。`);
   assertRole(context, [author]);
@@ -333,18 +324,47 @@ export async function artifactAction(
   if (validation.errors.length > 0) {
     throw new Error(formatValidation(validation));
   }
+  return validation;
+}
+
+export async function artifactAction(
+  controlDir: string,
+  context: { agent: string; sessionID: string },
+  input: {
+    requirementId?: string;
+    kind: ArtifactKind;
+    content: string;
+    dryRun?: boolean;
+  },
+): Promise<string> {
+  const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
+  const entry = loadState(controlDir, id);
   if (input.dryRun) {
+    // dry-run is read-only: validate against the current state without taking the write lock.
+    const validation = validateSubmission(entry, context, input);
     return `校验通过（dry-run，未写入）。\n${formatValidation(validation)}`;
   }
-  return withState(
-    controlDir,
-    id,
-    {
-      actor: context.agent,
-      action: "artifact.submit",
-      detail: { kind: input.kind },
-    },
-    (current) => {
+  const entryStage = entry.stage;
+  let rollback: (() => void) | undefined;
+  try {
+    return await withState(
+      controlDir,
+      id,
+      {
+        actor: context.agent,
+        action: "artifact.submit",
+        detail: { kind: input.kind },
+      },
+      (current) => {
+      // Everything that depends on mutable state is re-checked inside the lock: a concurrent
+      // review/advance (or CR) may have changed the stage, author, upstream artifacts or the
+      // frozen clarification hash while this submission was waiting.
+      if (current.stage !== entryStage && !allowedArtifacts(current.stage).includes(input.kind)) {
+        throw new Error(
+          `[ERR-ART-021] 交付件提交阶段已变化：入口阶段 ${entryStage}，当前阶段 ${current.stage}，交付件 ${input.kind} 在当前阶段不被接受。`,
+        );
+      }
+      const validation = validateSubmission(current, context, input);
       if (
         input.kind === "clarification" &&
         current.scope.frozen &&
@@ -358,35 +378,71 @@ export async function artifactAction(
           );
         }
       }
-      const agentsGuidePath =
-        input.kind === "agents-guide" ? writeAgentsGuide(current, input.content) : undefined;
-      const written = writeArtifact(current.controlDir, current.id, input.kind, input.content);
-      const old = current.artifacts[input.kind];
-      current.artifacts[input.kind] = {
-        kind: input.kind,
-        path: written.path,
-        sha256: written.sha256,
-        submittedAt: nowIso(),
-        submittedBy: context.agent,
-        version: (old?.version ?? 0) + 1,
-      };
-      if (input.kind === "test-plan" && current.baseCommit) {
+      // Write artifact first, then AGENTS.md, then register in state. On any failure restore the
+      // previous files (best effort) so the disk and the state registration stay consistent.
+      const artifactPath = artifactFile(current.controlDir, current.id, input.kind);
+      const previousArtifact = existsSync(artifactPath) ? readText(artifactPath) : undefined;
+      const agentsGuidePath = resolveInside(current.codeDir, "AGENTS.md").absolute;
+      const previousAgents =
+        input.kind === "agents-guide" && existsSync(agentsGuidePath)
+          ? readText(agentsGuidePath)
+          : undefined;
+      // `restoreFiles` undoes the file writes both on an in-callback failure and if the state save
+      // itself fails after the callback returned (the caller's catch invokes it).
+      const restoreFiles = (): void => {
         try {
-          current.testCodeFingerprint = testCodeFingerprint(
-            current.codeDir,
-            current.baseCommit,
-          );
+          if (previousArtifact !== undefined) atomicWrite(artifactPath, previousArtifact);
+          else removeFileIfExists(artifactPath);
         } catch {
-          current.testCodeFingerprint = "no-test-code";
+          // best-effort rollback
         }
-      }
-      if (
-        input.kind === "design-p1" ||
-        input.kind === "design-p2" ||
-        input.kind === "simple-design" ||
-        input.kind === "test-plan"
-      ) {
-        writeTraceability(current);
+        if (input.kind === "agents-guide") {
+          try {
+            if (previousAgents !== undefined) atomicWrite(agentsGuidePath, previousAgents);
+            else removeFileIfExists(agentsGuidePath);
+          } catch {
+            // best-effort rollback
+          }
+        }
+      };
+      rollback = restoreFiles;
+      let written: { path: string; sha256: string };
+      let writtenGuide: string | undefined;
+      try {
+        written = writeArtifact(current.controlDir, current.id, input.kind, input.content);
+        if (input.kind === "agents-guide") {
+          writtenGuide = writeAgentsGuide(current, input.content);
+        }
+        const old = current.artifacts[input.kind];
+        current.artifacts[input.kind] = {
+          kind: input.kind,
+          path: written.path,
+          sha256: written.sha256,
+          submittedAt: nowIso(),
+          submittedBy: context.agent,
+          version: (old?.version ?? 0) + 1,
+        };
+        if (input.kind === "test-plan" && current.baseCommit) {
+          try {
+            current.testCodeFingerprint = testCodeFingerprint(
+              current.codeDir,
+              current.baseCommit,
+            );
+          } catch {
+            current.testCodeFingerprint = "no-test-code";
+          }
+        }
+        if (
+          input.kind === "design-p1" ||
+          input.kind === "design-p2" ||
+          input.kind === "simple-design" ||
+          input.kind === "test-plan"
+        ) {
+          writeTraceability(current);
+        }
+      } catch (error) {
+        restoreFiles();
+        throw error;
       }
       // Documents are process artifacts: mirror them locally under docs/<id>/ for reading only.
       // They are never committed to git.
@@ -397,8 +453,11 @@ export async function artifactAction(
         `- 路径：${written.path}`,
         `- 哈希：${written.sha256}`,
         `- 版本：${version}`,
-        agentsGuidePath ? `- 已写入代码目录根：${agentsGuidePath}` : "",
-        agentsGuidePath ? "- 请提交 AGENTS.md 后再运行 req_verify。" : "",
+        current.stage !== entryStage
+          ? `- 阶段已变化：${entryStage} → ${current.stage}（已按当前阶段重新校验）`
+          : "",
+        writtenGuide ? `- 已写入代码目录根：${writtenGuide}` : "",
+        writtenGuide ? "- 请提交 AGENTS.md 后再运行 req_verify。" : "",
         docLine,
         validation.warnings.length
           ? `- 警告：\n${validation.warnings.map((item) => `  - ${item}`).join("\n")}`
@@ -406,6 +465,12 @@ export async function artifactAction(
       ]
         .filter(Boolean)
         .join("\n");
-    },
-  );
+      },
+    );
+  } catch (error) {
+    // If the state save failed after the files were written, restore them so the disk does not
+    // claim a registration that never happened.
+    rollback?.();
+    throw error;
+  }
 }

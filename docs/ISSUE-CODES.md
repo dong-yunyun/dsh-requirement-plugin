@@ -177,4 +177,16 @@
 | `ERR-SMOKE-033` | error | SMOKE | 无法计算代码指纹 | `{base}：无法计算代码指纹：{error}` |
 | `ERR-SMOKE-034` | error | SMOKE | smoke 证据日志不可读 | `{base}：smoke 证据 {id} 的日志不可读（{path}）。` |
 | `ERR-SMOKE-035` | error | SMOKE | smoke 证据日志不合格 | `{base}：smoke 证据 {id} 日志不合格——{error}` |
+| `ERR-STORE-001` | error | STORE | 状态锁等待超时 | `状态锁等待超时（ERR-STORE-001）：锁路径 {lockPath}。请确认持有进程未在执行长命令（长命令应在锁外执行），稍后用 req_status 重试或重新执行 req_verify/req_advance；不要手工删除 state.lock，陈旧锁会在持有者退出后自动清理。` |
+| `ERR-STORE-002` | error | STORE | 状态 schema 版本不兼容或迁移失败 | `需求状态 schema 版本不兼容或迁移失败：{detail}` |
+| `ERR-STORE-003` | error | STORE | 状态 revision 不一致 | `需求状态 revision 不一致（期望 {expected}，磁盘 {actual}）：请重新读取状态后再写入。` |
+| `ERR-STORE-004` | error | STORE | events 归档不一致 | `events 归档不一致（ERR-STORE-004）：{detail}` |
+| `ERR-STORE-005` | error | STORE | 同异步调用链重复获取状态锁 | `同异步调用链重复获取状态锁（ERR-STORE-005）：{key}。请把 loadState→修改→saveState 合并到同一个 withState/withStateLock 临界区，或把内部函数改为接收已加载的 state 参数。` |
+| `ERR-STORE-010` | error | STORE | 需求状态文件损坏 | `需求状态文件损坏：{id}（{error}）` |
+| `ERR-STORE-011` | error | STORE | 需求目录已存在，拒绝覆盖 | `需求目录已存在，拒绝覆盖：{id}` |
+| `ERR-SEC-001` | error | SEC | 路径越界或非法 | `非法路径（ERR-SEC-001）：{candidate}。路径必须是根目录内的相对路径，不允许绝对路径、盘符/UNC、NUL、.. 或 symlink 逃逸。` |
+| `ERR-EVID-005` | error | EVID | 验证期间代码/状态变化，证据已丢弃 | `验证期间代码/状态发生变化（ERR-EVID-005），本次证据已丢弃，请重新运行验证命令。` |
+| `ERR-ART-020` | error | ART | 交付件文件与状态注册不一致 | `交付件文件与状态注册不一致（ERR-ART-020）：{kind}。请重新提交该交付件（req_artifact）以恢复一致。` |
+| `ERR-ART-021` | error | ART | 交付件提交阶段已变化 | `交付件提交阶段已变化（ERR-ART-021）：入口阶段 {from}，当前阶段 {to}，交付件 {kind} 在当前阶段不被接受。` |
+| `ERR-REV-061` | error | REV | 评审提交期间阶段/材料变化 | `评审提交期间阶段或材料发生变化（ERR-REV-061）：请重新取材料后提交。` |
 | `ERR-GEN-001` | error | GEN | 通用校验错误（迁移期未标注码的遗留错误） | `校验错误：{message}` |

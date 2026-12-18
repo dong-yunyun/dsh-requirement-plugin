@@ -21,19 +21,13 @@ import path from "node:path";
 import type { RequirementState } from "./types.js";
 import { STAGE_META } from "./constants.js";
 import { assertRequirementId, atomicWrite, ensureDir, readText } from "./util.js";
+import { redactSecrets } from "./redact.js";
+import { resolveInside } from "./paths.js";
+import { requirementDir } from "./requirement-paths.js";
 
-/** Complete secret-shaped tokens: `sk-` plus at least 20 key characters. */
-const SECRET_PATTERN = /(sk-[A-Za-z0-9_\-]{20,})/g;
-
-/**
- * Mask complete API-key-shaped tokens (`sk-…`) in text that is about to enter a repository.
- *
- * Only complete tokens are masked: a short `sk-abc` fragment is left alone so documentation that
- * merely mentions the prefix keeps working. Applying the mask twice is a no-op.
- */
-export function redactSecrets(text: string): string {
-  return text.replace(SECRET_PATTERN, "sk-****");
-}
+// Compatibility re-export: the unified redaction rules live in `redact.ts`; the `sk-****` output
+// contract is preserved for existing callers/tests.
+export { redactSecrets };
 
 /** The document assets the workflow produces, in reading order. */
 export const DOC_FILES = [
@@ -172,8 +166,9 @@ function copyDirectory(source: string, target: string, prefix: string): string[]
   if (!existsSync(source)) return [];
   const copied: string[] = [];
   for (const entry of readdirSync(source, { withFileTypes: true })) {
-    const from = path.join(source, entry.name);
-    const to = path.join(target, entry.name);
+    // Both sides are validated to stay inside their roots (symlink/.. escapes -> ERR-SEC-001).
+    const from = resolveInside(source, entry.name).absolute;
+    const to = resolveInside(target, entry.name).absolute;
     if (entry.isDirectory()) {
       copied.push(...copyDirectory(from, to, `${prefix}${entry.name}/`));
       continue;
@@ -195,26 +190,35 @@ function copyDirectory(source: string, target: string, prefix: string): string[]
  */
 export function copyDocumentAssets(source: string, target: string, meta: DocMeta): DocExport {
   assertRequirementId(meta.id);
-  ensureDir(target);
+  // Both roots are resolved and every copied path is validated against them (ERR-SEC-001).
+  const sourceRoot = resolveInside(source, ".").real;
+  const targetRoot = resolveInside(target, ".").absolute;
+  ensureDir(targetRoot);
   // A legacy full snapshot (or an earlier run) may have mirrored state and logs here; a document
   // copy must not commit them, so they are removed before anything is staged.
   for (const entry of NON_DOCUMENTS) {
-    rmSync(path.join(target, entry), { recursive: true, force: true });
+    rmSync(resolveInside(targetRoot, entry).absolute, { recursive: true, force: true });
   }
   const files: string[] = [];
   for (const file of [...DOC_FILES, ...DOC_SUPPLEMENTS]) {
-    const from = path.join(source, file);
+    const from = resolveInside(sourceRoot, file).absolute;
     if (!existsSync(from)) continue;
-    copyRedactedFile(from, path.join(target, file));
+    copyRedactedFile(from, resolveInside(targetRoot, file).absolute);
     files.push(file);
   }
-  files.push(...copyDirectory(path.join(source, "reviews"), path.join(target, "reviews"), "reviews/"));
+  files.push(
+    ...copyDirectory(
+      resolveInside(sourceRoot, "reviews").absolute,
+      resolveInside(targetRoot, "reviews").absolute,
+      "reviews/",
+    ),
+  );
   // The index echoes the requirement title, so it is masked too.
   atomicWrite(
-    path.join(target, "README.md"),
+    resolveInside(targetRoot, "README.md").absolute,
     redactSecrets(docsIndexMarkdown(meta, ["README.md", ...files])),
   );
-  return { target, files: ["README.md", ...files] };
+  return { target: targetRoot, files: ["README.md", ...files] };
 }
 
 /** The document meta of one live requirement state. */
@@ -230,8 +234,8 @@ export function docMetaOf(state: RequirementState): DocMeta {
 
 /** Mirror `<controlDir>/.requirements/<id>/` into `<codeDir>/docs/<id>/`. */
 export function exportRequirementDocs(state: RequirementState): DocExport {
-  const source = path.join(state.controlDir, ".requirements", state.id);
-  const target = path.join(state.codeDir, "docs", state.id);
+  const source = requirementDir(state.controlDir, state.id);
+  const target = resolveInside(state.codeDir, `docs/${state.id}`).absolute;
   return copyDocumentAssets(source, target, docMetaOf(state));
 }
 

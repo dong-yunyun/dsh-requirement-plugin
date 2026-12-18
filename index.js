@@ -22,16 +22,16 @@ import { fileURLToPath } from 'node:url'
 import * as service from './lib/service/index.js'
 import { ROLE_LABEL, STAGE_META } from './lib/constants.js'
 import {
-  findActiveRequirement,
-  listStates,
-  loadState,
-  saveState,
-  withLock,
-  appendEvent,
+  pickActiveRequirement,
+  scanStates,
+  withStateDecision,
 } from './lib/store.js'
+import { deriveBlockedReasons } from './lib/blocked-on.js'
+import { legacyWorkflowWarning, isLegacyRequirement } from './lib/workflow-version.js'
+import { configureRedaction, redactSecrets } from './lib/redact.js'
+import { setStateLockOptions } from './lib/state-lock.js'
 import { isGitRepo, currentBranch, isWorkingTreeClean } from './lib/git.js'
 import { improvementsDir } from './lib/improvements.js'
-import { nowIso } from './lib/util.js'
 import { directRunner, setShellRunner } from './lib/shell-run.js'
 import { createPendingPresetCache } from './lib/pending-presets.js'
 import {
@@ -87,6 +87,12 @@ export const CONFIG_DEFAULTS = {
   controlDir: '',
   /** Timeout for one configured build/test command. */
   commandTimeoutMs: 20 * 60 * 1000,
+  /** Total wait budget for the cross-process requirement state lock (ms). */
+  stateLockTimeoutMs: 60000,
+  /** Corrupt/lost lock files older than this are considered stale (ms). */
+  stateLockStaleMs: 300000,
+  /** Extra redaction regex sources (strings) applied to every display surface. */
+  redactPatterns: [],
   /** Inject the stage banner section. */
   workflowSection: true,
   /** Inject the role persona section. */
@@ -785,17 +791,26 @@ function makeBannerSource(config) {
   return (agent, role) => {
     try {
       const controlDir = controlDirFor(agent, config)
-      const key = `${controlDir}:${agent?.id ?? ''}:${role}`
+      // Corrupted requirement directories are surfaced explicitly instead of being treated as
+      // "no requirement"; include them (and the live state revision) in the cache key so a new
+      // corrupted directory invalidates the cached banner.
+      const scan = scanStates(controlDir)
+      const state = pickActiveRequirement(scan.states, agent?.id)
+      const corrupted = scan.corrupted.map((entry) => ({ id: entry.id, error: entry.error }))
+      const key = `${controlDir}:${agent?.id ?? ''}:${role}:${corrupted.map((c) => `${c.id}:${c.error}`).join('|')}:${state ? `${state.id}:${state.revision}:${state.updatedAt}` : ''}`
       const now = Date.now()
       const hit = cache.get(key)
       if (TTL_MS > 0 && hit && now - hit.at < TTL_MS) return hit.text
-      const state = findActiveRequirement(controlDir, agent?.id)
+      const corruptedLines = corrupted.map(
+        (entry) => `⚠ 无法读取的需求目录：${entry.id}（ERR-STORE-010: ${entry.error}）；请修复/恢复，不会被覆盖或重新分配。`,
+      )
       let text
       if (!state) {
-        text =
+        const base =
           role === 'req-lead'
             ? '[需求全流程] 本项目当前没有在途需求。要用全流程就调用 `req_create`；只想看历史就调用 `req_list`。'
             : '[需求全流程] 本项目当前没有在途需求。等待主控创建或指派需求。'
+        text = redactSecrets([base, ...corruptedLines].join('\n'))
       } else {
         const openQuestions = state.questions.filter((q) => q.blocking && q.status === 'open').length
         const findings = state.reviews
@@ -806,20 +821,27 @@ function makeBannerSource(config) {
         ).length
         const author = STAGE_META[state.stage]?.author
         const inputLine = reviewInputLine(state, role)
-        text = [
-          '[需求全流程]',
-          `需求：${state.id} ${state.title}`,
-          `执行模式：${state.mode === 'simple' ? '简易' : '标准'}`,
-          `阶段：${state.stage}（${STAGE_META[state.stage]?.label ?? state.stage}）`,
-          `状态：${state.status}${state.blockedOn ? ` / 等待 ${state.blockedOn}` : ''}`,
-          `未决：问题 ${openQuestions} / 意见 ${findings} / 缺陷 ${defects}`,
-          author ? `本阶段作者：${ROLE_LABEL[author] ?? author}（${author}）` : '',
-          `你当前的角色：${labelFor(role)}（${role}）`,
-          inputLine,
-          '规则：不跳过阶段；不替其他角色写交付件；评审意见闭环后才能推进；所有缺陷闭环后才能 GA。',
-        ]
-          .filter(Boolean)
-          .join('\n')
+        const blocked = deriveBlockedReasons(state)
+        const legacy = legacyWorkflowWarning(state)
+        text = redactSecrets(
+          [
+            '[需求全流程]',
+            `需求：${state.id} ${state.title}`,
+            `执行模式：${state.mode === 'simple' ? '简易' : '标准'}`,
+            `流程版本：${isLegacyRequirement(state) ? 'legacy（v1，旧规则）' : 'v2（当前规则）'}`,
+            `阶段：${state.stage}（${STAGE_META[state.stage]?.label ?? state.stage}）`,
+            `状态：${state.status}${blocked.length ? ` / 等待 ${blocked.join('、')}` : ''}`,
+            `未决：问题 ${openQuestions} / 意见 ${findings} / 缺陷 ${defects}`,
+            author ? `本阶段作者：${ROLE_LABEL[author] ?? author}（${author}）` : '',
+            `你当前的角色：${labelFor(role)}（${role}）`,
+            inputLine,
+            legacy ? `警告：${legacy}` : '',
+            ...corruptedLines,
+            '规则：不跳过阶段；不替其他角色写交付件；评审意见闭环后才能推进；所有缺陷闭环后才能 GA。',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        )
       }
       cache.set(key, { at: now, text })
       if (cache.size > 64) cache.clear()
@@ -849,15 +871,25 @@ function doctorText(call, config) {
   lines.push(
     `- 自动续跑：${config.autoDrive ? '开' : '关'}，上限 ${config.maxAutoContinuations} 次`,
   )
-  const states = listStates(call.controlDir)
+  const scan = scanStates(call.controlDir)
+  const states = scan.states
   lines.push(`- 需求数量：${states.length}`)
   for (const state of states.slice(0, 5)) {
     lines.push(`  - ${state.id}：${state.stage} / ${state.status} / 分支 ${state.branch}`)
+  }
+  if (scan.corrupted.length > 0) {
+    lines.push('', '## 无法读取的需求目录（ERR-STORE-010）', '')
+    for (const entry of scan.corrupted) {
+      lines.push(`- ⚠ ${entry.id}：${entry.code} ${entry.error}（目录 ${entry.dir}）`)
+    }
+    lines.push('- 请手动修复/恢复损坏的 state.json；插件不会跳过并重新分配 ID，也不会覆盖原目录。')
   }
   const active = states.find((state) => state.status === 'active')
   if (active) {
     lines.push('', '## 当前需求', `- 需求：${active.id} ${active.title}`)
     lines.push(`- 执行模式：${active.mode === 'simple' ? '简易（simple）' : '标准（standard）'}`)
+    lines.push(`- 流程版本：${isLegacyRequirement(active) ? 'legacy（v1，旧规则兼容）' : 'v2（当前规则）'}`)
+    if (isLegacyRequirement(active)) lines.push(`- 警告：${legacyWorkflowWarning(active)}`)
     lines.push(`- 代码目录：${active.codeDir}`)
     lines.push(`- 代码目录是 git 仓库：${isGitRepo(active.codeDir) ? '是' : '否'}`)
     if (isGitRepo(active.codeDir)) {
@@ -1132,48 +1164,70 @@ async function continueRequirement(ctx, config, mounted) {
   if ((agent.inbox?.nextTurn?.length ?? 0) > 0) return
   if ((agent.inbox?.nextStep?.length ?? 0) > 0) return
   const controlDir = controlDirFor(agent, config)
-  const probe = findActiveRequirement(controlDir, agent.id)
+  const scan = scanStates(controlDir)
+  const probe = pickActiveRequirement(scan.states, agent.id)
+  if (scan.corrupted.length > 0 && !probe) {
+    // Corrupted requirement directories must never be treated as "no requirement": do not start
+    // or overwrite anything, just skip with a warning.
+    ctx.logger?.warn?.(
+      `[requirement] 自动续跑跳过：存在无法读取的需求目录 ${scan.corrupted.map((entry) => entry.id).join('、')}（ERR-STORE-010）`,
+    )
+    return
+  }
   if (!probe || probe.status !== 'active') return
   if (probe.stage === 'ga' || probe.stage === 'cancelled') return
   if (!probe.autoDrive?.enabled || probe.autoDrive.paused) return
-  if (probe.blockedOn) return
+  if (deriveBlockedReasons(probe).length > 0) return
   if (probe.leadSessionID && probe.leadSessionID !== agent.id) return
 
   const cap = Math.max(1, Number(config.maxAutoContinuations) || CONFIG_DEFAULTS.maxAutoContinuations)
-  const outcome = await withLock(`${controlDir}:${probe.id}:autodrive`, async () => {
-    const state = loadState(controlDir, probe.id)
-    if (!state.autoDrive.enabled || state.autoDrive.paused) return { kind: 'skip' }
-    if (state.autoDrive.continuations >= cap) {
-      state.autoDrive.paused = true
-      state.autoDrive.noProgressCount = 0
-      saveState(state)
-      return { kind: 'capped', id: state.id }
-    }
-    const stalled =
-      state.autoDrive.lastRevision === state.revision && state.autoDrive.lastStage === state.stage
-    state.autoDrive.noProgressCount = stalled ? state.autoDrive.noProgressCount + 1 : 0
-    state.autoDrive.continuations += 1
-    state.autoDrive.lastRevision = state.revision
-    state.autoDrive.lastStage = state.stage
-    const pause = state.autoDrive.noProgressCount >= 2
-    if (pause) {
-      state.autoDrive.paused = true
-      state.autoDrive.noProgressCount = 0
-    }
-    saveState(state)
-    appendEvent(controlDir, state.id, {
-      at: nowIso(),
+  // Unified state mutation entry: same state lock as every tool mutation (revision/events/archive
+  // stay consistent); the old `:autodrive` lock bypassed `withState` and could lose updates.
+  const outcome = await withStateDecision(
+    controlDir,
+    probe.id,
+    {
       actor: 'system',
       action: 'autodrive.continue',
-      stage: state.stage,
-      revision: state.revision,
-      detail: {
+      detail: (state) => ({
         continuations: state.autoDrive.continuations,
         paused: state.autoDrive.paused,
-      },
-    })
-    return { kind: pause ? 'stalled' : 'continue', id: state.id, stage: state.stage }
-  })
+      }),
+    },
+    (state) => {
+      if (!state.autoDrive.enabled || state.autoDrive.paused) {
+        return { result: { kind: 'skip' }, commit: false }
+      }
+      if (deriveBlockedReasons(state).length > 0) {
+        return { result: { kind: 'skip' }, commit: false }
+      }
+      if (state.leadSessionID && state.leadSessionID !== agent.id) {
+        return { result: { kind: 'skip' }, commit: false }
+      }
+      if (state.autoDrive.continuations >= cap) {
+        state.autoDrive.paused = true
+        state.autoDrive.noProgressCount = 0
+        return { result: { kind: 'capped', id: state.id }, commit: true }
+      }
+      const stalled =
+        state.autoDrive.lastRevision === state.revision && state.autoDrive.lastStage === state.stage
+      state.autoDrive.noProgressCount = stalled ? state.autoDrive.noProgressCount + 1 : 0
+      state.autoDrive.continuations += 1
+      // withState bumps revision after this callback returns; record the revision the saved state
+      // will carry so the next round compares like-for-like.
+      state.autoDrive.lastRevision = state.revision + 1
+      state.autoDrive.lastStage = state.stage
+      const pause = state.autoDrive.noProgressCount >= 2
+      if (pause) {
+        state.autoDrive.paused = true
+        state.autoDrive.noProgressCount = 0
+      }
+      return {
+        result: { kind: pause ? 'stalled' : 'continue', id: state.id, stage: state.stage },
+        commit: true,
+      }
+    },
+  )
 
   if (outcome.kind === 'skip') return
   if (outcome.kind === 'capped') {
@@ -1273,6 +1327,13 @@ export function apply(ctx, rawConfig = {}) {
   }
 
   installShellRunner(ctx, config)
+  // Apply state-lock/redaction configuration once per plugin load. Invalid redaction patterns are
+  // rejected here (ERR-CFG-001) instead of failing silently at display time.
+  setStateLockOptions({
+    timeoutMs: Number(config.stateLockTimeoutMs),
+    staleMs: Number(config.stateLockStaleMs),
+  })
+  configureRedaction({ patterns: config.redactPatterns ?? [] })
   const banner = makeBannerSource(config)
   const toolDefs = toolDefinitions(config)
   const commands = commandTools(config)

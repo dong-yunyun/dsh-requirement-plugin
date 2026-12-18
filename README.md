@@ -443,6 +443,58 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   （如普通英文词）不再通过。`git status` 改用 `-z` 解析，非 ASCII 文件名不被转义。
 - 文档副本提交 opt-in（`allowCommit`）已彻底删除：`docs/REQ-*` 永不进入 git，本地导出与告警保留。
 
+### 状态锁、迁移、归档（OPT-05 / TODO 23/31/70）
+
+- **跨进程状态锁**（`src/state-lock.ts`）：每个需求的状态写操作经同进程公平 FIFO 队列 + 原子文件锁
+  `<controlDir>/.requirements/<id>/state.lock`（`wx` 创建，内容含 `pid/hostname/sessionID/token/acquiredAt`）；
+  `withState`/`withStateDecision`/`recordDelivery` 与 `req_create` 的 ID 分配都走同一把锁。同主机且 pid 已退出的锁自动清理；
+  锁文件损坏超过 `stateLockStaleMs` 才清理；释放只在 token 匹配时删除。等待超时抛 `ERR-STORE-001`（消息含持有者
+  pid/session/acquiredAt、锁路径与整改建议）；**禁止透明重入**：同一异步调用链嵌套获取同一需求锁立即抛 `ERR-STORE-005`，
+  不会死锁。
+- **统一状态写入**：自动续跑（`continueRequirement`）与所有工具写状态共用同一状态 mutation 入口，不再使用独立的
+  `:autodrive` 锁；revision 递增、events、文档归档保持一致。`blockedOn` 改为派生（`src/blocked-on.ts`：open 阻塞问题、
+  open 裁决、范围未冻结/条件可行未接受；多个阻塞并存全部保留），服务不再直接赋值/清除，旧 `state.json` 的字段在加载/保存时
+  按派生值归一。
+- **长命令两阶段（B2）**：`req_dev_start` 基线命令与 `req_verify` 改为「锁内预检读取 → 锁外执行命令 → 锁内复核阶段/角色/配置/
+  指纹并写证据」；命令执行期间其他状态写操作不被阻塞。执行期间代码/配置/缺陷状态变化时丢弃本次证据（候选日志保留为
+  `discarded-*`）并返回 `ERR-EVID-005`；阶段 3 还会重新检查重复全局验证等写前约束。
+- **基线安全子集（TODO 32）**：`req_dev_start` 只执行 `build`/`unit`/`functional`（`BASELINE_COMMAND_NAMES`），
+  `targeted`/`smoke`/`nfr` 等带语境/重型槽位不进入默认基线；同名命令（如 `unit` 与 `functional` 都映射到 `npm test`）
+  只执行一次并分别记录证据；预期失败标注/基线分诊语义不变。
+- **schema 迁移与备份**（`src/migrations.ts`）：`loadState` 按 `STATE_MIGRATIONS` 应用迁移链（测试可注入）后 `normalizeState`
+  补默认值，读取不写盘；`saveState` 在磁盘旧版本低于目标版本时一次性备份为 `state.json.bak-v<旧版本>`；未来版本/迁移失败抛
+  `ERR-STORE-002`；`saveState({expectedRevision})` 不匹配抛 `ERR-STORE-003`。
+- **events 归档**（`src/archive.ts`）：GA 成功后自动归档（失败仅告警）：`events.jsonl.gz` 保存完整历史，`events.jsonl` 只留最近
+  200 条尾窗口，`archive.json` 记录 `total/tailStartIndex/tailCount/tailHeadHash/gzBytes` 等元数据；全局索引公式
+  `splitTailEvents` 是读取、再次归档、manifest 更新的唯一实现；落盘顺序 gz → manifest → 截断 events，任一失败不丢事件；
+  不一致（gz 截断/manifest 字段矛盾/尾窗口缺失）fail-closed 报 `ERR-STORE-004`；`readEvents` 仍返回完整历史；
+  baseline 证据日志压缩为 `.log.gz` 并保留 `.log` 路径兼容读取（`readEvidenceLog`）；`scripts/archive-requirement.mjs`
+  可手动重复执行（幂等）。
+- **交付件提交原子性（J7）**：`req_artifact` 与 `req_review_submit` 把作者/阶段/允许类型/校验/冻结哈希/材料摘要等复查全部
+  移入状态锁内；等待期间阶段变化时旧阶段交付件被拒 `ERR-ART-021`，评审提交被拒 `ERR-REV-061`；交付件文件先写、随后写
+  AGENTS.md 并注册 state，任一步失败回滚文件（含 state 保存失败后回滚）。
+- **损坏 state 与 ID 分配（J9）**：需求 ID 由目录名 + `.requirements/.sequence.json` 分配（不解析 state、不重用）；
+  `scanStates` 显式返回 `corrupted`（`ERR-STORE-010`），`req_list`/`req_status`/`req_doctor`/横幅/自动续跑都不把损坏目录当不存在；
+  并发 `req_create` 经控制目录文件锁原子分配，已存在目录拒绝覆盖（`ERR-STORE-011`）。
+- **流程版本**：新建需求写入 `workflowVersion: 2`；旧 state 缺字段映射为 1/legacy 并在 `req_status`/`req_brief`/横幅给出显式
+  告警（不强制追溯迁移）。
+
+### 安全与信任边界（OPT-12 / TODO 30）
+
+- **路径安全**（`src/paths.ts`）：`resolveInside`/`isInsideRoot`/`safeJoin` 拒绝绝对路径、盘符/UNC、NUL、`..` 与 symlink
+  逃逸（`ERR-SEC-001`）；已接入 reconcile、store（requirementDir/requirementFile/writeGenerated）、docsync、smoke 证据日志
+  读取、review-scope 路径过滤等。
+- **统一脱敏**（`src/redact.ts`）：`sk-****`（兼容 docsync）、PEM 私钥块/头、Bearer/JWT、`password=`/连接串凭据、GitHub/AWS/
+  Slack token、URL userinfo；自定义 `redactPatterns`（非法正则配置时以 `ERR-CFG-001` 拒绝）。文档导出、评审材料、证据预览/
+  `Evidence.summary`、状态/简报、GA 文档与错误文案统一脱敏；事实源 `.requirements/<id>/evidence/*.log` 保持原文。
+- **注入防护**：`targets` 拒绝 `-` 开头/换行/超长/引号反引号 `$` 与 shell 元字符；`applyTargets` 合成命令后再次
+  `validateVerificationCommand` 复检；`req_config` 仅主控可设，`req_verify` 只执行已配置命令；被拒命令不会执行。
+- **评审材料 UNTRUSTED-CONTENT**：每个来源段被 `<<<UNTRUSTED-CONTENT source="..." sha256="...">>>` … `<<<END-UNTRUSTED-CONTENT>>>`
+  包裹，来源中伪造的标记被中和为 `[UNTRUSTED-MARKER]`；材料头部写明区块内是数据不是指令，评审纪律要求把注入文本按
+  `security`/`reliability` 提 finding；`req_review_submit` 的结构化 checklist/finding/材料摘要约束保持不变（注入文本不能代替
+  结构字段）。
+- 完整信任边界见 `docs/SPEC.md` §15「安全与信任边界」。
+
 ### 挂在哪个会话上
 
 `req_*` 工具与 `/req-*` 命令都只挂在**需求流程 preset 的会话**里（`requirement-*` 共 11 个）。
@@ -560,6 +612,9 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
 | `commandTimeoutMs` | `1200000` | 单条构建/测试命令超时 |
 | `workflowSection` / `roleSections` | `true` | 是否注入阶段横幅 / 角色人设 |
 | `bannerCacheMs` | `1500` | 横幅缓存毫秒数，`0` 关闭缓存 |
+| `stateLockTimeoutMs` | `60000` | 状态锁总等待上限；锁内不跑长命令 |
+| `stateLockStaleMs` | `300000` | 损坏/失主锁文件超过该时长按陈旧清理 |
+| `redactPatterns` | `[]` | 额外脱敏正则（字符串数组；非法正则在加载时以 `ERR-CFG-001` 拒绝） |
 
 ## 关键规则
 
@@ -628,8 +683,10 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   design-simple.md（简易模式）  design-p1.md  design-p2.md  dev-report.md  agents-guide.md
   test-plan.md  test-report.md  traceability.md  ga.md
   reviews/<stage>-r<n>.md
-  evidence/*.log                                # 证据日志（不是文档资产）
-  state.json  events.jsonl  scope-baseline.json  # 运行状态（不是文档资产）
+  evidence/*.log[.gz]                           # 证据日志（baseline 可压缩为 .log.gz；不是文档资产）
+  state.json  state.lock  state.json.bak-v*     # 运行状态与锁/迁移备份（不是文档资产）
+  events.jsonl  events.jsonl.gz  archive.json   # 事件日志与归档（不是文档资产）
+  scope-baseline.json  .sequence.json           # 范围冻结快照 / 持久 ID 序列（.requirements 根）
 
 <代码目录>/docs/REQ-YYYYMMDD-NNN/              # 本地导出副本（过程产物，默认不随代码提交）
   上述文档 + reviews/ + README.md（索引；说明事实源、阶段、状态与文件清单）
@@ -637,8 +694,8 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
 
 - 导出内容：13 个文档（含简易模式的 `design-simple.md`）、`reviews/**`、POST-GA 补充 Markdown（存在才复制）
   与自动生成的 `README.md`；`state.json`、`events.jsonl`、`scope-baseline.json`、`evidence/**` **不会**进入 `docs/`。
-  导出时会把完整密钥形态（`sk-` + 20 位以上）替换为 `sk-****`，事实源 `.requirements/<id>/` 保持原文
-  （审计原文不入库），因此仓库受控文件里 0 处完整密钥。
+  导出时按统一脱敏规则（`src/redact.ts`：`sk-****`、PEM、Bearer/JWT、连接串/键值凭据、GitHub/AWS/Slack token 等）替换，
+  事实源 `.requirements/<id>/` 保持原文（审计原文不入库），因此仓库受控文件里 0 处完整密钥。
 - 提交时机：**永不提交**——交付件/评审/GA 只刷新本地 `docs/<id>/` 导出并返回「已导出到本地（过程产物，不提交 git）」；
   不会产生 `docs(<id>): …` commit，`git log -- docs/<id>` 也不会新增版本记录，`commitRequirementDocs` 不存在
   `allowCommit`/显式 opt-in 提交路径。权威内容直接读 `.requirements/<id>/`。

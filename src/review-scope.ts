@@ -64,6 +64,17 @@ function normalized(file: string): string {
   return file.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
 }
 
+/**
+ * Defence in depth for paths coming from git: git returns repository-relative paths, but a
+ * repository containing malicious file names must never smuggle an absolute path, `..` traversal
+ * or NUL into a diff command or review material.
+ */
+function safeGitPath(file: string): boolean {
+  if (!file || file.includes("\0")) return false;
+  if (/^[A-Za-z]:/.test(file) || file.startsWith("/") || file.startsWith("\\")) return false;
+  return !file.split(/[\\/]/).some((segment) => segment === "..");
+}
+
 function reasonFor(classification: DeliverableClassification): string {
   if (!classification.allowed) {
     const label = classification.category === "output" ? "结果产物" : "过程产物";
@@ -79,8 +90,10 @@ function reasonFor(classification: DeliverableClassification): string {
 /** Resolve which changed files enter the review target and which are excluded. Pure. */
 export function resolveReviewScope(input: ReviewScopeInput): ReviewScope {
   const stage = input.stage;
-  const changed = [...new Set(input.changed.map(normalized).filter(Boolean))].sort();
-  const declaredFiles = [...new Set((input.declaredFiles ?? []).map(normalized).filter(Boolean))];
+  const changed = [...new Set(input.changed.map(normalized).filter(Boolean).filter(safeGitPath))].sort();
+  const declaredFiles = [
+    ...new Set((input.declaredFiles ?? []).map(normalized).filter(Boolean).filter(safeGitPath)),
+  ];
   const declared = new Set(declaredFiles);
   const included: string[] = [];
   const excluded: ExcludedReviewFile[] = [];

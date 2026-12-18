@@ -1,3 +1,4 @@
+import { existsSync, renameSync } from "node:fs";
 import path from "node:path";
 import { runShellCommand } from "../shell-run.js";
 import type { Defect, RequirementState, Role, Severity, Stage } from "../types.js";
@@ -6,14 +7,18 @@ import {
   loadState,
   nextDefectId,
   nextEvidenceId,
-  requirementDir,
+  requirementFile,
   resolveRequirementId,
   withState,
 } from "../store.js";
+import { withStateLock } from "../state-lock.js";
 import {
   atomicWrite,
+  ensureDir,
   nowIso,
+  safeFilePart,
   sha256,
+  shortId,
   truncate,
 } from "../util.js";
 import {
@@ -28,9 +33,12 @@ import {
 import { assertLeadSession, assertRole, assertStage } from "./common.js";
 import {
   missingRequiredCommands,
+  validateVerificationCommand,
   validateVerificationCommands,
 } from "../config-check.js";
 import { nfrIndicatorsFor } from "../gates.js";
+import { redactSecrets } from "../redact.js";
+import type { VerificationCommandName } from "../types.js";
 
 interface CommandResult {
   exitCode: number;
@@ -52,6 +60,19 @@ async function runShell(
   return runShellCommand(command, cwd, timeoutMs);
 }
 
+/**
+ * Slots that are safe to execute as part of the `req_dev_start` baseline without extra context.
+ * Contextual/heavy slots (`targeted`, `smoke`, `nfr`) are never part of the default baseline;
+ * they run only through explicit `req_verify` (or explicit command selection).
+ */
+export const BASELINE_COMMAND_NAMES: VerificationCommandName[] = ["build", "unit", "functional"];
+
+export function baselineCommandNames(commands: Record<string, string>): string[] {
+  return BASELINE_COMMAND_NAMES.filter(
+    (name) => typeof commands[name] === "string" && commands[name].trim().length > 0,
+  );
+}
+
 interface VerifyRunExtra {
   /** `global` marks a non-targeted command as a global verification (functional/test do too). */
   scope?: "targeted" | "global";
@@ -63,14 +84,21 @@ interface VerifyRunExtra {
 }
 
 /** Safe rendering of one test target argument for a shell command. */
-function formatTarget(target: string): string {
-  const value = target.trim();
+export function formatTarget(target: string): string {
+  const value = String(target ?? "").trim();
   if (!value) throw new Error("targeted 的每个测试目标都不能为空。");
   if (/[\r\n\0]/.test(value)) {
     throw new Error(`测试目标包含非法控制字符：${JSON.stringify(value)}`);
   }
+  if (value.length > 512) {
+    throw new Error(`测试目标过长（>512 字符）：${JSON.stringify(value.slice(0, 40))}…`);
+  }
+  // A leading dash would be parsed as an option by the test runner (argument injection).
+  if (value.startsWith("-")) {
+    throw new Error(`测试目标不能以 - 开头（防参数注入）：${JSON.stringify(value)}`);
+  }
   if (/^[A-Za-z0-9_./:@\\-]+$/.test(value)) return value;
-  if (/["%^&|<>()`$;!*?{}\[\]]/.test(value)) {
+  if (/["'%^&|<>()`$;!*?{}\[\]]/.test(value)) {
     throw new Error(
       `测试目标包含不安全的 shell 字符：${JSON.stringify(value)}。请只传测试路径/名称。`,
     );
@@ -78,84 +106,184 @@ function formatTarget(target: string): string {
   return `"${value}"`;
 }
 
+/** Verify a synthesized targeted command again after target substitution (injection defence). */
+export function assertSafeSynthesizedCommand(command: string, cwd: string): void {
+  const errors = validateVerificationCommand("targeted", command, cwd);
+  if (errors.length > 0) {
+    throw new Error(`targeted 合成命令复检未通过：\n- ${errors.join("\n- ")}`);
+  }
+}
+
 /** Substitute `{targets}` (or append targets when the command has no placeholder). */
-export function applyTargets(command: string, targets: string[]): string {
+export function applyTargets(command: string, targets: string[], cwd?: string): string {
   if (targets.length === 0) {
     throw new Error("scope=targeted 需要非空的 targets（受影响测试路径/名称）。");
   }
   const rendered = targets.map(formatTarget).join(" ");
-  return command.includes("{targets}")
+  const synthesized = command.includes("{targets}")
     ? command.split("{targets}").join(rendered)
     : `${command} ${rendered}`;
+  assertSafeSynthesizedCommand(synthesized, cwd ?? process.cwd());
+  return synthesized;
 }
 
-async function runConfiguredCommands(
-  state: RequirementState,
-  names: string[],
+interface CommandPlan {
+  name: string;
+  kind: string;
+  command: string;
+  targeted: boolean;
+  scope?: "targeted" | "global";
+  targets?: string[];
+  defectId?: string;
+}
+
+interface ExecutedCommand {
+  plan: CommandPlan;
+  exitCode: number;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+  logText: string;
+  candidatePath: string;
+}
+
+function buildLogText(
+  plan: CommandPlan,
+  cwd: string,
   baseline: boolean,
-  extra: VerifyRunExtra = {},
-): Promise<Array<{ id: string; name: string; exitCode: number; command: string }>> {
-  const results: Array<{ id: string; name: string; exitCode: number; command: string }> = [];
-  for (const name of names) {
-    const configured = state.config.commands[name];
-    if (!configured) {
-      throw new Error(
-        `未配置 ${name} 命令。已配置：${Object.keys(state.config.commands).join("、") || "(无)"}。请由主控调用 req_config。`,
-      );
+  result: CommandResult,
+): string {
+  return [
+    `# ${plan.kind}`,
+    `command: ${plan.command}`,
+    `cwd: ${cwd}`,
+    `scope: ${plan.scope ?? "(未标注)"}`,
+    ...(plan.targeted ? [`targets: ${(plan.targets ?? []).join(" ")}`] : []),
+    ...(plan.defectId ? [`defectId: ${plan.defectId}`] : []),
+    `exitCode: ${result.exitCode}`,
+    `durationMs: ${result.durationMs}`,
+    `baseline: ${baseline}`,
+    "",
+    "## stdout",
+    result.stdout,
+    "",
+    "## stderr",
+    result.stderr,
+  ].join("\n");
+}
+
+/**
+ * Phase 2 of the two-phase verification (long command, no state lock): execute the planned
+ * commands outside the lock, writing candidate evidence logs. Identical commands (e.g. `unit` and
+ * `functional` both mapped to `npm test`) are executed once and their result is shared.
+ */
+async function executeCommandPlans(
+  controlDir: string,
+  id: string,
+  codeDir: string,
+  plans: CommandPlan[],
+  baseline: boolean,
+): Promise<ExecutedCommand[]> {
+  const cache = new Map<string, CommandResult>();
+  const executed: ExecutedCommand[] = [];
+  for (const plan of plans) {
+    let result = cache.get(plan.command);
+    if (!result) {
+      result = await runShell(plan.command, codeDir);
+      cache.set(plan.command, result);
     }
-    const targeted = extra.targeted === true || name === "targeted";
-    const command = targeted ? applyTargets(configured, extra.targets ?? []) : configured;
-    const id = nextEvidenceId(state);
-    const result = await runShell(command, state.codeDir);
-    const fingerprint = state.baseCommit
-      ? codeFingerprint(state.codeDir, state.baseCommit)
-      : codeFingerprint(state.codeDir);
-    const kind = targeted ? "targeted" : name;
-    const scope: "targeted" | "global" | undefined = targeted
-      ? "targeted"
-      : extra.scope ?? (name === "functional" || name === "test" ? "global" : undefined);
-    const logPath = path.join(requirementDir(state.controlDir, state.id), "evidence", `${id}-${kind}.log`);
-    const log = [
-      `# ${kind}`,
-      `command: ${command}`,
-      `cwd: ${state.codeDir}`,
-      `scope: ${scope ?? "(未标注)"}`,
-      ...(targeted ? [`targets: ${(extra.targets ?? []).join(" ")}`] : []),
-      ...(extra.defectId ? [`defectId: ${extra.defectId}`] : []),
-      `exitCode: ${result.exitCode}`,
-      `durationMs: ${result.durationMs}`,
-      `baseline: ${baseline}`,
-      "",
-      "## stdout",
-      result.stdout,
-      "",
-      "## stderr",
-      result.stderr,
-    ].join("\n");
-    atomicWrite(logPath, log);
-    state.evidence.push({
+    const logText = buildLogText(plan, codeDir, baseline, result);
+    const candidatePath = requirementFile(
+      controlDir,
       id,
-      kind,
-      command,
+      `evidence/.pending-${Date.now()}-${shortId(8)}-${safeFilePart(plan.kind)}.log`,
+    );
+    atomicWrite(candidatePath, logText);
+    executed.push({
+      plan,
       exitCode: result.exitCode,
       durationMs: result.durationMs,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      logText,
+      candidatePath,
+    });
+  }
+  return executed;
+}
+
+/** Phase 3 (inside the lock): attach executed command results as evidence records. */
+function finalizeEvidence(
+  state: RequirementState,
+  executed: ExecutedCommand[],
+  fingerprint: string,
+  baseline: boolean,
+): Array<{ id: string; name: string; exitCode: number; command: string }> {
+  const results: Array<{ id: string; name: string; exitCode: number; command: string }> = [];
+  for (const item of executed) {
+    const id = nextEvidenceId(state);
+    const finalPath = requirementFile(
+      state.controlDir,
+      state.id,
+      `evidence/${id}-${item.plan.kind}.log`,
+    );
+    ensureDir(path.dirname(finalPath));
+    try {
+      if (existsSync(item.candidatePath)) renameSync(item.candidatePath, finalPath);
+      else atomicWrite(finalPath, item.logText);
+    } catch {
+      atomicWrite(finalPath, item.logText);
+    }
+    state.evidence.push({
+      id,
+      kind: item.plan.kind,
+      command: item.plan.command,
+      exitCode: item.exitCode,
+      durationMs: item.durationMs,
       at: nowIso(),
-      logPath,
-      logHash: sha256(log),
+      logPath: finalPath,
+      logHash: sha256(item.logText),
       fingerprint,
       baseline,
       summary: truncate(
-        `exit=${result.exitCode} ${result.stdout.slice(-500)} ${result.stderr.slice(-500)}`,
+        redactSecrets(
+          `exit=${item.exitCode} ${item.stdout.slice(-500)} ${item.stderr.slice(-500)}`,
+        ),
         1200,
       ),
-      ...(scope ? { scope } : {}),
-      ...(targeted ? { targets: [...new Set(extra.targets ?? [])] } : {}),
-      ...(extra.defectId ? { defectId: extra.defectId } : {}),
+      ...(item.plan.scope ? { scope: item.plan.scope } : {}),
+      ...(item.plan.targeted ? { targets: [...new Set(item.plan.targets ?? [])] } : {}),
+      ...(item.plan.defectId ? { defectId: item.plan.defectId } : {}),
     });
     state.codeFingerprint = fingerprint;
-    results.push({ id, name: kind, exitCode: result.exitCode, command });
+    results.push({
+      id,
+      name: item.plan.kind,
+      exitCode: item.exitCode,
+      command: item.plan.command,
+    });
   }
   return results;
+}
+
+/** Keep candidate logs for diagnosis when the evidence is discarded (not registered). */
+function discardCandidates(executed: ExecutedCommand[]): void {
+  for (const item of executed) {
+    try {
+      if (!existsSync(item.candidatePath)) continue;
+      const dir = path.dirname(item.candidatePath);
+      const name = path.basename(item.candidatePath).replace(/^\.pending-/, "discarded-");
+      renameSync(item.candidatePath, path.join(dir, name));
+    } catch {
+      // Best effort: the candidate log stays where it is.
+    }
+  }
+}
+
+function commandChangedError(what: string): Error {
+  return new Error(
+    `[ERR-EVID-005] 验证期间${what}发生变化，本次证据已丢弃，请重新运行验证命令。`,
+  );
 }
 
 export async function startDevelopment(
@@ -169,108 +297,172 @@ export async function startDevelopment(
 ): Promise<string> {
   assertRole(context, [ROLE.developer, ROLE.lead]);
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
-  return withState(
-    controlDir,
-    id,
-    { actor: context.agent, action: "development.start" },
-    async (state) => {
-      if (context.agent === ROLE.lead) assertLeadSession(state, context);
-      assertStage(state, ["development"]);
-      if (!isGitRepo(state.codeDir)) {
-        throw new Error(
-          `代码目录不是 git 仓库：${state.codeDir}（需求创建时未初始化，请重新创建需求或手动 git init）`,
-        );
-      }
-      if (state.developmentStartedAt) {
-        return [
+
+  // Phase 1 (short, lock held): validate + plan; no long command runs under the lock.
+  const pre = await withStateLock(controlDir, id, () => {
+    const state = loadState(controlDir, id);
+    if (context.agent === ROLE.lead) assertLeadSession(state, context);
+    assertStage(state, ["development"]);
+    if (!isGitRepo(state.codeDir)) {
+      throw new Error(
+        `代码目录不是 git 仓库：${state.codeDir}（需求创建时未初始化，请重新创建需求或手动 git init）`,
+      );
+    }
+    if (state.developmentStartedAt) {
+      return {
+        kind: "already" as const,
+        text: [
           `开发已经开始：${state.developmentStartedAt}`,
           `- 分支：${state.branch}`,
           `- base：${state.baseCommit}`,
           "如需重新记录基线，请先确认当前状态。",
-        ].join("\n");
-      }
-      if (!isWorkingTreeClean(state.codeDir)) {
-        throw new Error("工作区不干净。请先提交或清理未提交改动，再开始开发。");
-      }
-      // IMP-0027: self-check verification configuration before running any baseline command.
-      const missing = missingRequiredCommands(state.config.commands);
-      const configErrors = validateVerificationCommands(state.config.commands, state.codeDir);
-      if (missing.length > 0 || configErrors.length > 0) {
+        ].join("\n"),
+      };
+    }
+    if (!isWorkingTreeClean(state.codeDir)) {
+      throw new Error("工作区不干净。请先提交或清理未提交改动，再开始开发。");
+    }
+    // IMP-0027: self-check verification configuration before running any baseline command.
+    const missing = missingRequiredCommands(state.config.commands);
+    const configErrors = validateVerificationCommands(state.config.commands, state.codeDir);
+    if (missing.length > 0 || configErrors.length > 0) {
+      throw new Error(
+        `验证配置自检未通过：\n- ${[...missing, ...configErrors].join("\n- ")}`,
+      );
+    }
+    let baseCommit = state.baseCommit;
+    if (!baseCommit) {
+      baseCommit = head(state.codeDir);
+      if (state.branch) createBranch(state.codeDir, state.branch);
+    } else if (state.branch && currentBranch(state.codeDir) !== state.branch) {
+      git(state.codeDir, ["checkout", state.branch]);
+    }
+    const commandNames = baselineCommandNames(state.config.commands);
+    const configSnapshot = Object.fromEntries(
+      commandNames.map((name) => [name, state.config.commands[name] ?? ""]),
+    );
+    const fingerprint = baseCommit
+      ? codeFingerprint(state.codeDir, baseCommit)
+      : codeFingerprint(state.codeDir);
+    const expectedFailures = new Set(
+      (input.baselineExpectedFailures ?? [])
+        .map((name) => String(name ?? "").trim())
+        .filter(Boolean),
+    );
+    const reason = input.baselineReason?.trim();
+    return {
+      kind: "run" as const,
+      codeDir: state.codeDir,
+      branch: state.branch,
+      baseCommit,
+      commandNames,
+      configSnapshot,
+      fingerprint,
+      expectedFailures: [...expectedFailures],
+      reason,
+    };
+  });
+  if (pre.kind === "already") return pre.text;
+
+  const plans: CommandPlan[] = pre.commandNames.map((name) => ({
+    name,
+    kind: name,
+    command: pre.configSnapshot[name],
+    targeted: false,
+  }));
+
+  // Phase 2 (long, lock released): run the baseline commands.
+  const executed = await executeCommandPlans(controlDir, id, pre.codeDir, plans, true);
+
+  // Phase 3 (short, lock re-acquired): re-validate and write evidence/triage.
+  try {
+    return await withState(
+      controlDir,
+      id,
+      {
+        actor: context.agent,
+        action: "development.start",
+        detail: (state) => ({
+          commands: pre.commandNames,
+          baselineCompleted: state.baselineTriage?.completed ?? false,
+        }),
+      },
+      (state) => {
+        if (context.agent === ROLE.lead) assertLeadSession(state, context);
+        assertStage(state, ["development"]);
+        if (state.developmentStartedAt) {
+          discardCandidates(executed);
+          return `开发已经开始：${state.developmentStartedAt}\n- 分支：${state.branch}\n- base：${state.baseCommit}\n如需重新记录基线，请先确认当前状态。`;
+        }
+        for (const name of pre.commandNames) {
+          if ((state.config.commands[name] ?? "") !== pre.configSnapshot[name]) {
+            discardCandidates(executed);
+            throw commandChangedError("验证配置");
+          }
+        }
+        state.baseCommit = state.baseCommit ?? pre.baseCommit;
+        const currentFingerprint = state.baseCommit
+          ? codeFingerprint(state.codeDir, state.baseCommit)
+          : codeFingerprint(state.codeDir);
+        if (currentFingerprint !== pre.fingerprint) {
+          discardCandidates(executed);
+          throw commandChangedError("代码/状态");
+        }
+        const baseline = finalizeEvidence(state, executed, currentFingerprint, true);
+        const failures = baseline
+          .filter((item) => item.exitCode !== 0)
+          .map((item) => {
+            const expected = pre.expectedFailures.includes(item.name);
+            return {
+              name: item.name,
+              exitCode: item.exitCode,
+              expected,
+              ...(expected
+                ? { reason: pre.reason || "主控标注为预期失败/配置错误" }
+                : {}),
+            };
+          });
+        const completed = failures.every((item) => item.expected);
         state.baselineTriage = {
-          completed: false,
-          configOk: false,
-          failures: [],
-          reason: [...missing, ...configErrors].join("；"),
+          completed,
+          configOk: true,
+          failures,
+          ...(pre.reason ? { reason: pre.reason } : {}),
           triagedAt: nowIso(),
         };
-        throw new Error(
-          `验证配置自检未通过：\n- ${[...missing, ...configErrors].join("\n- ")}`,
-        );
-      }
-      if (!state.baseCommit) {
-        state.baseCommit = head(state.codeDir);
-        if (state.branch) createBranch(state.codeDir, state.branch);
-      } else if (state.branch && currentBranch(state.codeDir) !== state.branch) {
-        git(state.codeDir, ["checkout", state.branch]);
-      }
-      const expectedFailures = new Set(
-        (input.baselineExpectedFailures ?? [])
-          .map((name) => String(name ?? "").trim())
-          .filter(Boolean),
-      );
-      const reason = input.baselineReason?.trim();
-      const commands = Object.keys(state.config.commands);
-      const baseline = await runConfiguredCommands(state, commands, true);
-      const failures = baseline
-        .filter((item) => item.exitCode !== 0)
-        .map((item) => {
-          const expected = expectedFailures.has(item.name);
-          return {
-            name: item.name,
-            exitCode: item.exitCode,
-            expected,
-            ...(expected
-              ? { reason: reason || "主控标注为预期失败/配置错误" }
-              : {}),
-          };
-        });
-      const completed = failures.every((item) => item.expected);
-      state.baselineTriage = {
-        completed,
-        configOk: true,
-        failures,
-        ...(reason ? { reason } : {}),
-        triagedAt: nowIso(),
-      };
-      if (!completed) {
+        if (!completed) {
+          return [
+            "基线分诊未完成：存在未标注的基线失败。",
+            `- 失败命令：${failures.filter((item) => !item.expected).map((item) => `${item.name}(exit=${item.exitCode})`).join("、")}`,
+            '请通过 req_dev_start(baselineExpectedFailures=[...], baselineReason="...") 标注预期失败或配置错误后重新执行；开发门禁在基线分诊完成前会阻断。',
+            ...baseline.map((item) => `- 基线 ${item.id} ${item.name} exit=${item.exitCode}`),
+          ].join("\n");
+        }
+        state.developmentStartedAt = nowIso();
         return [
-          "基线分诊未完成：存在未标注的基线失败。",
-          `- 失败命令：${failures.filter((item) => !item.expected).map((item) => `${item.name}(exit=${item.exitCode})`).join("、")}`,
-          '请通过 req_dev_start(baselineExpectedFailures=[...], baselineReason="...") 标注预期失败或配置错误后重新执行；开发门禁在基线分诊完成前会阻断。',
+          `已开始开发。`,
+          `- 分支：${state.branch}`,
+          `- base commit：${state.baseCommit}`,
+          `- 基线命令：${pre.commandNames.length ? pre.commandNames.join("、") : "无（开发门禁会因缺少命令失败）"}`,
           ...baseline.map(
-            (item) => `- 基线 ${item.id} ${item.name} exit=${item.exitCode}`,
+            (item) =>
+              `- 基线 ${item.id} ${item.name} exit=${item.exitCode}${
+                failures.some(
+                  (failure) => failure.name === item.name && failure.expected,
+                )
+                  ? "（预期失败/配置错误已标注）"
+                  : ""
+              }`,
           ),
+          "",
+          "下一步：实现代码，编写单测与功能测试，然后调用 req_verify。",
         ].join("\n");
-      }
-      state.developmentStartedAt = nowIso();
-      return [
-        `已开始开发。`,
-        `- 分支：${state.branch}`,
-        `- base commit：${state.baseCommit}`,
-        `- 基线命令：${commands.length ? commands.join("、") : "无（开发门禁会因缺少命令失败）"}`,
-        ...baseline.map(
-          (item) =>
-            `- 基线 ${item.id} ${item.name} exit=${item.exitCode}${
-              failures.some((failure) => failure.name === item.name && failure.expected)
-                ? "（预期失败/配置错误已标注）"
-                : ""
-            }`,
-        ),
-        "",
-        "下一步：实现代码，编写单测与功能测试，然后调用 req_verify。",
-      ].join("\n");
-    },
-  );
+      },
+    );
+  } catch (error) {
+    discardCandidates(executed);
+    throw error;
+  }
 }
 
 /**
@@ -301,6 +493,12 @@ function assertVerifyAccess(
   if (blocker) throw new Error(blocker);
 }
 
+function fingerprintOf(state: RequirementState): string {
+  return state.baseCommit
+    ? codeFingerprint(state.codeDir, state.baseCommit)
+    : codeFingerprint(state.codeDir);
+}
+
 export async function verify(
   controlDir: string,
   context: { agent: string; sessionID: string },
@@ -314,98 +512,172 @@ export async function verify(
 ): Promise<string> {
   assertRole(context, [ROLE.developer, ROLE.tester]);
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
-  const state = loadState(controlDir, id);
-  assertVerifyAccess(state, context);
-  if (input.scope !== undefined && input.scope !== "targeted" && input.scope !== "global") {
-    throw new Error(`非法 scope：${input.scope}（只允许 targeted 或 global）。`);
-  }
   const names = input.names ?? [];
-  const targetedRequested = input.scope === "targeted" || names.includes("targeted");
-  if (!targetedRequested && names.length === 0) {
-    throw new Error("至少提供一个要执行的命令名。");
-  }
-  if (input.defectId) {
-    if (!state.defects.some((defect) => defect.id === input.defectId)) {
+
+  // Phase 1 (short, lock held): validate every precondition and plan the commands.
+  const pre = await withStateLock(controlDir, id, () => {
+    const state = loadState(controlDir, id);
+    assertVerifyAccess(state, context);
+    if (input.scope !== undefined && input.scope !== "targeted" && input.scope !== "global") {
+      throw new Error(`非法 scope：${input.scope}（只允许 targeted 或 global）。`);
+    }
+    const targetedRequested = input.scope === "targeted" || names.includes("targeted");
+    if (!targetedRequested && names.length === 0) {
+      throw new Error("至少提供一个要执行的命令名。");
+    }
+    if (input.defectId && !state.defects.some((defect) => defect.id === input.defectId)) {
       throw new Error(`缺陷不存在：${input.defectId}`);
     }
-  }
-  return withState(
-    controlDir,
-    id,
-    {
-      actor: context.agent,
-      action: "verify.run",
-      detail: {
-        names,
-        scope: input.scope ?? null,
-        targets: input.targets ?? null,
-        defectId: input.defectId ?? null,
-      },
-    },
-    async (current) => {
-      assertVerifyAccess(current, context);
-      if (targetedRequested) {
-        if (!current.config.commands.targeted) {
-          throw new Error(
-            `未配置 targeted 命令。请由主控调用 req_config(commands={targeted:"..."})（命令可含 {targets} 占位，例如 node --test {targets}）。`,
-          );
-        }
-        const defect = input.defectId
-          ? current.defects.find((entry) => entry.id === input.defectId)
-          : undefined;
-        const explicit = (input.targets ?? []).map((target) => target?.trim()).filter(Boolean) as string[];
-        const inferred = defect?.affectedTests?.length ? defect.affectedTests : [];
-        const targets = explicit.length > 0 ? explicit : inferred;
-        if (targets.length === 0) {
-          throw new Error(
-            "scope=targeted 需要非空的 targets（受影响测试路径/名称），或传 defectId 且该缺陷已登记 affectedTests。",
-          );
-        }
-        const results = await runConfiguredCommands(current, ["targeted"], false, {
+    const snapshotFp = fingerprintOf(state);
+    let plans: CommandPlan[];
+    let commandNames: string[];
+    let willRunGlobal = false;
+    let targets: string[] = [];
+    if (targetedRequested) {
+      if (!state.config.commands.targeted) {
+        throw new Error(
+          `未配置 targeted 命令。请由主控调用 req_config(commands={targeted:"..."})（命令可含 {targets} 占位，例如 node --test {targets}）。`,
+        );
+      }
+      const defect = input.defectId
+        ? state.defects.find((entry) => entry.id === input.defectId)
+        : undefined;
+      const explicit = (input.targets ?? []).map((target) => target?.trim()).filter(Boolean) as string[];
+      const inferred = defect?.affectedTests?.length ? defect.affectedTests : [];
+      targets = explicit.length > 0 ? explicit : inferred;
+      if (targets.length === 0) {
+        throw new Error(
+          "scope=targeted 需要非空的 targets（受影响测试路径/名称），或传 defectId 且该缺陷已登记 affectedTests。",
+        );
+      }
+      const command = applyTargets(state.config.commands.targeted, targets, state.codeDir);
+      assertSafeSynthesizedCommand(command, state.codeDir);
+      plans = [
+        {
+          name: "targeted",
+          kind: "targeted",
+          command,
+          targeted: true,
           scope: "targeted",
           targets,
           defectId: input.defectId,
-          targeted: true,
-        });
+        },
+      ];
+      commandNames = ["targeted"];
+    } else {
+      willRunGlobal =
+        input.scope === "global" || names.some((name) => name === "functional" || name === "test");
+      if (willRunGlobal) {
+        const preflight = globalVerifyPreflightBlocker(state, snapshotFp);
+        if (preflight) throw new Error(preflight);
+      }
+      plans = names.map((name) => {
+        const configured = state.config.commands[name];
+        if (!configured) {
+          throw new Error(
+            `未配置 ${name} 命令。已配置：${Object.keys(state.config.commands).join("、") || "(无)"}。请由主控调用 req_config。`,
+          );
+        }
+        return {
+          name,
+          kind: name,
+          command: configured,
+          targeted: false,
+          scope: input.scope ?? (name === "functional" || name === "test" ? "global" : undefined),
+          ...(input.defectId ? { defectId: input.defectId } : {}),
+        };
+      });
+      commandNames = names;
+    }
+    const configSnapshot = Object.fromEntries(
+      commandNames.map((name) => [name, state.config.commands[name] ?? ""]),
+    );
+    return {
+      codeDir: state.codeDir,
+      plans,
+      commandNames,
+      configSnapshot,
+      targetedRequested,
+      willRunGlobal,
+      targets,
+      snapshotFp,
+      scope: input.scope,
+      defectId: input.defectId,
+    };
+  });
+
+  // Phase 2 (long, lock released): execute once per unique command.
+  const executed = await executeCommandPlans(controlDir, id, pre.codeDir, pre.plans, false);
+
+  // Phase 3 (short, lock re-acquired): re-check all write-time constraints and fingerprint.
+  try {
+    return await withState(
+      controlDir,
+      id,
+      {
+        actor: context.agent,
+        action: "verify.run",
+        detail: {
+          names,
+          scope: input.scope ?? null,
+          targets: input.targets ?? null,
+          defectId: input.defectId ?? null,
+        },
+      },
+      (current) => {
+        assertVerifyAccess(current, context);
+        for (const name of pre.commandNames) {
+          if ((current.config.commands[name] ?? "") !== pre.configSnapshot[name]) {
+            discardCandidates(executed);
+            throw commandChangedError("验证配置");
+          }
+        }
+        if (pre.defectId && !current.defects.some((defect) => defect.id === pre.defectId)) {
+          discardCandidates(executed);
+          throw commandChangedError("缺陷状态");
+        }
+        const currentFp = fingerprintOf(current);
+        if (currentFp !== pre.snapshotFp) {
+          discardCandidates(executed);
+          throw commandChangedError("代码/状态");
+        }
+        if (pre.willRunGlobal) {
+          const preflight = globalVerifyPreflightBlocker(current, currentFp);
+          if (preflight) {
+            discardCandidates(executed);
+            throw new Error(preflight);
+          }
+        }
+        const results = finalizeEvidence(current, executed, currentFp, false);
         const failed = results.filter((item) => item.exitCode !== 0);
+        if (pre.targetedRequested) {
+          return [
+            `已执行 ${results.length} 个局部回归命令（目标：${pre.targets.join("、")}）。`,
+            ...results.map(
+              (item) =>
+                `- ${item.id} ${item.name}: exit=${item.exitCode} command=${item.command}`,
+            ),
+            failed.length
+              ? `失败 ${failed.length} 个，请修复后重新执行局部回归。`
+              : "局部回归命令全部通过。",
+          ].join("\n");
+        }
         return [
-          `已执行 ${results.length} 个局部回归命令（目标：${targets.join("、")}）。`,
+          `已执行 ${results.length} 个命令。`,
           ...results.map(
             (item) =>
               `- ${item.id} ${item.name}: exit=${item.exitCode} command=${item.command}`,
           ),
           failed.length
-            ? `失败 ${failed.length} 个，请修复后重新执行局部回归。`
-            : "局部回归命令全部通过。",
+            ? `失败 ${failed.length} 个，请修复后重新执行。`
+            : "全部命令通过。",
         ].join("\n");
-      }
-      const willRunGlobal =
-        input.scope === "global" ||
-        names.some((name) => name === "functional" || name === "test");
-      if (willRunGlobal) {
-        const fingerprint = current.baseCommit
-          ? codeFingerprint(current.codeDir, current.baseCommit)
-          : codeFingerprint(current.codeDir);
-        const preflight = globalVerifyPreflightBlocker(current, fingerprint);
-        if (preflight) throw new Error(preflight);
-      }
-      const results = await runConfiguredCommands(current, names, false, {
-        scope: input.scope,
-        defectId: input.defectId,
-      });
-      const failed = results.filter((item) => item.exitCode !== 0);
-      return [
-        `已执行 ${results.length} 个命令。`,
-        ...results.map(
-          (item) =>
-            `- ${item.id} ${item.name}: exit=${item.exitCode} command=${item.command}`,
-        ),
-        failed.length
-          ? `失败 ${failed.length} 个，请修复后重新执行。`
-          : "全部命令通过。",
-      ].join("\n");
-    },
-  );
+      },
+    );
+  } catch (error) {
+    discardCandidates(executed);
+    throw error;
+  }
 }
 
 /** The subset of a defect the regression check needs. */

@@ -1,7 +1,7 @@
 // OPT-02: migrated validators emit structured ERR-* codes while keeping the legacy errors text.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -154,7 +154,9 @@ test("analyzeSmokeLog exposes ERR-SMOKE-* issues and smokeEvidenceIssues reports
     "SMOKE_ASSET_OK url=/app.js status=200 mime=application/javascript bytes=10",
     "SMOKE_ASSETS_OK count=1",
   ].join("\n");
-  const logPath = path.join(makeDir("dsh-req-smoke-log-"), "smoke.log");
+  // OPT-12: smoke evidence logs must live inside the requirement directory (ERR-SEC-001 otherwise).
+  const logPath = path.join(state.controlDir, ".requirements", state.id, "evidence", "smoke.log");
+  mkdirSync(path.dirname(logPath), { recursive: true });
   writeFileSync(logPath, log, "utf8");
   const fingerprint = codeFingerprint(state.codeDir, state.baseCommit);
   state.evidence.push({

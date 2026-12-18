@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type {
   ArtifactKind,
@@ -8,76 +8,52 @@ import type {
   RequirementState,
   Stage,
 } from "./types.js";
-import {
-  ARTIFACT_FILE,
-  SCHEMA_VERSION,
-} from "./constants.js";
+import { SCHEMA_VERSION } from "./constants.js";
 import { copyDocumentAssets } from "./docsync.js";
 import {
   assertRequirementId,
   atomicWrite,
   atomicWriteJson,
   ensureDir,
-  isPathInside,
   listDirectories,
   nowIso,
-  readJson,
   readText,
   sha256,
-  todayStamp,
 } from "./util.js";
+import { withStateLock } from "./state-lock.js";
+import { StoreError } from "./store-errors.js";
+import { migrateState, type StateMigration } from "./migrations.js";
+import { primaryBlockedOn, syncBlockedOn } from "./blocked-on.js";
+import { CURRENT_WORKFLOW_VERSION } from "./workflow-version.js";
+import { readEventsFull } from "./archive.js";
+import {
+  artifactFile,
+  docsArchiveDir,
+  eventsFile,
+  requirementDir,
+  requirementFile,
+  requirementsRoot,
+  stateFile,
+} from "./requirement-paths.js";
+import { nextRequirementIdFromDirectory } from "./requirement-ids.js";
+
+export {
+  artifactFile,
+  docsArchiveDir,
+  eventsFile,
+  requirementDir,
+  requirementFile,
+  requirementsRoot,
+  stateFile,
+} from "./requirement-paths.js";
 
 const locks = new Map<string, Promise<unknown>>();
 
-export function requirementsRoot(controlDir: string): string {
-  return path.join(controlDir, ".requirements");
-}
-
-export function requirementDir(controlDir: string, id: string): string {
-  assertRequirementId(id);
-  const dir = path.join(requirementsRoot(controlDir), id);
-  if (!isPathInside(requirementsRoot(controlDir), dir)) {
-    throw new Error(`非法需求目录：${dir}`);
-  }
-  return dir;
-}
-
-export function requirementFile(controlDir: string, id: string, file: string): string {
-  return path.join(requirementDir(controlDir, id), file);
-}
-
-export function stateFile(controlDir: string, id: string): string {
-  return requirementFile(controlDir, id, "state.json");
-}
-
-export function eventsFile(controlDir: string, id: string): string {
-  return requirementFile(controlDir, id, "events.jsonl");
-}
-
-export function artifactFile(controlDir: string, id: string, kind: ArtifactKind): string {
-  return requirementFile(controlDir, id, ARTIFACT_FILE[kind]);
-}
-
-export function docsArchiveDir(controlDir: string, id: string): string {
-  return path.join(controlDir, "docs", id);
-}
-
-/**
- * Mirror the requirement's document assets into `<controlDir>/docs/<id>/`.
- *
- * This is the readable snapshot beside the fact source; it deliberately carries documents only
- * (`state.json`, `events.jsonl`, `scope-baseline.json` and `evidence/**` are run state and logs).
- * When the control directory is also the code directory, the versioned copy written by `docsync`
- * targets the same directory with the same routine, so both stay consistent.
- */
 export function archiveRequirementDocs(controlDir: string, id: string): string {
   const source = requirementDir(controlDir, id);
   if (!existsSync(source)) return docsArchiveDir(controlDir, id);
   const dest = docsArchiveDir(controlDir, id);
-  const state = readJson<RequirementState | undefined>(
-    path.join(source, "state.json"),
-    undefined,
-  );
+  const state = readJsonState(path.join(source, "state.json"));
   copyDocumentAssets(source, dest, {
     id,
     title: state?.title ?? "",
@@ -88,49 +64,166 @@ export function archiveRequirementDocs(controlDir: string, id: string): string {
   return dest;
 }
 
-export function loadState(controlDir: string, id: string): RequirementState {
+function readJsonState(file: string): Partial<RequirementState> | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Partial<RequirementState>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface LoadStateOptions {
+  migrations?: StateMigration[];
+}
+
+/**
+ * Load and normalize a requirement state.
+ *
+ * Missing schemaVersion is treated as 1; a state written by a newer plugin fails closed with
+ * `ERR-STORE-002`; incomplete legacy states get defaults via `normalizeState` (workflowVersion
+ * mapped to 1/legacy, `blockedOn` derived). Loading never writes to disk.
+ */
+export function loadState(
+  controlDir: string,
+  id: string,
+  options: LoadStateOptions = {},
+): RequirementState {
   const file = stateFile(controlDir, id);
   if (!existsSync(file)) {
     throw new Error(`需求不存在：${id}（缺少 ${file}）`);
   }
-  const state = readJson<RequirementState | undefined>(file, undefined);
-  if (!state) throw new Error(`需求状态文件损坏：${file}`);
-  if (state.schemaVersion !== SCHEMA_VERSION) {
-    throw new Error(`需求状态 schema 版本不兼容：${state.schemaVersion}`);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    throw new Error(`需求状态文件损坏：${file}`);
   }
-  return state;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`需求状态文件损坏：${file}`);
+  }
+  const result = migrateState(raw, { migrations: options.migrations });
+  return result.state;
 }
 
-export function saveState(state: RequirementState): void {
-  atomicWriteJson(stateFile(state.controlDir, state.id), state);
+export interface SaveStateOptions {
+  /** Optimistic concurrency check: disk revision must equal this value. */
+  expectedRevision?: number;
 }
 
-export function listStates(controlDir: string): RequirementState[] {
-  const root = requirementsRoot(controlDir);
-  if (!existsSync(root)) return [];
-  return listDirectories(root)
-    .map((name) => {
-      try {
-        return loadState(controlDir, name);
-      } catch {
-        return undefined;
+/**
+ * Persist a requirement state atomically.
+ *
+ * Before writing, if the file on disk has an older schema version than the state being written,
+ * the old file is backed up once as `state.json.bak-v<old>` (idempotent). `blockedOn` is synced
+ * from its derived sources as the centralized write point.
+ */
+export function saveState(state: RequirementState, options: SaveStateOptions = {}): void {
+  const file = stateFile(state.controlDir, state.id);
+  if (options.expectedRevision !== undefined && existsSync(file)) {
+    const disk = readJsonState(file);
+    const actual = typeof disk?.revision === "number" ? disk.revision : undefined;
+    if (actual !== options.expectedRevision) {
+      throw new StoreError(
+        "ERR-STORE-003",
+        `需求状态 revision 不一致（期望 ${options.expectedRevision}，磁盘 ${actual ?? "(未知)"}）：请重新读取状态后再写入。`,
+      );
+    }
+  }
+  if (existsSync(file)) {
+    const diskRaw = readJsonState(file);
+    const diskVersion =
+      typeof diskRaw?.schemaVersion === "number" ? diskRaw.schemaVersion : 1;
+    const targetVersion = Math.max(
+      SCHEMA_VERSION,
+      typeof state.schemaVersion === "number" ? state.schemaVersion : SCHEMA_VERSION,
+    );
+    if (diskVersion < targetVersion) {
+      const backup = `${file}.bak-v${diskVersion}`;
+      if (!existsSync(backup)) {
+        try {
+          copyFileSync(file, backup);
+        } catch {
+          // Backup is best-effort; the write itself must not fail because of it.
+        }
       }
-    })
-    .filter((value): value is RequirementState => Boolean(value))
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    }
+  }
+  syncBlockedOn(state);
+  atomicWriteJson(file, state);
 }
 
-export function findActiveRequirement(
-  controlDir: string,
+export interface CorruptedState {
+  id: string;
+  dir: string;
+  error: string;
+  code: "ERR-STORE-010";
+}
+
+export interface StateScan {
+  states: RequirementState[];
+  corrupted: CorruptedState[];
+  /** Directories in `.requirements/` that are not requirement ids (ignored for ids/listing). */
+  otherDirs: string[];
+}
+
+const REQUIREMENT_DIR_NAME = /^REQ-\d{8}-\d{3}$/;
+
+/**
+ * Scan all requirement directories. Corrupted states are never silently skipped: each one is
+ * reported in `corrupted` with `ERR-STORE-010` while readable states are returned normally.
+ */
+export function scanStates(controlDir: string): StateScan {
+  const root = requirementsRoot(controlDir);
+  if (!existsSync(root)) return { states: [], corrupted: [], otherDirs: [] };
+  const states: RequirementState[] = [];
+  const corrupted: CorruptedState[] = [];
+  const otherDirs: string[] = [];
+  for (const name of listDirectories(root)) {
+    if (!REQUIREMENT_DIR_NAME.test(name)) {
+      otherDirs.push(name);
+      continue;
+    }
+    try {
+      states.push(loadState(controlDir, name));
+    } catch (error) {
+      corrupted.push({
+        id: name,
+        dir: path.join(root, name),
+        error: (error as Error).message,
+        code: "ERR-STORE-010",
+      });
+    }
+  }
+  states.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  corrupted.sort((a, b) => a.id.localeCompare(b.id));
+  return { states, corrupted, otherDirs };
+}
+
+/** Backwards-compatible list of readable states; use `scanStates` to also surface corruption. */
+export function listStates(controlDir: string): RequirementState[] {
+  return scanStates(controlDir).states;
+}
+
+/** Pick the active requirement from an already-scanned state list. */
+export function pickActiveRequirement(
+  states: RequirementState[],
   sessionID?: string,
 ): RequirementState | undefined {
-  const active = listStates(controlDir).filter((state) => state.status === "active");
+  const active = states.filter((state) => state.status === "active");
   if (sessionID) {
     const bySession = active.find((state) => state.leadSessionID === sessionID);
     if (bySession) return bySession;
   }
   if (active.length === 1) return active[0];
   return undefined;
+}
+
+export function findActiveRequirement(
+  controlDir: string,
+  sessionID?: string,
+): RequirementState | undefined {
+  return pickActiveRequirement(scanStates(controlDir).states, sessionID);
 }
 
 export function resolveRequirementId(
@@ -142,10 +235,14 @@ export function resolveRequirementId(
     assertRequirementId(id);
     return id;
   }
-  const state = findActiveRequirement(controlDir, sessionID);
+  const scan = scanStates(controlDir);
+  const state = pickActiveRequirement(scan.states, sessionID);
   if (!state) {
+    const corrupted = scan.corrupted.length
+      ? `存在无法读取的需求目录：${scan.corrupted.map((entry) => entry.id).join("、")}（ERR-STORE-010）；请先修复/恢复，不要重新创建同名需求。`
+      : "";
     throw new Error(
-      "无法确定当前需求。请显式传入 requirementId，或确保当前项目只有一条在途需求。",
+      `无法确定当前需求。请显式传入 requirementId，或确保当前项目只有一条在途需求。${corrupted ? `\n${corrupted}` : ""}`,
     );
   }
   return state.id;
@@ -167,7 +264,53 @@ export function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
 export interface MutationEvent {
   actor: string;
   action: string;
-  detail?: Record<string, unknown>;
+  detail?: Record<string, unknown> | ((state: RequirementState) => Record<string, unknown>);
+}
+
+export interface StateDecision<T> {
+  result: T;
+  /** When false, nothing is saved and no revision/event is recorded (used for auto-drive skips). */
+  commit?: boolean;
+}
+
+/**
+ * Unified state mutation entry: holds the cross-process state lock, loads state, runs `fn`, then
+ * (unless `commit === false`) bumps revision, saves, appends one event and mirrors documents.
+ * Rejects nested mutations of the same requirement via the state lock's `ERR-STORE-005`.
+ */
+export async function withStateDecision<T>(
+  controlDir: string,
+  id: string,
+  event: MutationEvent,
+  fn: (state: RequirementState) => Promise<StateDecision<T>> | StateDecision<T>,
+  options: LoadStateOptions = {},
+): Promise<T> {
+  assertRequirementId(id);
+  return withStateLock(controlDir, id, async () => {
+    const state = loadState(controlDir, id, options);
+    const decision = await fn(state);
+    if (decision.commit === false) return decision.result;
+    state.revision += 1;
+    state.updatedAt = nowIso();
+    syncBlockedOn(state);
+    saveState(state);
+    const detail =
+      typeof event.detail === "function" ? event.detail(state) : (event.detail ?? {});
+    appendEvent(controlDir, id, {
+      at: nowIso(),
+      actor: event.actor,
+      action: event.action,
+      stage: state.stage,
+      revision: state.revision,
+      detail,
+    });
+    try {
+      archiveRequirementDocs(controlDir, id);
+    } catch {
+      // Archiving is best-effort; the requirement state remains authoritative.
+    }
+    return decision.result;
+  });
 }
 
 export async function withState<T>(
@@ -175,29 +318,15 @@ export async function withState<T>(
   id: string,
   event: MutationEvent,
   fn: (state: RequirementState) => Promise<T> | T,
+  options: LoadStateOptions = {},
 ): Promise<T> {
-  assertRequirementId(id);
-  return withLock(`${controlDir}:${id}`, async () => {
-    const state = loadState(controlDir, id);
-    const result = await fn(state);
-    state.revision += 1;
-    state.updatedAt = nowIso();
-    saveState(state);
-    appendEvent(controlDir, id, {
-      at: nowIso(),
-      actor: event.actor,
-      action: event.action,
-      stage: state.stage,
-      revision: state.revision,
-      detail: event.detail ?? {},
-    });
-    try {
-      archiveRequirementDocs(controlDir, id);
-    } catch {
-      // Archiving is best-effort; the requirement state remains authoritative.
-    }
-    return result;
-  });
+  return withStateDecision(
+    controlDir,
+    id,
+    event,
+    async (state) => ({ result: await fn(state), commit: true }),
+    options,
+  );
 }
 
 export function appendEvent(
@@ -210,19 +339,9 @@ export function appendEvent(
   appendFileSync(file, `${JSON.stringify(event)}\n`, "utf8");
 }
 
+/** Full event history (gzip archive + unarchived tail); unchanged shape for old states. */
 export function readEvents(controlDir: string, id: string): Array<Record<string, unknown>> {
-  const file = eventsFile(controlDir, id);
-  if (!existsSync(file)) return [];
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      try {
-        return JSON.parse(line) as Record<string, unknown>;
-      } catch {
-        return { raw: line };
-      }
-    });
+  return readEventsFull(controlDir, id);
 }
 
 export function createRequirementState(input: {
@@ -239,11 +358,18 @@ export function createRequirementState(input: {
   assertRequirementId(input.id);
   const now = nowIso();
   const dir = requirementDir(input.controlDir, input.id);
+  if (existsSync(dir)) {
+    throw new StoreError(
+      "ERR-STORE-011",
+      `需求目录已存在，拒绝覆盖：${input.id}（${dir}）`,
+    );
+  }
   ensureDir(dir);
   ensureDir(path.join(dir, "evidence"));
   ensureDir(path.join(dir, "reviews"));
   const state: RequirementState = {
     schemaVersion: SCHEMA_VERSION,
+    workflowVersion: CURRENT_WORKFLOW_VERSION,
     id: input.id,
     title: input.title,
     description: input.description,
@@ -300,6 +426,7 @@ export function createRequirementState(input: {
       },
     ],
   };
+  state.blockedOn = primaryBlockedOn(state);
   atomicWrite(
     path.join(dir, "requirement.md"),
     `# ${input.title}\n\n- 需求 ID：${input.id}\n- 类型：${input.type}\n- 提出人：${input.proposer}\n- 创建时间：${now}\n- 代码目录：${input.codeDir}\n\n## 原始需求描述\n\n${input.description}\n`,
@@ -316,6 +443,7 @@ export function createRequirementState(input: {
       controlDir: input.controlDir,
       codeDir: input.codeDir,
       branch: input.branch,
+      workflowVersion: state.workflowVersion,
     },
   });
   try {
@@ -326,16 +454,9 @@ export function createRequirementState(input: {
   return state;
 }
 
+/** Next free requirement id for today, from directory names + persistent sequence only. */
 export function nextRequirementId(controlDir: string): string {
-  const stamp = todayStamp();
-  const prefix = `REQ-${stamp}-`;
-  const existing = listStates(controlDir)
-    .map((state) => state.id)
-    .filter((id) => id.startsWith(prefix))
-    .map((id) => Number(id.slice(prefix.length)))
-    .filter((value) => Number.isFinite(value));
-  const next = (existing.length ? Math.max(...existing) : 0) + 1;
-  return `${prefix}${String(next).padStart(3, "0")}`;
+  return nextRequirementIdFromDirectory(controlDir);
 }
 
 export function readArtifact(
@@ -365,6 +486,8 @@ export function writeGenerated(
   fileName: string,
   content: string,
 ): string {
+  // Nested relative names such as `reviews/<stage>-r<n>.md` are used by review records; the path
+  // is still validated to stay inside the requirement directory (ERR-SEC-001 on escape).
   const file = requirementFile(controlDir, id, fileName);
   atomicWrite(file, content);
   return file;

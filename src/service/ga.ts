@@ -26,6 +26,8 @@ import {
   head,
 } from "../git.js";
 import { syncRequirementDocs } from "../docsync.js";
+import { archiveRequirement } from "../archive.js";
+import { redactSecrets } from "../redact.js";
 import {
   improvementDigest,
   improvementSummary,
@@ -128,7 +130,6 @@ export async function changeAction(
         const simple = state.mode === "simple";
         const target: "simple_design" | "clarifying" = simple ? "simple_design" : "clarifying";
         state.stage = target;
-        state.blockedOn = null;
         state.history.push({
           at: nowIso(),
           from,
@@ -233,7 +234,6 @@ export async function escalateAction(
           openedAt: nowIso(),
         };
         state.escalations.push(escalation);
-        state.blockedOn = "human_escalation";
         return [
           `已开启真人裁决 ${escalation.id}：${escalation.topic}`,
           "请主控用 question 工具向真人展示背景与选项，拿到决定后调用 resolve。",
@@ -296,7 +296,6 @@ export async function escalateAction(
           reason: `human escalation ${escalation.id} resolved: requirement cancelled (requirementAction=cancel)`,
         });
       }
-      if (state.blockedOn === "human_escalation") state.blockedOn = null;
       return [
         `已解决真人裁决 ${escalation.id}：${escalation.decision}`,
         requirementAction === "cancel"
@@ -317,7 +316,7 @@ export async function deliverGa(
 ): Promise<string> {
   assertRole(context, [ROLE.lead]);
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
-  return withState(
+  const delivered = await withState(
     controlDir,
     id,
     { actor: context.agent, action: "ga.deliver" },
@@ -408,7 +407,8 @@ export async function deliverGa(
         `- 需求目录：${state.controlDir}/.requirements/${state.id}`,
         `- AI 编码参考：${state.codeDir}/AGENTS.md`,
       ].join("\n");
-      const written = writeArtifact(state.controlDir, state.id, "ga", content);
+      // Display artifact is redacted; the fact sources keep their original text.
+      const written = writeArtifact(state.controlDir, state.id, "ga", redactSecrets(content));
       state.artifacts.ga = {
         kind: "ga",
         path: written.path,
@@ -437,6 +437,14 @@ export async function deliverGa(
       ].join("\n");
     },
   );
+  // Archive events / baseline evidence after GA; a failure is only a warning and never changes
+  // the GA outcome (the state is already delivered).
+  try {
+    archiveRequirement(controlDir, id);
+    return delivered;
+  } catch (error) {
+    return `${delivered}\n- 警告：events 归档失败（${redactSecrets((error as Error).message)}）；GA 结果不受影响，可稍后运行 scripts/archive-requirement.mjs 重试。`;
+  }
 }
 
 export async function cancelRequirement(

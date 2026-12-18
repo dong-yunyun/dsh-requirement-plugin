@@ -347,11 +347,16 @@ export interface BaselineTriage {
 }
 
 export interface RequirementState {
-  schemaVersion: 1;
+  schemaVersion: number;
   id: string;
   title: string;
   description: string;
   type: RequirementType;
+  /**
+   * Workflow rule version recorded at creation: 2 for new requirements, absent/1 for in-flight
+   * legacy requirements (mapped to 1 by `workflowVersionOf`). See `workflow-version.ts`.
+   */
+  workflowVersion?: 1 | 2;
   /** Execution mode; absent means `standard` for states created before this field existed. */
   mode?: ExecutionMode;
   proposer: string;
@@ -364,6 +369,10 @@ export interface RequirementState {
   revision: number;
   stage: Stage;
   status: "active" | "delivered" | "cancelled";
+  /**
+   * Legacy compatibility field derived from the open questions/escalations/scope state (see
+   * `blocked-on.ts`); services never assign it directly. Old state files may carry it.
+   */
   blockedOn: null | "human_question" | "human_scope" | "human_escalation";
   leadSessionID?: string;
   scope: {

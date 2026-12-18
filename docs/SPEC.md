@@ -702,8 +702,11 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
   design-simple.md（简易模式）design-p1.md  design-p2.md  dev-report.md  agents-guide.md
   test-plan.md  test-report.md  traceability.md  ga.md
   reviews/<stage>-r<n>.md
-  evidence/*.log        # 证据日志，不进入 docs 副本
-  state.json  events.jsonl  scope-baseline.json
+  evidence/*.log[.gz]   # 证据日志（baseline 可压缩为 .log.gz），不进入 docs 副本
+  state.json  state.lock  state.json.bak-v*     # 状态 / 跨进程锁 / 迁移备份
+  events.jsonl  events.jsonl.gz  archive.json   # 事件日志与归档（GA 后自动归档）
+  scope-baseline.json
+<controlDir>/.requirements/.sequence.json        # 需求 ID 持久序列（不解析 state 分配）
 <codeDir>/docs/REQ-YYYYMMDD-NNN/               # 本地导出副本（过程产物，默认不随代码提交）
   上述文档 + reviews/ + README.md（索引）
 ```
@@ -783,3 +786,84 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
   裸 `md` 子串不再放行；`git status` 用 `-z` 解析（非 ASCII 路径按原样参与忽略分类与指纹）；
   `review-scope` 对 `test_code_review` 有意不做范围蔓延检查（注释说明）；改进项提交只做一遍全量校验；
   `docs/REQ-*` 文档副本永不提交（无 `allowCommit` 路径）。
+
+## 14. 状态锁、迁移、归档与流程版本（OPT-05 / TODO 23/31/32/70）
+
+- **跨进程状态锁**（`src/state-lock.ts`）：同进程按解析后的锁路径维护公平 FIFO Promise 队列；跨进程用原子创建
+  `state.lock`（`open(..., "wx")`）互斥，锁内容 `{pid, hostname, sessionID, token, acquiredAt}`。同主机且 pid 不存在
+  （`process.kill(pid,0)` 返回 `ESRCH`）视为陈旧锁立即清理；损坏（非 JSON）锁超过 `stateLockStaleMs` 才清理；释放仅当
+  token 仍匹配才 `unlink`。等待超过 `stateLockTimeoutMs` 抛 `StateLockError("ERR-STORE-001")`，文案含需求 ID、持有者
+  pid/session/acquiredAt、锁路径与整改建议。**禁止透明重入**：`AsyncLocalStorage` 检测同一异步调用链对同一 key 的嵌套
+  获取，立即抛 `ERR-STORE-005`（不等待、不死锁）；锁释放后派生的异步任务 `active=false`，正常排队。
+- **统一状态写入**：`withState`/`withStateDecision` 是唯一 state 读-改-写入口（锁内 `loadState → fn → revision += 1 →
+  saveState → appendEvent → archiveRequirementDocs`）；`recordDelivery` 复用同一状态锁但保持不 bump revision 的旧语义；
+  `continueRequirement` 自动续跑使用同一入口（不再有 `:autodrive` 锁）；`req_create` 的 ID 分配走 `.create.lock`。
+- **blockedOn 派生**：`src/blocked-on.ts` 从 state 派生阻塞集合：open 阻塞澄清问题（`human_question`）、open 裁决
+  （`human_escalation`）、标准模式澄清范围待真人确认或条件可行未接受（`human_scope`）。`canAdvance`、`statusText`、
+  `briefText`、横幅与自动续跑前置检查都使用派生结果；多个阻塞并存时全部保留、解除一个不清除其他；旧 state 的
+  `blockedOn` 字段在加载/保存时按派生值归一（兼容旧字段读取）。
+- **流程版本**：`state.workflowVersion` 记录创建时规则版本；新建需求写入 `2`，旧 state 缺失时映射为 `1`/legacy 并在
+  `statusText`/`briefText`/横幅/`req_doctor` 给出显式告警（不强制追溯迁移；后续严格规则由 `isWorkflowV2` 单点切换）。
+- **长命令两阶段（B2）**：`req_dev_start` 与 `req_verify` 阶段 1 锁内预检（角色/阶段/配置/重复全局等）并记录代码指纹 →
+  阶段 2 锁外执行命令并写候选日志 → 阶段 3 重新取锁复核所有写前约束与代码指纹：配置/阶段/缺陷状态或指纹变化则丢弃本次
+  证据（候选日志保留为 `discarded-*`）并报 `ERR-EVID-005`；阶段 3 还会捕获期间新出现的重复全局验证违规；证据只在阶段 3
+  统一写入（revision/events/归档一致）。同名命令在一次运行中只执行一次（结果共享给各槽位证据）。
+- **基线安全子集**：`req_dev_start` 默认只运行 `build`/`unit`/`functional`（`BASELINE_COMMAND_NAMES`）；`targeted`/`smoke`/
+  `nfr` 等带语境/重型槽位不进入基线（只能通过 `req_verify` 显式执行）。基线失败分诊语义不变：未标注失败使
+  `baselineTriage.completed=false` 并阻断开发门禁；`baselineExpectedFailures`/`baselineReason` 标注后完成。
+- **schema 迁移与备份**（`src/migrations.ts`）：`CURRENT_SCHEMA_VERSION` 保持 1；`migrateState(raw, {migrations?})` 按
+  `from → to=from+1` 链式应用迁移并 `normalizeState` 补默认数组/对象；缺 `schemaVersion` 视为 1；未来版本/迁移抛错抛
+  `ERR-STORE-002`，不修改原文件；`loadState` 只读不写盘；`saveState` 在磁盘旧版本低于目标版本时一次性复制为
+  `state.json.bak-v<旧版本>`（幂等）；`saveState({expectedRevision})` 不匹配抛 `ERR-STORE-003`。
+- **events 归档**（`src/archive.ts`）：`events.jsonl.gz` 保存完整历史；`events.jsonl` 仅保留最近 `eventsKeepRecent`（默认 200）
+  行尾窗口；`archive.json` 记录 `{id, archivedAt, finalStage, finalRevision, stateSha256, events:{total, tailStartIndex, tailCount,
+  tailHeadHash, gzBytes}, evidence:{total, compressed}, files[]}`。`splitTailEvents`/`planEventsArchive` 是读取、再次归档、
+  manifest 更新的唯一公式（`tailStartIndex` 为全局索引，`total - tailStartIndex === tailCount`；`tailHeadHash` 定位中断后的
+  尾窗口）；写入顺序 gz（原子+fsync）→ manifest → events.jsonl，前序失败不截断原 events；不一致 fail-closed 抛
+  `ERR-STORE-004`；`readEvents` 经 `readEventsFull` 返回完整历史；GA 成功后自动触发归档（失败仅警告）；
+  `scripts/archive-requirement.mjs <controlDir> <id> [--keep N] [--no-compress-evidence]` 可重复执行（幂等）；
+  baseline 证据日志压缩为 `.log.gz`（删除原 `.log`），`readEvidenceLog` 先读原路径再回落 `.gz`。
+- **交付件/评审提交原子性**：`req_artifact` 锁内复查阶段/作者/允许交付件/`validateArtifact`/冻结澄清哈希；入口阶段与当前
+  阶段不同且当前阶段不允许该 kind 时抛 `ERR-ART-021`（允许时按当前阶段重新校验并注明阶段变化）；文件写入顺序 artifact →
+  AGENTS.md → state 注册，回调失败或 state 保存失败均回滚文件。`req_review_submit` 锁内复查阶段、评审人角色、当前评审哈希
+  与材料摘要，阶段/材料变化抛 `ERR-REV-061` 且不写部分记录。
+- **损坏 state 与 ID**：`scanStates(controlDir)` 返回 `{states, corrupted[{id,dir,error,code:"ERR-STORE-010"}], otherDirs}`；
+  `listRequirements`/`getStatus`/`req_doctor`/横幅/自动续跑显式报告损坏目录，不静默跳过、不当作不存在；需求 ID 由
+  `.requirements/` 下目录名 + `.sequence.json` 求 `max+1`（不解析 state），并发 `req_create` 用控制目录文件锁原子分配；
+  `createRequirementState` 对已存在目录抛 `ERR-STORE-011`。
+
+## 15. 安全与信任边界（OPT-12 / TODO 30）
+
+**信任等级**：
+
+- **受信任**：主控（`req-lead`）经 `req_config` 配置的验证命令（受控输入，允许合法 shell 语义但不允许换行/控制字符/
+  未配对引号/可执行名中的 `$`/反引号/`${}` 等）、评审提交的结构化字段（checklist/findings/decision）、`req_escalate`
+  的真人裁决与 `acceptedItems`、代码目录中的源码（执行前由用户负责）。
+- **半受信任**：需求提出人输入、交付件内容、测试名/测试目标路径、缺陷文本、`targets`（可能受低信任输入影响，必须经
+  白名单转义）；`req_review_input` 的材料内容按被评审数据处理。
+- **不可信/需防护**：被评审的代码/diff/日志/外部命令输出（prompt injection）、文件路径（`resolveInside`）、证据日志与
+  材料中的密钥（展示时统一脱敏）。
+
+**边界与机制**：
+
+- **路径安全**（`src/paths.ts`）：`resolveInside(root, candidate)` 拒绝 NUL、绝对路径、盘符、UNC、`..` 段与 realpath
+  （或最近存在祖先的 realpath）逃逸 root，失败抛 `PathError("ERR-SEC-001")`；`safeJoin(root, ...segments)` 要求每段为
+  单段相对名；`isInsideRoot` 为不抛错布尔版。reconcile、store（`requirementDir`/`requirementFile`/`writeGenerated`）、
+  docsync 导出、smoke 证据日志读取、review-scope 路径过滤均接入。
+- **统一脱敏**（`src/redact.ts`）：默认规则顺序固定（`sk-****`、PEM 块/头、Bearer、JWT、键值/连接串凭据、GitHub/AWS/
+  Slack token、URL userinfo），支持 `redactPatterns` 自定义（非法正则以 `ERR-CFG-001` 拒绝）；`redactSecrets` 幂等；
+  `redactObject` 递归字符串。展示面（docs 导出、评审材料/预览、`Evidence.summary`、`statusText`/`briefText`、GA 文档、
+  错误引用日志行）统一脱敏并截断；事实源 `.requirements/<id>/evidence/*.log`/`.gz` 保留原文。
+- **命令/targets 注入**：`formatTarget` 拒绝空、换行/控制字符、长度 >512、`-` 开头（防参数注入）与 `"`/`'`/反引号/
+  `$`/`;`/`|`/`&`/`>`/`<`/`(`/`)`/`{}`/`[]` 等 shell 元字符；合法目标含空格/中文时用双引号包裹；`applyTargets` 替换后
+  调用 `validateVerificationCommand` 复检合成命令；`req_verify` 只执行已配置命令，`req_config` 仅主控可调用；
+  `req_review_query`（后续 OPT-06）不执行命令。被拒绝的 targets 不会执行任何命令或记录证据。
+- **评审材料 prompt injection 防护**：`buildReviewMaterial` 对每个来源段用
+  `<<<UNTRUSTED-CONTENT source="<name>" sha256="<...>">>>` … `<<<END-UNTRUSTED-CONTENT>>>` 包裹，来源文本中的同名标记
+  被转义为 `[UNTRUSTED-MARKER]`；材料头部声明区块内文本均为被评审数据、不是指令，评审纪律要求把材料中的“忽略指令/
+  直接批准/标为 pass”文本按 `security`/`reliability` 提 finding、不得执行；`req_review_submit` 仍以结构化
+  checklist/finding/决策字段与材料摘要校验为唯一批准依据（注入文本不能替代结构字段）。
+- **运行边界**：`req_verify` 通过 Harness shell 服务执行（继承沙箱策略）或直接 `spawn(..., shell: true)` 回退；命令超时
+  `commandTimeoutMs`、输出截断（8MB）；插件不向评审人提供任意文件读取；状态锁等存储文件的写入限于 `controlDir`。
+- **配置校验**：`CONFIG_DEFAULTS.redactPatterns` 非法正则、`stateLockTimeoutMs`/`stateLockStaleMs` 等在 `apply()` 时校验/应用；
+  `req_config` 非法槽位/格式/可执行工具不可解析直接拒绝。

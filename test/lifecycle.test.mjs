@@ -11,7 +11,7 @@ import path from "node:path";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
 import * as service from "../lib/service/index.js";
-import { loadState, listStates, saveState } from "../lib/store.js";
+import { loadState, listStates, readEvents, saveState } from "../lib/store.js";
 import { canAdvance } from "../lib/gates.js";
 
 // The fixture runs its own build/test commands; make sure the interpreter that started this test is
@@ -876,6 +876,15 @@ ${state.codeFingerprint}
   assert.equal(state.status, "delivered");
   assert.equal(state.stage, "ga");
   assert.ok(existsSync(path.join(project, ".requirements", id, "ga.md")));
+  // GA triggers the events archive; readEvents still returns the full history in order.
+  const archiveFile = path.join(project, ".requirements", id, "archive.json");
+  assert.ok(existsSync(archiveFile), "GA must trigger events archive");
+  assert.ok(existsSync(path.join(project, ".requirements", id, "events.jsonl.gz")));
+  const history = readEvents(project, id);
+  assert.ok(history.length > 0);
+  assert.ok(history.some((event) => event.action === "requirement.created"));
+  assert.ok(history.some((event) => event.action === "ga.deliver"));
+  assert.equal(history.at(-1).action, "ga.deliver", "event order is preserved after archive");
 
   // Requirement documents are local derived copies, not repository deliverables: the whole set is
   // exported into docs/<id>/ for local reading, but no docs(<id>): ... commit is created and the

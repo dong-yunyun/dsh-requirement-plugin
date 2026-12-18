@@ -41,6 +41,9 @@ import {
   validateSimpleDesign,
   validateTestPlan,
 } from "../validation.js";
+import { deriveBlockedReasons } from "../blocked-on.js";
+import { isLegacyRequirement, legacyWorkflowWarning } from "../workflow-version.js";
+import { redactSecrets } from "../redact.js";
 
 export interface ActorContext {
   agent: string;
@@ -115,6 +118,8 @@ function pendingReviewers(state: RequirementState): Role[] {
 
 export function statusText(state: RequirementState): string {
   let checkText = "";
+  const blockedReasons = deriveBlockedReasons(state);
+  const legacyWarning = legacyWorkflowWarning(state);
   try {
     const check = canAdvance(state);
     checkText = check.ok
@@ -158,12 +163,13 @@ export function statusText(state: RequirementState): string {
     : reviewDone
       ? "(评审已通过，等待主控推进)"
       : "(无)";
-  return [
+  return redactSecrets([
     `# 需求状态 ${state.id}`,
     "",
     `- 标题：${state.title}`,
     `- 类型：${state.type}`,
     `- 执行模式：${state.mode === "simple" ? "简易（澄清+设计合并，统一评审）" : "标准（完整澄清+两阶段设计+双评审）"}（${state.mode ?? "standard"}）`,
+    `- 流程版本：${isLegacyRequirement(state) ? "legacy（v1，旧规则兼容）" : "v2（当前规则）"}`,
     `- 阶段：${state.stage}（${STAGE_META[state.stage].label}）`,
     `- 状态：${state.status}`,
     `- 分支：${state.branch || "(未创建)"}`,
@@ -172,7 +178,8 @@ export function statusText(state: RequirementState): string {
     `- 设计归档：${state.controlDir}/docs/${state.id}`,
     `- 当前角色：${nextRoleText}`,
     `- 下一阶段：${nextStage(state) ?? "(无)"}`,
-    state.blockedOn ? `- 等待真人：${state.blockedOn}` : "",
+    blockedReasons.length ? `- 等待真人：${blockedReasons.join("、")}` : "",
+    legacyWarning ? `- 警告：${legacyWarning}` : "",
     "",
     "## 门禁",
     checkText,
@@ -206,7 +213,7 @@ export function statusText(state: RequirementState): string {
         : "需求已结束。",
   ]
     .filter(Boolean)
-    .join("\n");
+    .join("\n"));
 }
 
 function stageChecklist(state: RequirementState, stage: Stage): ChecklistItem[] {
@@ -531,12 +538,17 @@ export function briefText(state: RequirementState, role: Role): string {
   }
 
   const roleFiles = relevantArtifacts(state, role);
-  return [
+  const blockedReasons = deriveBlockedReasons(state);
+  const legacyWarning = legacyWorkflowWarning(state);
+  return redactSecrets([
     `# 角色简报：${ROLE_LABEL[role]}（${role}）`,
     "",
     `- 需求：${state.id} ${state.title}`,
     `- 当前阶段：${stage}（${meta.label}）`,
     `- 执行模式：${state.mode === "simple" ? "简易（simple）" : "标准（standard）"}`,
+    `- 流程版本：${isLegacyRequirement(state) ? "legacy（v1，旧规则兼容）" : "v2（当前规则）"}`,
+    ...(blockedReasons.length ? [`- 等待真人：${blockedReasons.join("、")}`] : []),
+    ...(legacyWarning ? [`- 警告：${legacyWarning}`] : []),
     `- 阶段任务：${stageBrief}`,
     `- 代码目录：${state.codeDir}`,
     `- 设计归档：${state.controlDir}/docs/${state.id}`,
@@ -570,7 +582,7 @@ export function briefText(state: RequirementState, role: Role): string {
     "- 不要把项目细节写入通用改进项。",
   ]
     .filter((line) => line !== "")
-    .join("\n");
+    .join("\n"));
 }
 
 function escapeCell(value: string): string {
@@ -590,7 +602,7 @@ export function qaMarkdown(state: RequirementState): string {
     );
   }
   lines.push("");
-  return lines.join("\n");
+  return redactSecrets(lines.join("\n"));
 }
 
 export function reviewMarkdown(
@@ -678,7 +690,7 @@ export function reviewMarkdown(
     }
   }
   lines.push("");
-  return lines.join("\n");
+  return redactSecrets(lines.join("\n"));
 }
 
 function rowCell(row: Record<string, string>, name: string): string {
@@ -887,7 +899,7 @@ export function traceabilityMarkdown(state: RequirementState): string {
     `- MOD：${mods.length} / WB：${wbs.length} / DTC：${dtcs.length} / TC：${tcs.length}`,
   );
   lines.push("");
-  return lines.join("\n");
+  return redactSecrets(lines.join("\n"));
 }
 
 export function artifactPathFor(state: RequirementState, kind: Parameters<typeof artifactFile>[2]): string {

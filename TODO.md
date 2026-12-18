@@ -338,7 +338,9 @@
 
 ### 23. OPT-05 跨进程状态锁、schema 迁移与归档（P1，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 1 波 A 组）
+- 实现位置：`src/state-lock.ts`（公平 FIFO 队列+跨进程 `state.lock`/陈旧锁清理/token 保护释放/ALS 禁止透明重入 `ERR-STORE-005`/超时 `ERR-STORE-001`）、`src/store.ts`（`withState`/`withStateDecision` 接入状态锁、`withFileLock`、`saveState` 备份与 `expectedRevision` `ERR-STORE-003`、`readEvents` 走 `readEventsFull`）、`src/service/review-input.ts`（`recordDelivery` 走 `withStateLock`）、`src/service/create.ts`（`.create.lock` 文件锁原子 ID 分配）、`src/migrations.ts`（迁移链/`normalizeState`/注入迁移/备份）、`src/archive.ts`（`splitTailEvents`/`planEventsArchive`/原子落盘顺序/中断恢复/故障封闭 `ERR-STORE-004`/baseline 证据日志压缩/`readEvidenceLog`）、`src/requirement-paths.ts`（共享路径助手）、`src/service/dev.ts`（B2 两阶段：基线/verify 锁内预检→锁外执行→锁内复核指纹与约束写证据、`ERR-EVID-005`、同名命令去重执行）、`src/service/ga.ts`（GA 后自动归档，失败仅告警）、`scripts/archive-requirement.mjs`、`index.js`（`stateLockTimeoutMs`/`stateLockStaleMs` 配置、`continueRequirement` 走统一状态入口）、`docs/SPEC.md` §8/§14、`README.md`。
+- 测试：`test/state-lock.test.mjs`（同进程互斥/公平 FIFO/抛错释放/重入 `ERR-STORE-005`/超时 `ERR-STORE-001`/陈旧与损坏锁/释放 token 保护/多进程并发计数精确/revision）、`test/state-migrations.test.mjs`（旧 state 默认值/workflowVersion 映射/注入 1→2 迁移/一次性 `state.json.bak-v1`/未来版本与迁移失败 `ERR-STORE-002`/损坏 JSON/`ERR-STORE-003`）、`test/state-archive.test.mjs`（1000→200 尾/gz/`readEvents` 逐条一致、1000→1003 全局索引公式、重复归档幂等、不足/超过保留数、两种中断恢复、`ERR-STORE-004` fail-closed、baseline 证据日志压缩与 `.gz` 回落）、`test/dev-baseline-two-phase.test.mjs`（慢命令期间并发写完成、指纹变化 `ERR-EVID-005` 丢弃证据、阶段 3 捕获重复全局）、`test/lifecycle.test.mjs`（GA 自动归档后 `readEvents` 完整顺序）。
 - 问题/目标：`src/store.ts` 只有进程内 `Map` 锁（约 30 行），多进程并发写会丢更新；`schemaVersion` 不兼容直接抛错、无迁移与备份；`events.jsonl` 只增不减；设计 `src/state-lock.ts` 文件锁（`wx` 创建 `state.lock`，pid/sessionID/token/时间，退避重试、`stateLockTimeoutMs`、陈旧锁检测与 token 保护释放、同进程重入）、`recordDelivery`/`createRequirement` 接入；`src/migrations.ts` 迁移链 + `normalizeState` + 迁移前备份（幂等）；`src/archive.ts` 在 GA 后归档（events gzip + 尾部保留 + manifest）并保证 `readEvents` 仍返回完整历史。
 - 设计：docs/2026-12-18-plugin-optimization-design.md#opt-05-跨进程状态锁schema-迁移与归档（§4.5 OPT-05 跨进程状态锁、schema 迁移与归档）
 - 验收要点：
@@ -416,7 +418,9 @@
 
 ### 30. OPT-12 安全与健壮性专项（P1，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 1 波 A 组）
+- 实现位置：`src/paths.ts`（`resolveInside`/`isInsideRoot`/`safeJoin`，拒绝绝对/盘符/UNC/NUL/`..`/symlink 逃逸，`PathError("ERR-SEC-001")`；接入 `src/reconcile.ts`、`src/store.ts`/`src/requirement-paths.ts`、`src/docsync.ts`、`src/smoke.ts` 证据日志读取、`src/review-scope.ts` 路径过滤）、`src/redact.ts`（统一脱敏规则 `sk-****`/PEM/Bearer/JWT/键值/连接串/GitHub/AWS/Slack/URL userinfo、`redactObject`、`configureRedaction` 自定义规则非法 `ERR-CFG-001`、幂等；`docsync.ts` 重导出与文档导出、`review-input.ts` 评审材料/证据预览、`dev.ts` `Evidence.summary`、`common.ts` statusText/briefText/reviewMarkdown/traceability、`ga.ts` ga.md、`smoke.ts` 日志行、错误文案统一接入；事实源保持原文）、`src/service/dev.ts`（`formatTarget` 拒绝 `-` 开头/换行/超长/引号反引号 `$`/shell 元字符；`applyTargets` 合成命令经 `validateVerificationCommand` 复检；`assertSafeSynthesizedCommand`）、`src/service/review-input.ts`（`<<<UNTRUSTED-CONTENT source=... sha256=...>>>` … `<<<END-UNTRUSTED-CONTENT>>>` 每来源段包裹、伪造标记转义 `[UNTRUSTED-MARKER]`、材料分层声明与评审纪律）、`index.js`（`redactPatterns` 配置与 `configureRedaction`）、`docs/SPEC.md` §15「安全与信任边界」、`README.md`。
+- 测试：`test/path-safety.test.mjs`（合法路径/缺失路径/`..`/绝对/盘符/UNC/NUL/symlink 逃逸/`safeJoin`/reconcile symlink 逃逸 `ERR-SEC-001`/smoke 外部日志 `ERR-SEC-001`/`writeGenerated` 越界拒绝）、`test/redaction.test.mjs`（各类密钥替换、短占位不误伤、幂等、`redactObject`、自定义与非法规则、docs 导出 `sk-****`、评审材料/状态/简报脱敏、`Evidence.summary` 脱敏且原始日志原文不变）、`test/injection.test.mjs`（targets `--flag`/元字符/换行/引号/超长全部拒绝且不执行不写证据、合法目标渲染与执行一次、`validateVerificationCommand`、`req_config` 仅主控、合成命令复检）、`test/review-injection.test.mjs`（UNTRUSTED 包裹与声明、伪造结束标记转义、块数平衡、`reviewSubmit` 结构化约束不受注入文本影响、SPEC 信任边界存在）。
 - 问题/目标：路径安全分散（`reconcile.ts` 的 `isSafeRelativePath`、`util.ts` 的 `isPathInside`、`store.ts` 的 `requirementDir` 各写一份且无 symlink 逃逸防护）；脱敏只有 `docsync.ts` 的 `sk-` 一条规则，评审材料/证据日志/状态摘要未统一脱敏；命令与 targets 注入缺专项测试；评审材料对 prompt injection 无标记与判定约束；设计 `src/paths.ts`（`resolveInside`/`isInsideRoot`/`safeJoin`，拒绝绝对路径/`..`/NUL/symlink 逃逸，失败 `SEC-001`，接入 reconcile/store/docsync/smoke/review-query/scaffold）、`src/redact.ts`（PEM/Bearer/键值/token/URL userinfo/自定义 `redactPatterns`，`docsync.redactSecrets` 重导出兼容 `sk-****`，统一用于文档导出、评审材料、证据展示与 `Evidence.summary`，事实源保持原文）、注入加固（`formatTarget` 拒绝 `-` 开头/超长/引号反引号 `$`，`applyTargets` 合成命令复检，信任边界文档）、评审材料 UNTRUSTED-CONTENT 包裹与标记转义 + 评审纪律 + 结构门禁兜底。
 - 设计：docs/2026-12-18-plugin-optimization-design.md#opt-12-安全与健壮性专项（§4.12 OPT-12 安全与健壮性专项）
 - 验收要点：
@@ -430,7 +434,9 @@
 
 ### 31. 统一状态写入与 blockedOn 派生（P0，A1+A2+N6）
 
-- 状态：待修
+- 状态：已完成（2026-12-18，第 1 波 A 组）
+- 实现位置：`index.js` 的 `continueRequirement` 改用 `withStateDecision`（与所有工具共用 `${controlDir}:${id}` 状态锁与统一 mutation 入口；保留上限/无进展暂停/`autodrive.continue` 事件语义，lastRevision 记录保存后的 revision）；`src/blocked-on.ts`（`deriveBlockedReasons`/`primaryBlockedOn`/`syncBlockedOn`：open 阻塞问题 `human_question`、open 裁决 `human_escalation`、标准澄清范围待确认或条件可行未接受 `human_scope`；`canAdvance`/`statusText`/`briefText`/横幅/自动续跑前置检查均使用派生结果）；`src/service/{clarify,ga,review}.ts` 移除全部 `blockedOn` 直接赋值/清零（含 `review.advance` 无条件清空与 `human_scope` 死路径）；`src/store.ts` `withStateDecision`/`saveState`/`normalizeState` 统一归一旧 `blockedOn` 字段（旧 state 可加载且按派生结果）；`src/workflow-version.ts`（`CURRENT_WORKFLOW_VERSION=2`、`LEGACY=1`、`workflowVersionOf`/`isWorkflowV2`/`isLegacyRequirement`/`legacyWorkflowWarning`；`createRequirementState` 写入 `workflowVersion: 2`，旧 state 缺字段加载映射为 1/legacy 并在状态/简报/横幅/`req_doctor` 显式告警）；`src/types.ts` 增加 `workflowVersion?: 1 | 2`。
+- 测试：`test/state-workflow.test.mjs`（新需求 v2/旧 state legacy 告警、多阻塞并存、resolve 一个保留另一个、应答后清零、review 推进不清无关阻塞、旧 `blockedOn` 归一）、`test/state-lock.test.mjs`（并发写不丢更新/多进程精确计数）、`test/plugin.test.mjs`（自动续跑与工具并发写均保留、损坏目录横幅）、`test/state-migrations.test.mjs`（旧 state 归一与 workflowVersion 映射）。
 - 问题与定位：`index.js` 的 `continueRequirement` 用 `withLock("${controlDir}:${id}:autodrive")` 与 `src/store.ts` 的 `withState`（key 为 `${controlDir}:${id}`）不是同一把锁，且锁内直接 `loadState`/`saveState` 全量写回，会与并发工具/评审提交互相覆盖（A1）；`blockedOn` 单字段在 `src/service/ga.ts`（`escalateAction` open/resolve）与 `src/service/clarify.ts`（添加/回答阻塞问题）多处赋值/清除，多来源互相覆盖，`"human_scope"` 为死路径（A2）；`src/service/review.ts` 推进后无条件清空 `blockedOn`；自动续跑与 `src/service/common.ts` 的状态展示依赖它。
 - 修复要求：
   - 所有状态写入走统一锁与统一 mutation 入口：自动续跑共用 `${controlDir}:${id}` 锁或迁入 `withState`，消除 `continueRequirement` 的 load/save 全量写回。
@@ -439,7 +445,9 @@
 
 ### 32. 开发启动与基线命令安全子集（P0，E1+N5）
 
-- 状态：待修
+- 状态：已完成（2026-12-18，第 1 波 A 组）
+- 实现位置：`src/service/dev.ts`（`BASELINE_COMMAND_NAMES = ["build","unit","functional"]`、`baselineCommandNames` 决定基线槽位，`targeted`/`smoke`/`nfr` 不进入默认基线；`executeCommandPlans` 对相同命令去重执行一次并共享结果、各槽位分别记录证据；`startDevelopment`/`verify` 两阶段锁内预检→锁外执行→锁内复核指纹/配置/阶段/重复全局并写证据）；`src/service/create.ts` `autoDetectCommands` 保留 `targeted`/`smoke` 槽位并注释说明同名脚本由执行层去重；`src/config-check.ts` `validateVerificationCommand` 复检合成命令；`docs/SPEC.md` §14、`README.md`。
+- 测试：`test/dev-baseline-two-phase.test.mjs`（自动探测含 `test:targeted`/`test:smoke` 的项目 `req_dev_start` 成功且 targeted/smoke/nfr 未执行；`unit`+`functional` 同脚本只执行一次；预期失败分诊仍阻断/标注后通过；慢命令期间并发写完成且两者都保留；指纹变化 `ERR-EVID-005` 丢弃证据；阶段 3 捕获期间新出现的重复全局违规；实际 npm shim 端到端验证 `autoDetectCommands`）、`test/baseline-triage.test.mjs` 回归。
 - 问题与定位：`src/service/create.ts` 的 `autoDetectCommands` 写入 `targeted`/`smoke` 槽位；`src/service/dev.ts` 的 `startDevelopment` 遍历全部 `state.config.commands` 跑基线：`targeted` 无 targets 时 `applyTargets(configured, [])` 抛错导致基线中断、`developmentStartedAt` 不设置、无法开始开发；`smoke`/`nfr` 等被无差别执行；`package.json` 的 `scripts.test` 同时映射 `unit`/`functional` 导致重复执行。
 - 修复要求：
   - 定义基线安全槽位白名单（至少 `build`/`unit`/`functional`），其他槽位显式选择或跳过；带语境的槽位（`targeted`/`smoke`/`nfr`）不进入默认基线。
@@ -942,7 +950,9 @@
 
 ### 70. 交付件提交锁内复查与损坏 state 安全（P0，J7/J9，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 1 波 A 组）
+- 实现位置：`src/service/clarify.ts`（`artifactAction` 将作者/阶段/允许交付件/`validateArtifact`/冻结澄清哈希复查全部移入 `withState` 锁内，入口阶段与当前阶段不同且 kind 不允许抛 `ERR-ART-021`，允许的返工 kind 按当前阶段重新校验并注明阶段变化；写入顺序 artifact→AGENTS.md→state 注册，回调失败或 state 保存失败均回滚文件；`dryRun` 保持锁外只读）、`src/service/review.ts`（`reviewSubmit` 锁内复查阶段/评审人/当前评审哈希/测试计划校验/检查清单/材料摘要，阶段或材料变化抛 `ERR-REV-061` 且不写部分记录）、`src/store.ts`（`scanStates` 显式返回 `corrupted[{id,dir,error,code:"ERR-STORE-010"}]`、`listStates` 包装、`nextRequirementId` 委托目录/序列分配、`createRequirementState` 目录已存在抛 `ERR-STORE-011`、`resolveRequirementId` 错误列出损坏目录）、`src/requirement-ids.ts`（目录名+`.sequence.json` 分配、`parseRequirementDirName`、`allocateRequirementId`）、`src/service/create.ts`（`req_create` 用 `.create.lock` 跨进程锁原子分配 ID、损坏目录在返回文案与 `requirement.configured` 事件 detail 列出、`listRequirements`/`getStatus` 显示损坏目录）、`index.js`（横幅与 `req_doctor` 显示损坏目录且缓存 key 含损坏/状态指纹、自动续跑遇损坏且无活动需求跳过并告警、不把损坏需求当不存在）、`src/service/common.ts`（statusText/briefText 派生阻塞与旧版本告警）。
+- 测试：`test/state-workflow.test.mjs`（等待锁期间阶段变化→`ERR-ART-021`；允许返工 kind 按新阶段重新校验成功；AGENTS.md 写失败回滚 artifact 文件且 AGENTS.md 不变；两个不同 kind 并发提交都注册；`reviewSubmit` 等待期间阶段变化→`ERR-REV-061` 不写记录）、`test/state-scan-ids.test.mjs`（损坏 state→`ERR-STORE-010` 显式列出、新需求不复用 ID 不覆盖原目录、无序列文件仍单调、并发 `req_create` 5 个 ID 唯一、`ERR-STORE-011` 拒绝覆盖）、`test/plugin.test.mjs`（横幅损坏提示、自动续跑并发）、`test/state-lock.test.mjs`（`recordDelivery` 同一状态锁/并发不丢）。
 - 问题/目标：`artifactAction` 在 `withState` 前完成 author/stage/allowedArtifacts/validateArtifact，锁内不复查（CR/advance 并发可复活旧阶段交付件）；`reviewSubmit` 锁内不复查 stage；写 AGENTS.md 与写 artifact/state 异常无补偿。`listStates` 损坏 state 静默跳过，`nextRequirementId` 基于 listStates 会在 state.json 损坏时重用 REQ ID 覆盖原 state。
 - 修复要求：
   - `artifactAction` 的 author/stage/allowedArtifacts/validateArtifact 复查与最终校验放入同一 `withState` 锁；`reviewSubmit` 锁内复查 stage（及现有材料/hash 检查）。

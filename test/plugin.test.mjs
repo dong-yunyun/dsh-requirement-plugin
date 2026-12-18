@@ -1262,6 +1262,59 @@ test('the workflow section reports the live stage and no state when idle', () =>
     })
 })
 
+test('auto continuation shares the state lock with tool mutations (no lost update)', async () => {
+  const project = makeProject()
+  const host = bootstrap()
+  const lead = host.createAgent({ preset: 'requirement-lead', cwd: project })
+  const created = await host.callTool(lead, 'req_create', {
+    description: '并发续跑更新。',
+    codeDir: project,
+  })
+  const id = /REQ-\d{8}-\d{3}/.exec(created)?.[0]
+  host.emit('session/event', lead.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  host.emit('agent/status', { agent: lead, status: 'idle' })
+  // A tool mutation racing the async auto continuation must not lose either update.
+  await host.callTool(lead, 'req_config', {
+    requirementId: id,
+    commands: {
+      build: 'echo ok',
+      unit: 'echo ok',
+      functional: 'echo ok',
+    },
+  })
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  const state = loadState(project, id)
+  assert.equal(state.autoDrive.continuations, 1, 'auto-drive update must survive')
+  assert.equal(state.config.commands.build, 'echo ok', 'tool mutation must survive')
+  assert.ok(state.revision >= 2, 'both mutations bump the revision through the unified lock')
+  const events = readFileSync(path.join(project, '.requirements', id, 'events.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  assert.ok(events.some((event) => event.action === 'autodrive.continue'))
+  assert.ok(events.some((event) => event.action === 'config.commands'))
+  assert.equal(lead.followups.length, 1)
+})
+
+test('the workflow banner surfaces corrupted requirement directories (ERR-STORE-010)', async () => {
+  const project = makeProject()
+  const host = bootstrap()
+  const lead = host.createAgent({ preset: 'requirement-lead', cwd: project })
+  const created = await host.callTool(lead, 'req_create', {
+    description: '损坏状态展示。',
+    codeDir: project,
+    autoDrive: false,
+  })
+  const id = /REQ-\d{8}-\d{3}/.exec(created)?.[0]
+  const workflow = () =>
+    host.scopedSections(lead).find((entry) => entry.name === 'requirement:workflow').text({ agent: lead })
+  writeFileSync(path.join(project, '.requirements', id, 'state.json'), '{broken', 'utf8')
+  const text = workflow()
+  assert.match(text, /ERR-STORE-010/)
+  assert.match(text, /无法读取/)
+  assert.match(text, new RegExp(id))
+})
+
 test('a disabled plugin registers nothing', () => {
   const host = makeHost()
   apply(host.ctx, { enabled: false })

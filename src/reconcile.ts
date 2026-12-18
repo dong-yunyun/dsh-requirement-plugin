@@ -9,13 +9,13 @@
  * gates; their implementation files are the declared files checked here.
  */
 import { existsSync, readdirSync, statSync } from "node:fs";
-import path from "node:path";
 import type { RequirementState, Stage } from "./types.js";
 import { buildDesignRegistry, type DesignRegistry } from "./design-registry.js";
 import { readArtifact } from "./store.js";
 import { executionMode } from "./util.js";
 import { escalationAcceptsText } from "./validation.js";
 import { issue, type ValidationIssue } from "./issues.js";
+import { PathError, resolveInside } from "./paths.js";
 
 /** Stages whose gate reconciles the design declaration against the code directory. */
 export const RECONCILE_STAGES: Stage[] = [
@@ -44,15 +44,9 @@ export function designRegistryForState(state: RequirementState): DesignRegistry 
   });
 }
 
-function isSafeRelativePath(value: string): boolean {
-  if (!value || /^[A-Za-z]:/.test(value) || value.startsWith("/") || value.startsWith("\\")) {
-    return false;
-  }
-  return !value.split("/").includes("..");
-}
-
 function fileState(codeDir: string, relative: string): "ok" | "missing" | "empty" {
-  const full = path.join(codeDir, relative);
+  // `resolveInside` rejects absolute paths, drive/UNC, NUL, `..` and symlink escapes.
+  const full = resolveInside(codeDir, relative).absolute;
   if (!existsSync(full)) return "missing";
   try {
     const stat = statSync(full);
@@ -87,11 +81,14 @@ export function reconciliationBlockers(state: RequirementState): ReconciliationR
   };
   for (const entry of registry.files) {
     const location = `${entry.source}/${entry.section}`;
-    if (!isSafeRelativePath(entry.path)) {
-      addBlocker("ERR-DEV-020", { path: entry.path, source: entry.source, section: entry.section }, location);
+    let status: "ok" | "missing" | "empty";
+    try {
+      status = fileState(state.codeDir, entry.path);
+    } catch (error) {
+      if (!(error instanceof PathError)) throw error;
+      addBlocker("ERR-SEC-001", { candidate: entry.path }, location);
       continue;
     }
-    const status = fileState(state.codeDir, entry.path);
     if (status === "ok") continue;
     const acceptText = `file:${entry.path}`;
     const accepted = (state.escalations ?? []).some(
