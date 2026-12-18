@@ -70,7 +70,10 @@ function realpathOrNearest(target: string): string {
   }
   let realBase: string;
   try {
-    realBase = realpathSync(probe);
+    // `.native` (the OS realpath) resolves Windows directory junctions on Node 22 too; the JS
+    // implementation in Node 22 returns the junction path unchanged, which would hide a symlink
+    // escape from `resolveInside` (Node 24 resolves junctions in both implementations).
+    realBase = realpathSync.native(probe);
   } catch {
     realBase = probe;
   }

@@ -25,6 +25,7 @@ jobs:
       - run: node scripts/gen-spec.mjs --check
       - run: node scripts/gen-protocols.mjs --check
       - run: node scripts/gen-issue-docs.mjs --check
+      - run: node scripts/gen-rules-digest.mjs --check
       - run: npm run typecheck
       - run: npm test
       - run: git diff --exit-code

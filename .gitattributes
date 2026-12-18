@@ -1,0 +1,5 @@
+# Keep every text file LF in the repository and in every working tree. The generators compare
+# their LF output byte-for-byte with committed files (`gen-*.mjs --check`), and git's
+# core.autocrlf=true default on Windows checkouts (including GitHub's windows runners) would
+# otherwise turn cordis.patch.yml / docs / generated TypeScript into CRLF and fail the checks.
+* text=auto eol=lf

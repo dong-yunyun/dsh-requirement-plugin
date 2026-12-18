@@ -344,38 +344,32 @@ function findExecutable(
     return { path: candidatePath, windowsAppAlias: false };
   };
 
+  const resultFor = (hit: CandidateHit, candidateStem: string) => ({
+    hit,
+    tried,
+    candidates,
+    ...(candidateStem !== requestedStem ? { aliasOf: candidateStem } : {}),
+    direct: candidateStem === requestedStem,
+  });
+
+  // PATH lookup for every alias candidate runs before the common install locations. Otherwise a
+  // hard-coded fallback (e.g. /usr/bin/python3 on Linux runners) would shadow a `python3` that is
+  // actually on PATH and hide the alias (`python` -> `python3`).
   for (const candidateName of candidates) {
     const exts = extensionsFor(env, platform, candidateName);
-    // PATH lookup first.
     for (const dir of pathDirs) {
       for (const ext of exts) {
         const candidate = path.join(dir, candidateName.endsWith(ext) ? candidateName : `${candidateName}${ext}`);
         const hit = inspect(candidate);
-        if (hit) {
-          const candidateStem = normalizeToolName(candidateName);
-          return {
-            hit,
-            tried,
-            candidates,
-            ...(candidateStem !== requestedStem ? { aliasOf: candidateStem } : {}),
-            direct: candidateStem === requestedStem,
-          };
-        }
+        if (hit) return resultFor(hit, normalizeToolName(candidateName));
       }
     }
-    // Common install locations for the candidate's tool stem.
+  }
+  for (const candidateName of candidates) {
     const toolStem = normalizeToolName(candidateName);
     for (const common of commonLocationCandidates(toolStem, env, platform)) {
       const hit = inspect(common);
-      if (hit) {
-        return {
-          hit,
-          tried,
-          candidates,
-          ...(toolStem !== requestedStem ? { aliasOf: toolStem } : {}),
-          direct: toolStem === requestedStem,
-        };
-      }
+      if (hit) return resultFor(hit, toolStem);
     }
   }
   if (aliasHit) {
