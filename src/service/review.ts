@@ -105,6 +105,15 @@ export type SubmittedChecklistItem = {
 };
 
 /**
+ * A checklist evidence cell must point at something verifiable: a section marker (`#`, `§n`), a
+ * path/line reference, a concrete file name with a known extension (e.g. `clarification.md`), a
+ * line number (`第 N 行`), an evidence ID (`EV-001`) or a fingerprint (`sha256`). A bare word such
+ * as "recommend" or "checked" no longer satisfies it.
+ */
+const VERIFIABLE_EVIDENCE =
+  /[#：:\/]|§\s*\d|第\s*\d+\s*行|\b[\w./-]+\.(?:md|ts|tsx|js|jsx|mjs|cjs|json|ya?ml|txt|ps1|sh)\b|\b(?:sha256|EV-\d{3})\b/i;
+
+/**
  * Enforce one stage's checklist coverage on a submitted checklist.
  *
  * Every required item must be present with a valid result and verifiable evidence; unknown IDs are
@@ -135,7 +144,7 @@ export function normalizeChecklist(
       throw new Error(`检查项 ${required.id} 的结果必须是 pass/fail/na。`);
     }
     const evidence = entry.evidence?.trim() ?? "";
-    if (evidence.length < 8 || !/[#：:\/.]|md/i.test(evidence)) {
+    if (evidence.length < 8 || !VERIFIABLE_EVIDENCE.test(evidence)) {
       throw new Error(
         `检查项 ${required.id} 缺少可核查证据；请引用文件、章节、行号或指纹，例如 clarification.md#功能原型。`,
       );
@@ -398,8 +407,8 @@ export async function reviewSubmit(
         current.feasibility.verdict = current.feasibility.verdict ?? "feasible";
       }
       writeReviewFile(current, review);
-      // Each review round is a document version: mirror and commit it under docs/<id>/.
-      const docLine = syncRequirementDocs(current, `review ${input.stage} r${review.round}`);
+      // Each review round is mirrored locally under docs/<id>/ (process artifact, never committed).
+      const docLine = syncRequirementDocs(current);
       return [
         `已提交 ${input.stage} 评审：${input.decision}`,
         `- 评审人：${reviewer}`,

@@ -10,7 +10,7 @@ DeepSeek Harness 插件（Host bundle），由 opencode 版 `opencode-requiremen
 - **确定性状态机与门禁**：不能跳阶段；评审意见闭环、交付件哈希、代码指纹、测试证据都可校验。
 - **真实执行构建/测试命令**：`req_verify` 走 Harness shell 服务（无则回落直接进程），记录退出码、日志、耗时与指纹，不采信 Agent 自述。
 - **需求文档本地导出（过程产物）**：事实源是 `<控制目录>/.requirements/<需求ID>/`，每次交付件/评审/GA 变化都会把文档导出到
-  `<代码目录>/docs/<需求ID>/` 供本地查阅（完整密钥脱敏）；该副本是过程产物，**默认不提交到代码仓库**，也不会产生
+  `<代码目录>/docs/<需求ID>/` 供本地查阅（完整密钥脱敏）；该副本是过程产物，**永不提交到代码仓库**，也不会产生
   `docs(<需求ID>): …` 提交；`docs/` 不参与代码指纹与评审 diff。
 - **git 交付产物卫生**：共享分类器（`src/deliverables.ts`）区分可入库交付物与过程/结果产物；证据、覆盖率、日志、缓存、
   构建输出等不进入基线、代码指纹与评审材料，并在开发到 GA 的门禁中被审计阻断（仓库根 `build/` 是构建脚本目录，属源码入库；
@@ -405,6 +405,44 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   的 TC，且该章节不得写「不适用」；无此类生命周期时可写「不适用：…」；检查项 **TS-21**（真实连接层
   冒烟纳入回归）。
 
+### 错误码与结构化校验（OPT-02）
+
+- `src/issue-codes.ts` 是错误码注册表，所有 code 统一用 `ERR-<域>-<NNN>`（域：CLAR/FEAS/DSGN/UI/TEST/DEV/DEF/EVID/GIT/CFG/SEC/STORE/SMOKE/REV/BATCH/ART/POL/GEN），
+  **不占用** `UI-001` / `CL-01` / `TC-001` / `REQ-001` 等交付件实体 ID 命名空间；号段域内不复用、不改义。
+- `src/issue-messages.ts` 独立存放 `{name}` 占位模板，`issue(code, params, location)` 渲染；`ValidationResult` / 
+  `AdvanceCheck` 等新增可选 `issues: ValidationIssue[]`（`{code, severity, message, location?, params?}`），
+  `errors` / `warnings` 仍是纯文案兼容层（不含 `[CODE]`，旧断言保持通过）。`pushIssue(out, code, params, location)` 同时写两处。
+- 已迁移的主要校验路径：clarification（章节/验收口径语义/需求行/范围外/技术栈）、feasibility、design-p1/p2/simple-design、
+  dev-report/AGENTS.md、test-plan/test-report（覆盖矩阵/存在性/契约接线/计划 vs 实际/未覆盖接受/风险升级）、UI 设计章节、
+  smoke 日志与门禁、config-check、reconcile、git 交付审计、review-scope；未迁移的旧规则继续只写 `errors/warnings`。
+- `formatValidation` 对带 `issues` 的问题输出 `- [ERR-CODE] message（location）`；纯旧结果输出保持原样。
+- `docs/ISSUE-CODES.md` 由 `node scripts/gen-issue-docs.mjs` 从注册表与模板生成（列 code/severity/domain/summary/message 模板），
+  `--check` 纳入 `npm run check` 与 CI。
+
+### 模板/检查项/范围单一来源（OPT-03）
+
+- `spec/` 是唯一手写源：`spec/checklists.json`（8 组 108 项检查项，生成 `CHECKLISTS` 与 `CHECKLIST_RANGES` 如
+  `CL-01..CL-16`、`TS-01..TS-22`）、`spec/templates/*.md`（clarification / test-plan / test-plan-simple / test-report 等关键模板，
+  支持 `{{include:name}}`、`{{checklistRange:XX}}`、`{{checklistList:XX}}`）。
+- `scripts/gen-spec.mjs` 把 spec 编译为入库的 `src/generated/checklists.ts`、`src/generated/templates.ts`；`--check`
+  在内存编译并与磁盘逐字节比较，漂移即 exit 1，纳入 `npm run check` 与 CI。
+- `src/constants.ts` 从生成物读取 `TEMPLATES`/`CHECKLISTS`/`CHECKLIST_RANGES`（既有导出名不变）；`STAGE_BRIEFS` 与
+  `roles.js` persona 中的清单范围改用 `{{checklistRange:XX}}` / `checklistRange("XX")` 展开，清单增删只改 spec。
+  生成器还会扫描 `src/constants.ts`、`src/service/common.ts`、`roles.js`，拒绝硬编码的清单范围字面量；`validateSpec`
+  拒绝重复/不连续检查项、未知前缀、未定义/循环 include 以及与当前范围不一致的旧字面范围。
+
+### 评审材料分页与低危清理（TODO 39/41/42/43）
+
+- `req_review_input` 的 `part` 必须是非负整数且在页数范围内（小数/负数/越界直接报错，不写入 `partsRead`）；
+  `pageChars` 在工具 schema 中暴露，必须是 2000–20000 的整数；一次投递内页宽固定并记录在
+  `ReviewInputDelivery.pageChars`，中途改页宽拒绝；省略 `pageChars` 时沿用已记录的页宽。投递记录还保存
+  `artifactHash`/`digest`（材料版本），材料变化才重新开投递并重置已取页。
+- `pendingPresets` 缓存改为有界（默认上限 100、TTL 10 分钟、`agent/disposed` 时清除），避免未创建 Agent 的会话泄漏。
+- 改进项 `sourceCount` 按来源需求 ID 去重（`sourceIds`），同一需求多次合并（含同一批多次）不再虚增。
+- 评审证据必须可核查：`#`/`:`/`/`、`§N`、`第 N 行`、具体文件扩展名路径、`EV-NNN`、`sha256` 之一；裸 `md` 子串
+  （如普通英文词）不再通过。`git status` 改用 `-z` 解析，非 ASCII 文件名不被转义。
+- 文档副本提交 opt-in（`allowCommit`）已彻底删除：`docs/REQ-*` 永不进入 git，本地导出与告警保留。
+
 ### 挂在哪个会话上
 
 `req_*` 工具与 `/req-*` 命令都只挂在**需求流程 preset 的会话**里（`requirement-*` 共 11 个）。
@@ -560,9 +598,9 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
 - 自动续跑遇用户中断（aborted）、报错、token 上限都不会自己继续；连续两轮没有进度会暂停。
 - 评审人看不到 diff 之外的仓库内容；diff 没覆盖到的部分不能假设，只能作为 finding 提出或明确标注未覆盖。
 - 需求文档是资产：`.requirements/<id>/` 是事实源，`<代码目录>/docs/<id>/` 是本地导出副本（**过程产物**）。
-  每次交付件/评审/GA 变化都会刷新本地导出，但**默认不自动 commit**、不产生 `docs(<id>): …` 提交；
-  `docs/` 被 `:(exclude)docs` 排除在代码指纹、评审 diff 与测试代码指纹之外。显式 opt-in
-  （`commitRequirementDocs(..., { allowCommit: true })`，默认关闭）才提交副本；仓库忽略 `docs/` 时只给警告，不改项目 `.gitignore`。
+  每次交付件/评审/GA 变化都会刷新本地导出，但**永不提交 git**、不产生 `docs(<id>): …` 提交（`commitRequirementDocs`
+  恒返回 `{ skipped: true, warning }`，没有 `allowCommit` 等 opt-in 提交路径）；`docs/` 被 `:(exclude)docs`
+  排除在代码指纹、评审 diff 与测试代码指纹之外；导出失败/被 `.gitignore` 忽略只给 warning，不改项目 `.gitignore`。
 - 交付产物卫生（`src/deliverables.ts` 共享分类器）：允许入库 = 第一方源码、测试源码、构建/配置文件、锁文件与工具链版本固定文件、
   构建脚本（含仓库根 `build/**`）、明确允许的文档（`README`/`AGENTS.md`/`docs/**` 等）。禁止入库的**过程产物** = `.requirements/`、`state.json`、
   `events.jsonl`、评审材料、`docs/REQ-*/` 文档副本、证据日志、缓存（任意层级 `node_modules/`、根级 `.rust/`/`.toolchain/`/`vendor/`、`.venv/`）、临时文件、覆盖率/测试结果输出
@@ -601,18 +639,33 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   与自动生成的 `README.md`；`state.json`、`events.jsonl`、`scope-baseline.json`、`evidence/**` **不会**进入 `docs/`。
   导出时会把完整密钥形态（`sk-` + 20 位以上）替换为 `sk-****`，事实源 `.requirements/<id>/` 保持原文
   （审计原文不入库），因此仓库受控文件里 0 处完整密钥。
-- 提交时机：**默认不提交**——交付件/评审/GA 只刷新本地 `docs/<id>/` 导出并返回「已导出到本地（过程产物，不提交 git）」；
-  不会产生 `docs(<id>): …` commit，`git log -- docs/<id>` 也不会新增版本记录。权威内容直接读 `.requirements/<id>/`。
-  仅显式 opt-in（默认关闭）时才会走旧的 `docs(<id>): <原因>` 提交路径；提交失败只作为警告返回。
+- 提交时机：**永不提交**——交付件/评审/GA 只刷新本地 `docs/<id>/` 导出并返回「已导出到本地（过程产物，不提交 git）」；
+  不会产生 `docs(<id>): …` commit，`git log -- docs/<id>` 也不会新增版本记录，`commitRequirementDocs` 不存在
+  `allowCommit`/显式 opt-in 提交路径。权威内容直接读 `.requirements/<id>/`。
 
 ## 开发
 
+开发期依赖（`typescript`、`@types/node`）仅放在 `devDependencies` 并锁定在 `package-lock.json`，**插件运行时仍零依赖**；
+`lib/` 已随包提交，安装插件的环境不需要 `npm install`。贡献者环境（Node ≥ 22.13，仓库带 `.nvmrc`）：
+
 ```bash
-node scripts/build-lib.mjs   # src/*.ts → lib/*.js（用 Node 内置类型擦除，无依赖）
+npm ci                       # 安装 devDependencies（锁定版本）
+npm run build                # src/*.ts → lib/*.js（Node 内置类型擦除）
+npm run gen:spec             # spec/ → src/generated/*.ts（改 spec/ 后运行）
 node scripts/gen-patch.mjs   # roles.js → cordis.patch.yml
-node --test test/plugin.test.mjs test/rules.test.mjs test/isolation.test.mjs
+node scripts/gen-issue-docs.mjs  # 错误码注册表 → docs/ISSUE-CODES.md
+npm run typecheck            # tsc -p tsconfig.json（strict/noEmit/NodeNext）
+npm test                     # node --test "test/*.test.mjs"
+npm run check:clean          # 工作区必须干净（含未跟踪生成物）
+npm run check                # build + 漂移检查 + typecheck + 全部测试
 node test/lifecycle.test.mjs # 端到端：澄清→设计→开发→测试→GA（需要 git 和 node 在 PATH）
 ```
+
+没有全局 `npm` 时可直接用随附 Node 调用同一批脚本（`node scripts/build-lib.mjs`、`node scripts/gen-spec.mjs --check`、
+`node node_modules/typescript/bin/tsc -p tsconfig.json`、`node --test "test/*.test.mjs"`）。
+CI（`.github/workflows/ci.yml`）在 Node 22/24 × Windows/Ubuntu 运行 `npm ci`、build、`gen-patch --check`、
+`gen-spec --check`、`gen-issue-docs --check`、typecheck、tests、`git diff --exit-code` 与
+`scripts/check-clean-worktree.mjs`（`git status --porcelain --untracked-files=all`，补上只查 diff 漏掉的未跟踪/已暂存改动）。
 
 `test/plugin.test.mjs` 的 stub 按 Agent id 记录注册项，并用 `selectPreset()` 重放「空白会话切换 preset」：
 `recompose` 之后 append `agent-preset/selected`，因此挂载/卸载时机与真实 Harness 一致。

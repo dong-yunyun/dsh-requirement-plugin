@@ -388,10 +388,10 @@ export async function artifactAction(
       ) {
         writeTraceability(current);
       }
-      // Documents are versioned assets: mirror them into the code repository and commit them, so
-      // every artifact version has a matching `docs/<id>` commit.
+      // Documents are process artifacts: mirror them locally under docs/<id>/ for reading only.
+      // They are never committed to git.
       const version = current.artifacts[input.kind]?.version ?? 1;
-      const docLine = syncRequirementDocs(current, `${input.kind} v${version}`);
+      const docLine = syncRequirementDocs(current);
       return [
         `已提交 ${input.kind}。`,
         `- 路径：${written.path}`,

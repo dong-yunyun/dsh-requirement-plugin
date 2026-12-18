@@ -15,6 +15,7 @@ import { buildDesignRegistry, type DesignRegistry } from "./design-registry.js";
 import { readArtifact } from "./store.js";
 import { executionMode } from "./util.js";
 import { escalationAcceptsText } from "./validation.js";
+import { issue, type ValidationIssue } from "./issues.js";
 
 /** Stages whose gate reconciles the design declaration against the code directory. */
 export const RECONCILE_STAGES: Stage[] = [
@@ -65,6 +66,7 @@ function fileState(codeDir: string, relative: string): "ok" | "missing" | "empty
 export interface ReconciliationResult {
   blockers: string[];
   warnings: string[];
+  issues?: ValidationIssue[];
 }
 
 /** Check every file the design declares against the code directory (or human-accepted omission). */
@@ -73,11 +75,20 @@ export function reconciliationBlockers(state: RequirementState): ReconciliationR
   if (!RECONCILE_STAGES.includes(state.stage)) return result;
   const registry = designRegistryForState(state);
   if (registry.files.length === 0) return result;
+  const issues: ValidationIssue[] = [];
+  const addBlocker = (
+    code: Parameters<typeof issue>[0],
+    params: Record<string, string>,
+    location: string,
+  ): void => {
+    const value = issue(code, params, location);
+    issues.push(value);
+    result.blockers.push(value.message);
+  };
   for (const entry of registry.files) {
+    const location = `${entry.source}/${entry.section}`;
     if (!isSafeRelativePath(entry.path)) {
-      result.blockers.push(
-        `设计声明的交付文件路径非法（必须是代码目录内的相对路径）：${entry.path}（来源 ${entry.source}/${entry.section}）。`,
-      );
+      addBlocker("ERR-DEV-020", { path: entry.path, source: entry.source, section: entry.section }, location);
       continue;
     }
     const status = fileState(state.codeDir, entry.path);
@@ -87,14 +98,21 @@ export function reconciliationBlockers(state: RequirementState): ReconciliationR
       (escalation) => escalation.status === "resolved" && escalationAcceptsText(escalation, acceptText),
     );
     if (accepted) {
-      result.warnings.push(
-        `设计声明的交付文件 ${entry.path} ${status === "missing" ? "缺失" : "为空"}，已由真人升级记录明确接受（${acceptText}）。`,
+      const value = issue(
+        "ERR-DEV-023",
+        { path: entry.path, status: status === "missing" ? "缺失" : "为空", acceptText },
+        location,
       );
+      issues.push(value);
+      result.warnings.push(value.message);
       continue;
     }
-    result.blockers.push(
-      `设计声明的必需交付文件在代码目录${status === "missing" ? "缺失" : "为空（0 字节）"}：${entry.path}（来源 ${entry.source}/${entry.section}）。请实现并提交该文件；如确认不交付，须通过 req_escalate(action="resolve", acceptedItems=["${acceptText}"]) 由真人明确接受，或走变更流程更新设计文件清单，否则不得推进。`,
+    addBlocker(
+      status === "missing" ? "ERR-DEV-021" : "ERR-DEV-022",
+      { path: entry.path, source: entry.source, section: entry.section },
+      location,
     );
   }
+  if (issues.length > 0) result.issues = issues;
   return result;
 }

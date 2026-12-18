@@ -427,8 +427,8 @@ export async function deliverGa(
         actor: context.agent,
         reason: "GA delivered",
       });
-      // The GA document closes the version trail: export and commit the whole document set.
-      const docLine = syncRequirementDocs(state, "ga");
+      // The GA document closes the version trail: export the whole document set locally (never git).
+      const docLine = syncRequirementDocs(state);
       return [
         `需求 ${state.id} 已 GA 交付。`,
         `- GA 文档：${written.path}`,

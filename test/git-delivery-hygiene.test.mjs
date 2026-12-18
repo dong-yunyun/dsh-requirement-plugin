@@ -396,16 +396,20 @@ test("6) docsync exports locally by default and creates no docs(...) commit", ()
   assert.equal(runGit(dir, ["ls-files", `docs/${id}`]).stdout.trim(), "");
   assert.equal(runGit(dir, ["log", "--oneline", "--", `docs/${id}`]).stdout.trim(), "");
 
-  const outcome = commitRequirementDocs(state, "clarification v1");
+  const outcome = commitRequirementDocs(state);
   assert.equal(outcome.skipped, true);
   assert.match(outcome.warning, /过程产物/);
-  assert.equal(head(dir), headBefore, "commitRequirementDocs defaults to skipping");
+  assert.equal(outcome.commit, undefined, "there is no commit outcome");
+  assert.equal(head(dir), headBefore, "commitRequirementDocs always skips");
 
-  // Explicit opt-in remains available and is the only path that creates a docs commit.
-  const committed = commitRequirementDocs(state, "clarification v1", { allowCommit: true });
-  assert.match(String(committed.commit ?? ""), /^[0-9a-f]{7,}$/);
-  assert.match(
+  // A legacy caller still passing the removed allowCommit option gets the same skip: docs/REQ-*
+  // never enters git and there is no opt-in commit path.
+  const legacyClone = commitRequirementDocs(state, "clarification v1", { allowCommit: true });
+  assert.equal(legacyClone.skipped, true);
+  assert.equal(head(dir), headBefore, "allowCommit cannot create a docs commit");
+  assert.equal(
     runGit(dir, ["log", "--oneline", "--", `docs/${id}`]).stdout,
-    new RegExp(`docs\\(${id}\\): clarification v1`),
+    "",
+    "docs/REQ-* never enters git history",
   );
 });

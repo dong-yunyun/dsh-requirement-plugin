@@ -1,0 +1,224 @@
+/**
+ * Issue-code registry (OPT-02): code metadata only, no user-facing message text.
+ *
+ * Codes use the `ERR-<DOMAIN>-<NNN>` namespace so they can never collide with deliverable entity
+ * IDs (`UI-001`, `CL-01`, `TC-001`, `REQ-001`, ...). Numbers are never reused or redefined;
+ * retired codes must be marked `deprecated` and point at a replacement in the generated docs.
+ * Message templates live in `issue-messages.ts`, keyed by `messageKey`.
+ */
+export type IssueSeverity = "error" | "warning";
+export type IssueDomain =
+  | "CLAR"
+  | "FEAS"
+  | "DSGN"
+  | "UI"
+  | "TEST"
+  | "DEV"
+  | "DEF"
+  | "EVID"
+  | "GIT"
+  | "CFG"
+  | "SEC"
+  | "STORE"
+  | "SMOKE"
+  | "REV"
+  | "BATCH"
+  | "ART"
+  | "POL"
+  | "GEN";
+
+export interface IssueCodeDefinition {
+  domain: IssueDomain;
+  severity: IssueSeverity;
+  summary: string;
+  messageKey: string;
+}
+
+export const ISSUE_CODES = {
+  // ---------------------------------------------------------------- clarification / feasibility
+  "ERR-CLAR-001": { domain: "CLAR", severity: "error", summary: "澄清件缺少必需章节", messageKey: "clar.sectionMissing" },
+  "ERR-CLAR-002": { domain: "CLAR", severity: "error", summary: "澄清件章节内容为空", messageKey: "clar.sectionEmpty" },
+  "ERR-CLAR-005": { domain: "CLAR", severity: "error", summary: "澄清件缺少验收口径语义章节", messageKey: "clar.acceptanceMissing" },
+  "ERR-CLAR-006": { domain: "CLAR", severity: "error", summary: "验收口径语义缺少表格", messageKey: "clar.acceptanceNoTable" },
+  "ERR-CLAR-007": { domain: "CLAR", severity: "error", summary: "验收口径语义表格缺少列", messageKey: "clar.acceptanceMissingColumn" },
+  "ERR-CLAR-008": { domain: "CLAR", severity: "error", summary: "验收口径语义行缺少 REQ", messageKey: "clar.acceptanceEmptyReq" },
+  "ERR-CLAR-009": { domain: "CLAR", severity: "error", summary: "验收口径语义 REQ 编号非法", messageKey: "clar.acceptanceBadReq" },
+  "ERR-CLAR-010": { domain: "CLAR", severity: "error", summary: "验收口径语义引用不存在的需求", messageKey: "clar.acceptanceUnknownReq" },
+  "ERR-CLAR-011": { domain: "CLAR", severity: "error", summary: "验收口径语义需求重复行", messageKey: "clar.acceptanceDuplicateReq" },
+  "ERR-CLAR-012": { domain: "CLAR", severity: "error", summary: "验收口径语义缺项/占位", messageKey: "clar.acceptanceValue" },
+  "ERR-CLAR-013": { domain: "CLAR", severity: "error", summary: "验收口径语义缺少某需求的判定口径", messageKey: "clar.acceptanceMissingReq" },
+  "ERR-CLAR-020": { domain: "CLAR", severity: "error", summary: "功能需求 ID 非法", messageKey: "clar.reqBadId" },
+  "ERR-CLAR-021": { domain: "CLAR", severity: "error", summary: "功能需求缺少验收标准", messageKey: "clar.reqMissingAcceptance" },
+  "ERR-CLAR-022": { domain: "CLAR", severity: "error", summary: "功能需求缺少功能描述", messageKey: "clar.reqMissingDescription" },
+  "ERR-CLAR-023": { domain: "CLAR", severity: "error", summary: "没有功能需求", messageKey: "clar.reqNone" },
+  "ERR-CLAR-024": { domain: "CLAR", severity: "error", summary: "范围外为空", messageKey: "clar.outOfScopeEmpty" },
+  "ERR-CLAR-040": { domain: "CLAR", severity: "error", summary: "澄清阶段自行决定技术栈", messageKey: "clar.techStackDenied" },
+  "ERR-CLAR-041": { domain: "CLAR", severity: "warning", summary: "未记录需求提出人确认的技术栈", messageKey: "clar.techStackMissing" },
+  "ERR-CLAR-042": { domain: "CLAR", severity: "warning", summary: "技术栈缺少确认记录", messageKey: "clar.techStackUnconfirmed" },
+
+  "ERR-FEAS-001": { domain: "FEAS", severity: "error", summary: "可行性评估缺少必需章节", messageKey: "clar.sectionMissing" },
+  "ERR-FEAS-002": { domain: "FEAS", severity: "error", summary: "可行性评估章节内容为空", messageKey: "clar.sectionEmpty" },
+  "ERR-FEAS-010": { domain: "FEAS", severity: "error", summary: "可行性结论非法", messageKey: "feas.badVerdict" },
+  "ERR-FEAS-011": { domain: "FEAS", severity: "error", summary: "有条件可行缺少前置条件", messageKey: "feas.conditionalNoConditions" },
+
+  // ---------------------------------------------------------------- design
+  "ERR-DSGN-001": { domain: "DSGN", severity: "error", summary: "一阶段设计缺少必需章节", messageKey: "clar.sectionMissing" },
+  "ERR-DSGN-002": { domain: "DSGN", severity: "error", summary: "一阶段设计章节内容为空", messageKey: "clar.sectionEmpty" },
+  "ERR-DSGN-003": { domain: "DSGN", severity: "error", summary: "二阶段设计缺少必需章节", messageKey: "clar.sectionMissing" },
+  "ERR-DSGN-004": { domain: "DSGN", severity: "error", summary: "二阶段设计章节内容为空", messageKey: "clar.sectionEmpty" },
+  "ERR-DSGN-005": { domain: "DSGN", severity: "error", summary: "简易设计缺少必需章节", messageKey: "clar.sectionMissing" },
+  "ERR-DSGN-006": { domain: "DSGN", severity: "error", summary: "简易设计章节内容为空", messageKey: "clar.sectionEmpty" },
+  "ERR-DSGN-010": { domain: "DSGN", severity: "error", summary: "设计表格章节缺少 Markdown 表格", messageKey: "tbl.noTable" },
+  "ERR-DSGN-011": { domain: "DSGN", severity: "error", summary: "设计表格缺少列", messageKey: "tbl.missingColumn" },
+  "ERR-DSGN-012": { domain: "DSGN", severity: "error", summary: "设计表格没有数据行", messageKey: "tbl.noRows" },
+  "ERR-DSGN-020": { domain: "DSGN", severity: "error", summary: "设计件缺少构建与工具链章节", messageKey: "dsgn.buildToolchainMissing" },
+  "ERR-DSGN-021": { domain: "DSGN", severity: "error", summary: "构建与工具链章节为空或占位", messageKey: "dsgn.buildToolchainEmpty" },
+  "ERR-DSGN-022": { domain: "DSGN", severity: "error", summary: "构建与工具链章节缺少关键要素", messageKey: "dsgn.buildToolchainElement" },
+
+  // ---------------------------------------------------------------- UI design
+  "ERR-UI-001": { domain: "UI", severity: "error", summary: "界面类需求缺示意图/元素清单", messageKey: "ui.missingDiagram" },
+  "ERR-UI-002": { domain: "UI", severity: "error", summary: "缺少界面元素清单表", messageKey: "ui.missingElementTable" },
+  "ERR-UI-003": { domain: "UI", severity: "error", summary: "界面元素清单表缺少列", messageKey: "ui.elementTableColumn" },
+  "ERR-UI-004": { domain: "UI", severity: "error", summary: "界面元素 ID 非法", messageKey: "ui.elementBadId" },
+  "ERR-UI-005": { domain: "UI", severity: "error", summary: "界面元素 ID 重复", messageKey: "ui.elementDuplicateId" },
+  "ERR-UI-006": { domain: "UI", severity: "error", summary: "界面元素缺少字段", messageKey: "ui.elementMissingField" },
+  "ERR-UI-007": { domain: "UI", severity: "error", summary: "界面元素目标视口不明确", messageKey: "ui.elementBadViewport" },
+  "ERR-UI-008": { domain: "UI", severity: "error", summary: "界面元素清单没有元素行", messageKey: "ui.elementNone" },
+  "ERR-UI-010": { domain: "UI", severity: "warning", summary: "未显式声明界面类需求（澄清件）", messageKey: "ui.noDeclarationClarification" },
+  "ERR-UI-011": { domain: "UI", severity: "warning", summary: "未显式声明界面类需求（简易设计）", messageKey: "ui.noDeclarationSimple" },
+  "ERR-UI-020": { domain: "UI", severity: "error", summary: "缺少线框/布局图与状态矩阵章节", messageKey: "ui.layoutMissingSection" },
+  "ERR-UI-021": { domain: "UI", severity: "error", summary: "缺少详细线框图/布局图", messageKey: "ui.layoutMissingDiagram" },
+  "ERR-UI-022": { domain: "UI", severity: "error", summary: "线框/布局图缺少要素", messageKey: "ui.layoutMissingKeyword" },
+  "ERR-UI-023": { domain: "UI", severity: "error", summary: "缺少状态矩阵表", messageKey: "ui.stateMissingTable" },
+  "ERR-UI-024": { domain: "UI", severity: "error", summary: "状态矩阵表缺少列", messageKey: "ui.stateTableColumn" },
+  "ERR-UI-025": { domain: "UI", severity: "error", summary: "状态矩阵行缺少状态", messageKey: "ui.stateMissingState" },
+  "ERR-UI-026": { domain: "UI", severity: "error", summary: "状态矩阵缺少可判定值", messageKey: "ui.stateMissingValue" },
+  "ERR-UI-027": { domain: "UI", severity: "error", summary: "状态矩阵没有数据行", messageKey: "ui.stateNoRows" },
+  "ERR-UI-030": { domain: "UI", severity: "error", summary: "缺少界面元素映射表", messageKey: "ui.mappingMissingTable" },
+  "ERR-UI-031": { domain: "UI", severity: "error", summary: "界面元素映射表缺少列", messageKey: "ui.mappingTableColumn" },
+  "ERR-UI-032": { domain: "UI", severity: "error", summary: "映射表元素 ID 非法", messageKey: "ui.mappingBadId" },
+  "ERR-UI-033": { domain: "UI", severity: "error", summary: "映射表元素 ID 重复", messageKey: "ui.mappingDuplicateId" },
+  "ERR-UI-034": { domain: "UI", severity: "error", summary: "映射表缺少实现文件路径", messageKey: "ui.mappingMissingFile" },
+  "ERR-UI-035": { domain: "UI", severity: "error", summary: "映射表缺少 DOM/CSS", messageKey: "ui.mappingMissingDom" },
+  "ERR-UI-036": { domain: "UI", severity: "error", summary: "映射表缺少接口/帧字段", messageKey: "ui.mappingMissingField" },
+  "ERR-UI-037": { domain: "UI", severity: "error", summary: "映射表没有元素行", messageKey: "ui.mappingNoRows" },
+  "ERR-UI-040": { domain: "UI", severity: "error", summary: "缺少交付文件清单", messageKey: "ui.filesMissingTable" },
+  "ERR-UI-041": { domain: "UI", severity: "error", summary: "交付文件清单缺少列", messageKey: "ui.filesTableColumn" },
+  "ERR-UI-042": { domain: "UI", severity: "error", summary: "交付文件清单行缺少路径", messageKey: "ui.filesMissingPath" },
+  "ERR-UI-043": { domain: "UI", severity: "error", summary: "交付文件清单缺少职责", messageKey: "ui.filesMissingResponsibility" },
+  "ERR-UI-044": { domain: "UI", severity: "error", summary: "交付文件清单缺少对应元素", messageKey: "ui.filesMissingElements" },
+  "ERR-UI-045": { domain: "UI", severity: "error", summary: "交付文件清单没有文件行", messageKey: "ui.filesNoRows" },
+  "ERR-UI-050": { domain: "UI", severity: "error", summary: "映射表未覆盖元素清单", messageKey: "ui.mappingMissingElements" },
+  "ERR-UI-051": { domain: "UI", severity: "error", summary: "交付文件清单未覆盖元素清单", messageKey: "ui.fileListMissingElements" },
+  "ERR-UI-052": { domain: "UI", severity: "error", summary: "映射文件未列入交付文件清单", messageKey: "ui.mappingFileUnlisted" },
+
+  // ---------------------------------------------------------------- test design / report
+  "ERR-TEST-001": { domain: "TEST", severity: "error", summary: "测试计划缺少必需章节", messageKey: "clar.sectionMissing" },
+  "ERR-TEST-002": { domain: "TEST", severity: "error", summary: "测试计划章节内容为空", messageKey: "clar.sectionEmpty" },
+  "ERR-TEST-003": { domain: "TEST", severity: "error", summary: "测试计划缺设计条目覆盖", messageKey: "test.coverageMissingEntries" },
+  "ERR-TEST-004": { domain: "TEST", severity: "error", summary: "设计条目覆盖计数不一致", messageKey: "test.coverageCountMismatch" },
+  "ERR-TEST-005": { domain: "TEST", severity: "error", summary: "设计条目覆盖矩阵缺少表格", messageKey: "test.coverageNoTable" },
+  "ERR-TEST-006": { domain: "TEST", severity: "error", summary: "设计条目覆盖矩阵缺少列", messageKey: "test.coverageColumn" },
+  "ERR-TEST-007": { domain: "TEST", severity: "error", summary: "设计条目覆盖行缺少条目 ID", messageKey: "test.coverageRowNoId" },
+  "ERR-TEST-008": { domain: "TEST", severity: "error", summary: "未覆盖/未自动化项未获真人接受", messageKey: "test.uncoveredNotAccepted" },
+  "ERR-TEST-009": { domain: "TEST", severity: "error", summary: "存在性/负向测试缺条目", messageKey: "test.existenceMissing" },
+  "ERR-TEST-010": { domain: "TEST", severity: "error", summary: "契约接线矩阵缺契约项", messageKey: "test.contractMissing" },
+  "ERR-TEST-011": { domain: "TEST", severity: "error", summary: "覆盖行缺少条目类型/来源", messageKey: "test.coverageRowNoType" },
+  "ERR-TEST-012": { domain: "TEST", severity: "error", summary: "覆盖行缺少对应 TC", messageKey: "test.coverageRowNoTc" },
+  "ERR-TEST-013": { domain: "TEST", severity: "error", summary: "覆盖行引用不存在的 TC", messageKey: "test.coverageRowUnknownTc" },
+  "ERR-TEST-014": { domain: "TEST", severity: "error", summary: "覆盖行缺少证据/断言", messageKey: "test.coverageRowNoAssertion" },
+  "ERR-TEST-015": { domain: "TEST", severity: "error", summary: "覆盖行编号格式非法", messageKey: "test.coverageRowBadId" },
+  "ERR-TEST-016": { domain: "TEST", severity: "error", summary: "覆盖行引用不存在的设计条目", messageKey: "test.coverageRowOrphan" },
+  "ERR-TEST-017": { domain: "TEST", severity: "error", summary: "存在性/负向测试缺少表格", messageKey: "test.existenceNoTable" },
+  "ERR-TEST-018": { domain: "TEST", severity: "error", summary: "存在性/负向测试缺少列", messageKey: "test.existenceColumn" },
+  "ERR-TEST-019": { domain: "TEST", severity: "error", summary: "存在性/负向测试行缺少条目 ID", messageKey: "test.existenceRowNoId" },
+  "ERR-TEST-020": { domain: "TEST", severity: "error", summary: "测试计划表格缺少 Markdown 表格", messageKey: "tbl.noTable" },
+  "ERR-TEST-021": { domain: "TEST", severity: "error", summary: "测试计划表格缺少列", messageKey: "tbl.missingColumn" },
+  "ERR-TEST-022": { domain: "TEST", severity: "error", summary: "测试计划表格没有数据行", messageKey: "tbl.noRows" },
+  "ERR-TEST-023": { domain: "TEST", severity: "error", summary: "测试点未被任何用例覆盖", messageKey: "test.tpUncovered" },
+  "ERR-TEST-024": { domain: "TEST", severity: "error", summary: "需求未被任何用例覆盖", messageKey: "test.reqUncovered" },
+  "ERR-TEST-025": { domain: "TEST", severity: "error", summary: "功能点未被任何用例覆盖", messageKey: "test.fpUncovered" },
+  "ERR-TEST-026": { domain: "TEST", severity: "error", summary: "测试用例 ID 非法", messageKey: "test.tcBadId" },
+  "ERR-TEST-027": { domain: "TEST", severity: "error", summary: "测试用例 ID 重复", messageKey: "test.tcDuplicateId" },
+  "ERR-TEST-028": { domain: "TEST", severity: "error", summary: "测试用例缺少预期结果", messageKey: "test.tcMissingExpected" },
+  "ERR-TEST-029": { domain: "TEST", severity: "error", summary: "测试用例未关联 TP/REQ/FP", messageKey: "test.tcNoLink" },
+  "ERR-TEST-030": { domain: "TEST", severity: "error", summary: "测试报告缺少必需章节", messageKey: "clar.sectionMissing" },
+  "ERR-TEST-031": { domain: "TEST", severity: "error", summary: "测试报告章节内容为空", messageKey: "clar.sectionEmpty" },
+  "ERR-TEST-032": { domain: "TEST", severity: "error", summary: "用例结果为未通过", messageKey: "test.caseFailed" },
+  "ERR-TEST-033": { domain: "TEST", severity: "error", summary: "测试报告缺少用例结果", messageKey: "test.reportMissingCase" },
+  "ERR-TEST-034": { domain: "TEST", severity: "error", summary: "计划 vs 实际执行缺少用例记录", messageKey: "test.planActualMissingCase" },
+  "ERR-TEST-035": { domain: "TEST", severity: "error", summary: "用例结果与计划 vs 实际不一致", messageKey: "test.resultMismatch" },
+  "ERR-TEST-036": { domain: "TEST", severity: "error", summary: "计划 vs 实际执行缺少表格", messageKey: "test.planActualNoTable" },
+  "ERR-TEST-040": { domain: "TEST", severity: "error", summary: "最终结论不是 PASS/通过", messageKey: "test.conclusionNotPass" },
+  "ERR-TEST-041": { domain: "TEST", severity: "error", summary: "测试报告缺少代码指纹", messageKey: "test.reportNoFingerprint" },
+  "ERR-TEST-042": { domain: "TEST", severity: "error", summary: "测试计划进程清收缺要素", messageKey: "test.planCleanupMissing" },
+  "ERR-TEST-043": { domain: "TEST", severity: "error", summary: "测试计划进程清收缺结论", messageKey: "test.planCleanupConclusion" },
+  "ERR-TEST-044": { domain: "TEST", severity: "error", summary: "NFR 验证结果缺少指标", messageKey: "test.nfrReportMissing" },
+  "ERR-TEST-045": { domain: "TEST", severity: "error", summary: "NFR 验证结果没有通过结论", messageKey: "test.nfrReportNoPass" },
+  "ERR-TEST-046": { domain: "TEST", severity: "error", summary: "测试计划缺少 NFR 验证方案", messageKey: "test.nfrPlanMissing" },
+  "ERR-TEST-047": { domain: "TEST", severity: "error", summary: "测试计划缺少与开发视角差异", messageKey: "test.planNoDifference" },
+  "ERR-TEST-048": { domain: "TEST", severity: "error", summary: "生命周期需求缺少终态守卫 TC", messageKey: "test.lifecycleGuardMissing" },
+  "ERR-TEST-049": { domain: "TEST", severity: "error", summary: "生命周期需求不得写不适用", messageKey: "test.lifecycleNotApplicable" },
+  "ERR-TEST-050": { domain: "TEST", severity: "error", summary: "测试报告进程清收缺结论", messageKey: "test.reportCleanupMissing" },
+  "ERR-TEST-051": { domain: "TEST", severity: "error", summary: "风险行未关联接受升级", messageKey: "test.riskNoEscalation" },
+  "ERR-TEST-052": { domain: "TEST", severity: "error", summary: "风险行升级未明确接受该项", messageKey: "test.riskNotAccepted" },
+  "ERR-TEST-053": { domain: "TEST", severity: "error", summary: "升级不存在", messageKey: "test.escalationMissing" },
+  "ERR-TEST-054": { domain: "TEST", severity: "error", summary: "升级尚未解决", messageKey: "test.escalationUnresolved" },
+  "ERR-TEST-055": { domain: "TEST", severity: "error", summary: "升级未明确接受该项", messageKey: "test.escalationNotAccepted" },
+  "ERR-TEST-056": { domain: "TEST", severity: "error", summary: "风险行引用的升级不存在", messageKey: "test.riskEscalationMissing" },
+  "ERR-TEST-057": { domain: "TEST", severity: "error", summary: "风险行引用的升级尚未解决", messageKey: "test.riskEscalationUnresolved" },
+
+  // ---------------------------------------------------------------- development / evidence
+  "ERR-DEV-001": { domain: "DEV", severity: "error", summary: "开发报告缺少必需章节", messageKey: "clar.sectionMissing" },
+  "ERR-DEV-002": { domain: "DEV", severity: "error", summary: "开发报告章节内容为空", messageKey: "clar.sectionEmpty" },
+  "ERR-DEV-003": { domain: "DEV", severity: "error", summary: "AGENTS.md 缺少必需章节", messageKey: "clar.sectionMissing" },
+  "ERR-DEV-004": { domain: "DEV", severity: "error", summary: "AGENTS.md 章节内容为空", messageKey: "clar.sectionEmpty" },
+  "ERR-DEV-005": { domain: "DEV", severity: "error", summary: "开发报告缺少证据 ID", messageKey: "dev.noEvidenceId" },
+  "ERR-DEV-006": { domain: "DEV", severity: "error", summary: "开发报告缺少构建与工具链章节", messageKey: "dev.buildToolchainMissing" },
+  "ERR-DEV-020": { domain: "DEV", severity: "error", summary: "设计声明的交付文件路径非法", messageKey: "dev.reconcileBadPath" },
+  "ERR-DEV-021": { domain: "DEV", severity: "error", summary: "设计声明的交付文件缺失", messageKey: "dev.reconcileMissing" },
+  "ERR-DEV-022": { domain: "DEV", severity: "error", summary: "设计声明的交付文件为空", messageKey: "dev.reconcileEmpty" },
+  "ERR-DEV-023": { domain: "DEV", severity: "warning", summary: "交付文件缺失已获真人接受", messageKey: "dev.reconcileAccepted" },
+  "ERR-EVID-001": { domain: "EVID", severity: "error", summary: "验证命令未配置/不可解析", messageKey: "evid.command" },
+
+  // ---------------------------------------------------------------- configuration / git / smoke
+  "ERR-CFG-001": { domain: "CFG", severity: "error", summary: "验证命令槽位未知", messageKey: "cfg.unknownSlot" },
+  "ERR-CFG-002": { domain: "CFG", severity: "error", summary: "验证命令为空", messageKey: "cfg.empty" },
+  "ERR-CFG-003": { domain: "CFG", severity: "error", summary: "验证命令包含换行/控制字符", messageKey: "cfg.controlChars" },
+  "ERR-CFG-004": { domain: "CFG", severity: "error", summary: "验证命令以 shell 操作符开头", messageKey: "cfg.shellOperator" },
+  "ERR-CFG-005": { domain: "CFG", severity: "error", summary: "验证命令引号不配对", messageKey: "cfg.unbalancedQuotes" },
+  "ERR-CFG-006": { domain: "CFG", severity: "error", summary: "验证命令缺少可执行命令名", messageKey: "cfg.noExecutableName" },
+  "ERR-CFG-007": { domain: "CFG", severity: "error", summary: "验证命令包含未解析的 shell 展开", messageKey: "cfg.shellExpansion" },
+  "ERR-CFG-008": { domain: "CFG", severity: "error", summary: "验证命令可执行工具不可解析", messageKey: "cfg.executableMissing" },
+  "ERR-CFG-009": { domain: "CFG", severity: "error", summary: "没有配置任何验证命令", messageKey: "cfg.noCommands" },
+  "ERR-CFG-010": { domain: "CFG", severity: "error", summary: "缺少必需验证命令槽位", messageKey: "cfg.missingRequired" },
+  "ERR-GIT-001": { domain: "GIT", severity: "error", summary: "git 交付产物卫生命中断", messageKey: "git.deliverables" },
+  "ERR-GIT-002": { domain: "GIT", severity: "error", summary: "代码评审范围蔓延", messageKey: "git.scopeCreep" },
+  "ERR-GIT-003": { domain: "GIT", severity: "warning", summary: "代码评审范围蔓延已获真人接受", messageKey: "git.scopeCreepAccepted" },
+  "ERR-GIT-004": { domain: "GIT", severity: "error", summary: "无法解析评审范围", messageKey: "git.scopeUnresolved" },
+  "ERR-SMOKE-001": { domain: "SMOKE", severity: "error", summary: "smoke 日志协议不合格", messageKey: "smoke.protocol" },
+  "ERR-SMOKE-002": { domain: "SMOKE", severity: "error", summary: "无浏览器渲染风险未获真人接受", messageKey: "smoke.browserNotAccepted" },
+  "ERR-SMOKE-010": { domain: "SMOKE", severity: "error", summary: "缺少页面 GET 断言", messageKey: "smoke.missingHttp" },
+  "ERR-SMOKE-011": { domain: "SMOKE", severity: "error", summary: "页面断言语义状态不是 200", messageKey: "smoke.httpStatus" },
+  "ERR-SMOKE-012": { domain: "SMOKE", severity: "error", summary: "页面断言缺少 MIME", messageKey: "smoke.httpMime" },
+  "ERR-SMOKE-013": { domain: "SMOKE", severity: "error", summary: "缺少静态资源汇总标记", messageKey: "smoke.missingSummary" },
+  "ERR-SMOKE-014": { domain: "SMOKE", severity: "error", summary: "缺少静态资源明细标记", messageKey: "smoke.missingAssetDetail" },
+  "ERR-SMOKE-015": { domain: "SMOKE", severity: "error", summary: "资源断言状态不是 200", messageKey: "smoke.assetStatus" },
+  "ERR-SMOKE-016": { domain: "SMOKE", severity: "error", summary: "资源断言缺少 MIME", messageKey: "smoke.assetMime" },
+  "ERR-SMOKE-017": { domain: "SMOKE", severity: "error", summary: "资源断言缺少非空字节数", messageKey: "smoke.assetBytes" },
+  "ERR-SMOKE-018": { domain: "SMOKE", severity: "error", summary: "资源汇总缺少 count", messageKey: "smoke.summaryMissingCount" },
+  "ERR-SMOKE-019": { domain: "SMOKE", severity: "error", summary: "资源汇总计数不一致", messageKey: "smoke.summaryCountMismatch" },
+  "ERR-SMOKE-020": { domain: "SMOKE", severity: "error", summary: "浏览器证据视口不是 1280x800", messageKey: "smoke.browserViewport" },
+  "ERR-SMOKE-021": { domain: "SMOKE", severity: "error", summary: "浏览器证据缺少关键交互", messageKey: "smoke.browserInteraction" },
+  "ERR-SMOKE-030": { domain: "SMOKE", severity: "error", summary: "缺少 smoke 证据", messageKey: "smoke.evidenceMissing" },
+  "ERR-SMOKE-031": { domain: "SMOKE", severity: "error", summary: "smoke 证据退出码非 0", messageKey: "smoke.evidenceFailed" },
+  "ERR-SMOKE-032": { domain: "SMOKE", severity: "error", summary: "smoke 证据不是当前代码指纹", messageKey: "smoke.evidenceStale" },
+  "ERR-SMOKE-033": { domain: "SMOKE", severity: "error", summary: "无法计算代码指纹", messageKey: "smoke.fingerprintError" },
+  "ERR-SMOKE-034": { domain: "SMOKE", severity: "error", summary: "smoke 证据日志不可读", messageKey: "smoke.logUnreadable" },
+  "ERR-SMOKE-035": { domain: "SMOKE", severity: "error", summary: "smoke 证据日志不合格", messageKey: "smoke.logInvalid" },
+
+  // ---------------------------------------------------------------- generic / reserved future codes
+  "ERR-GEN-001": { domain: "GEN", severity: "error", summary: "通用校验错误（迁移期未标注码的遗留错误）", messageKey: "gen.unknown" },
+} as const satisfies Record<string, IssueCodeDefinition>;
+
+export type IssueCode = keyof typeof ISSUE_CODES;

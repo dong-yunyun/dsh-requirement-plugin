@@ -38,10 +38,21 @@ import {
   checkUiP2,
   checkUiSimpleDesign,
 } from "./ui-validation.js";
+import {
+  issue,
+  pushIssue,
+  type IssueCode,
+  type ValidationIssue,
+} from "./issues.js";
+
+export { issue, pushIssue };
+export type { ValidationIssue };
 
 export interface ValidationResult {
   errors: string[];
   warnings: string[];
+  /** Structured issues for migrated rules; legacy rules may still only populate errors/warnings. */
+  issues?: ValidationIssue[];
   data?: Record<string, unknown>;
 }
 
@@ -63,15 +74,18 @@ function requireSections(
   markdown: string,
   required: Array<{ label: string; aliases?: string[] }>,
   out: ValidationResult,
+  codes?: { missing: IssueCode; empty: IssueCode },
 ): void {
   for (const item of required) {
     const section = findSection(markdown, [item.label, ...(item.aliases ?? [])]);
     if (!section) {
-      out.errors.push(`缺少章节：${item.label}`);
+      if (codes) pushIssue(out, codes.missing, { label: item.label });
+      else out.errors.push(`缺少章节：${item.label}`);
       continue;
     }
     if (!section.body.trim()) {
-      out.errors.push(`章节内容为空：${item.label}`);
+      if (codes) pushIssue(out, codes.empty, { label: item.label });
+      else out.errors.push(`章节内容为空：${item.label}`);
     }
   }
 }
@@ -151,22 +165,33 @@ function checkBuildToolchainSection(
   label: string,
   sectionLabel: string,
   out: ValidationResult,
-  options: { missing?: "error" | "warning"; missingMessage?: string } = {},
+  options: {
+    missing?: "error" | "warning";
+    missingMessage?: string;
+    codes?: { missing?: IssueCode; empty?: IssueCode; element?: IssueCode };
+  } = {},
 ): void {
   const section = findSection(markdown, BUILD_TOOLCHAIN_SECTION_NAMES);
+  const missingCode = options.codes?.missing ?? "ERR-DSGN-020";
+  const emptyCode = options.codes?.empty ?? "ERR-DSGN-021";
+  const elementCode = options.codes?.element ?? "ERR-DSGN-022";
   if (!section) {
-    const message =
-      options.missingMessage ??
-      `${label}缺少「${sectionLabel}」章节：须写清自研源码与可重建依赖/工具链缓存边界、依赖锁文件/git 依赖固定/工具链固定版本文件、仓库根构建脚本目录与缓存清理命令、构建阶段与运行时网络边界、忽略规则与构建/开发文档更新（IMP-0045）。`;
-    if (options.missing === "error") out.errors.push(message);
-    else if (options.missing === "warning") out.warnings.push(message);
+    if (options.missingMessage) {
+      if (options.missing === "error") out.errors.push(options.missingMessage);
+      else if (options.missing === "warning") out.warnings.push(options.missingMessage);
+      return;
+    }
+    if (options.missing === "error") {
+      pushIssue(out, missingCode, { label, sectionLabel }, "构建与工具链");
+    } else if (options.missing === "warning") {
+      const value = issue(missingCode, { label, sectionLabel }, "构建与工具链");
+      out.warnings.push(value.message);
+    }
     return;
   }
   const body = section.body.trim();
   if (!body || BUILD_TOOLCHAIN_PLACEHOLDER.test(body)) {
-    out.errors.push(
-      `${label}「${sectionLabel}」章节为空或只有占位内容：必须填写五个要素——源码/缓存边界、版本锁定、构建脚本目录与清理命令、网络边界、忽略规则与文档更新（IMP-0045）。`,
-    );
+    pushIssue(out, emptyCode, { label, sectionLabel }, "构建与工具链");
     return;
   }
   // Headings and blockquotes describe the section; the evidence must be in the actual content
@@ -177,7 +202,7 @@ function checkBuildToolchainSection(
     .join("\n");
   for (const element of BUILD_TOOLCHAIN_ELEMENTS) {
     if (!element.pattern(text)) {
-      out.errors.push(`${label}「${sectionLabel}」缺少关键要素：${element.label}。`);
+      pushIssue(out, elementCode, { label, sectionLabel, element: element.label }, "构建与工具链");
     }
   }
 }
@@ -188,24 +213,34 @@ function requireTable(
   requiredHeaders: string[],
   label: string,
   out: ValidationResult,
+  codes?: {
+    missing?: IssueCode;
+    noTable?: IssueCode;
+    missingColumn?: IssueCode;
+    noRows?: IssueCode;
+  },
 ): Array<Record<string, string>> {
   const section = findSection(markdown, sectionNames);
   if (!section) {
-    out.errors.push(`缺少章节：${label}`);
+    if (codes?.missing) pushIssue(out, codes.missing, { label });
+    else out.errors.push(`缺少章节：${label}`);
     return [];
   }
   const table = parseFirstTable(section.body);
   if (!table) {
-    out.errors.push(`${label} 缺少 Markdown 表格`);
+    if (codes?.noTable) pushIssue(out, codes.noTable, { label });
+    else out.errors.push(`${label} 缺少 Markdown 表格`);
     return [];
   }
   for (const header of requiredHeaders) {
     if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
-      out.errors.push(`${label} 表格缺少列：${header}`);
+      if (codes?.missingColumn) pushIssue(out, codes.missingColumn, { label, header });
+      else out.errors.push(`${label} 表格缺少列：${header}`);
     }
   }
   if (table.rows.length === 0) {
-    out.errors.push(`${label} 表格没有数据行`);
+    if (codes?.noRows) pushIssue(out, codes.noRows, { label });
+    else out.errors.push(`${label} 表格没有数据行`);
   }
   return table.rows;
 }
@@ -252,17 +287,10 @@ function checkTechStack(
       ? new RegExp(`(^|[^A-Za-z0-9])${escaped}([^A-Za-z0-9]|$)`, "i")
       : new RegExp(escaped, "i");
     if (regex.test(scoped)) {
-      out.errors.push(
-        `澄清阶段不得自行替需求提出人决定技术栈；技术栈应记录在 §技术栈与运行环境（需求提出人确认）。命中：“${term}”。`,
-      );
+      pushIssue(out, "ERR-CLAR-040", { term }, "技术栈与运行环境");
     }
   }
 }
-
-const TECH_STACK_MISSING_WARNING =
-  "未记录需求提出人确认的技术栈；请先向需求提出人补问并记录后再进入设计。";
-const TECH_STACK_UNCONFIRMED_WARNING =
-  "技术栈小节存在，但没有「确认」记录（确认人/确认时间）；请先向需求提出人补问再进入设计。";
 
 /**
  * Soft check: a clarification (or the merged simple design) records the proposer-confirmed stack.
@@ -274,12 +302,18 @@ function checkTechStackConfirmation(markdown: string, out: ValidationResult): vo
   const section = findSection(markdown, ["技术栈与运行环境", "技术栈"]);
   const hasKeyword = /技术栈/.test(markdown);
   if (!section && !hasKeyword) {
-    out.warnings.push(TECH_STACK_MISSING_WARNING);
+    const value = issue("ERR-CLAR-041", undefined, "技术栈与运行环境");
+    if (!out.issues) out.issues = [];
+    out.issues.push(value);
+    out.warnings.push(value.message);
     return;
   }
   const scope = section ? `${section.title}\n${section.body}` : markdown;
   if (!/确认/.test(scope)) {
-    out.warnings.push(TECH_STACK_UNCONFIRMED_WARNING);
+    const value = issue("ERR-CLAR-042", undefined, "技术栈与运行环境");
+    if (!out.issues) out.issues = [];
+    out.issues.push(value);
+    out.warnings.push(value.message);
   }
 }
 
@@ -1085,58 +1119,56 @@ function checkAcceptanceSemantics(
   label: string,
   out: ValidationResult,
 ): void {
+  const location = `${label}#验收口径语义`;
   const section = findSection(markdown, SEMANTICS_SECTION_NAMES);
   if (!section) {
-    out.errors.push(
-      `${label}缺少「验收口径语义」章节：每个 REQ 必须填写 判定入口 | 边界条件 | 反证条件 | 阈值归属（可判定、非占位）。`,
-    );
+    pushIssue(out, "ERR-CLAR-005", { label }, location);
     return;
   }
   const table = parseFirstTable(section.body);
   if (!table) {
-    out.errors.push(
-      `${label}「验收口径语义」缺少 Markdown 表格（REQ | 判定入口 | 边界条件 | 反证条件 | 阈值归属）。`,
-    );
+    pushIssue(out, "ERR-CLAR-006", { label }, location);
     return;
   }
   for (const header of ["REQ", ...SEMANTICS_COLUMNS]) {
     if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
-      out.errors.push(`${label}「验收口径语义」表格缺少列：${header}`);
+      pushIssue(out, "ERR-CLAR-007", { label, header }, location);
     }
   }
   const seen = new Set<string>();
   for (const row of table.rows) {
     const req = cell(row, "REQ").trim();
     if (!req) {
-      out.errors.push(`${label}「验收口径语义」存在缺少 REQ 的行。`);
+      pushIssue(out, "ERR-CLAR-008", { label }, location);
       continue;
     }
     if (!/^REQ-\d{3}$/.test(req)) {
-      out.errors.push(`${label}「验收口径语义」REQ 编号非法：${req}。`);
+      pushIssue(out, "ERR-CLAR-009", { label, req }, location);
       continue;
     }
     if (requirements.length > 0 && !requirements.includes(req)) {
-      out.errors.push(`${label}「验收口径语义」引用了不存在的需求 ${req}。`);
+      pushIssue(out, "ERR-CLAR-010", { label, req }, location);
     }
     if (seen.has(req)) {
-      out.errors.push(`${label}「验收口径语义」需求 ${req} 存在重复行。`);
+      pushIssue(out, "ERR-CLAR-011", { label, req }, location);
       continue;
     }
     seen.add(req);
     for (const column of SEMANTICS_COLUMNS) {
       const value = cell(row, column).trim();
       if (!isDecidableSemanticsValue(value)) {
-        out.errors.push(
-          `${label}「验收口径语义」${req} 的「${column}」缺失、为占位或不可判定（当前：${value || "(空)"}）；必须填写可验证的判定口径。`,
+        pushIssue(
+          out,
+          "ERR-CLAR-012",
+          { label, req, column, value: value || "(空)" },
+          location,
         );
       }
     }
   }
   for (const req of requirements) {
     if (!seen.has(req)) {
-      out.errors.push(
-        `${label}「验收口径语义」缺少需求 ${req} 的判定口径（判定入口/边界条件/反证条件/阈值归属）。`,
-      );
+      pushIssue(out, "ERR-CLAR-013", { label, req }, location);
     }
   }
 }
@@ -1278,6 +1310,7 @@ export function validateClarification(
       { label: "范围冻结声明" },
     ],
     out,
+    { missing: "ERR-CLAR-001", empty: "ERR-CLAR-002" },
   );
 
   const rows = collectBaselineRequirementRows(markdown, out);
@@ -1285,19 +1318,19 @@ export function validateClarification(
   for (const row of rows) {
     const id = cell(row, "ID").trim();
     if (!/^REQ-\d{3}$/.test(id)) {
-      out.errors.push(`功能需求 ID 非法：${id || "(空)"}，期望 REQ-001。`);
+      pushIssue(out, "ERR-CLAR-020", { id: id || "(空)" }, "澄清件#功能需求");
     } else if (!requirements.includes(id)) {
       requirements.push(id);
     }
     if (!cell(row, "验收标准").trim()) {
-      out.errors.push(`功能需求 ${id || "(空)"} 缺少验收标准。`);
+      pushIssue(out, "ERR-CLAR-021", { id: id || "(空)" }, "澄清件#功能需求");
     }
     if (!cell(row, "功能描述").trim()) {
-      out.errors.push(`功能需求 ${id || "(空)"} 缺少功能描述。`);
+      pushIssue(out, "ERR-CLAR-022", { id: id || "(空)" }, "澄清件#功能需求");
     }
   }
   if (requirements.length === 0) {
-    out.errors.push("至少需要一条功能需求。");
+    pushIssue(out, "ERR-CLAR-023", undefined, "澄清件#功能需求");
   }
   checkAcceptanceSemantics(markdown, requirements, "澄清件", out);
   checkDeclaredRequirementCounts(markdown, requirements, out);
@@ -1305,7 +1338,7 @@ export function validateClarification(
   const outOfScope = sectionText(markdown, ["范围外", "范围外（明确不做）", "明确不做"]).trim();
   const outOfScopeText = outOfScope.replace(/^[-*]\s*/gm, "").trim();
   if (!outOfScopeText || /^(无|暂无|待定|-)+$/.test(outOfScopeText)) {
-    out.errors.push("范围外必须明确列出本次不做的内容，不能写“无”或留空。");
+    pushIssue(out, "ERR-CLAR-024", undefined, "澄清件#范围外");
   }
   checkScopeOutOfScopeQuality(markdown, out);
   const scopeBounding = checkScopeBounding(markdown, out);
@@ -1420,13 +1453,14 @@ export function validateFeasibility(markdown: string): ValidationResult {
       { label: "风险与应对", aliases: ["风险"] },
     ],
     out,
+    { missing: "ERR-FEAS-001", empty: "ERR-FEAS-002" },
   );
   const conclusion = sectionText(markdown, ["结论"]);
   let verdict: FeasibilityData["verdict"] = "feasible";
   if (/不可行/.test(conclusion)) verdict = "not_feasible";
   else if (/有条件可行/.test(conclusion)) verdict = "conditional";
   else if (/可行/.test(conclusion)) verdict = "feasible";
-  else out.errors.push("可行性结论必须是“可行 / 有条件可行 / 不可行”之一。");
+  else pushIssue(out, "ERR-FEAS-010", undefined, "可行性#结论");
 
   const conditionText = sectionText(markdown, ["前置条件"]).trim();
   const conditions = conditionText
@@ -1434,7 +1468,7 @@ export function validateFeasibility(markdown: string): ValidationResult {
     .map((line) => line.replace(/^[-*]\s*/, "").trim())
     .filter((line) => line && !/^无$/.test(line));
   if (verdict === "conditional" && conditions.length === 0) {
-    out.errors.push("有条件可行必须列出前置条件。");
+    pushIssue(out, "ERR-FEAS-011", undefined, "可行性#前置条件");
   }
   out.data = { verdict, conditions } satisfies FeasibilityData;
   return out;
@@ -1534,6 +1568,7 @@ export function validateP1(
       { label: "追踪矩阵" },
     ],
     out,
+    { missing: "ERR-DSGN-001", empty: "ERR-DSGN-002" },
   );
 
   const clarification = validateClarification(clarificationMarkdown);
@@ -1548,6 +1583,7 @@ export function validateP1(
     ["ID", "名称", "对应REQ", "描述", "验收标准"],
     "功能点分解",
     out,
+    { missing: "ERR-DSGN-001", noTable: "ERR-DSGN-010", missingColumn: "ERR-DSGN-011", noRows: "ERR-DSGN-012" },
   );
   const fps: string[] = [];
   const fpToReqs = new Map<string, string[]>();
@@ -1584,6 +1620,7 @@ export function validateP1(
     ["ID", "对应FP", "前置条件", "步骤", "预期结果"],
     "功能测试点",
     out,
+    { missing: "ERR-DSGN-001", noTable: "ERR-DSGN-010", missingColumn: "ERR-DSGN-011", noRows: "ERR-DSGN-012" },
   );
   const tps: string[] = [];
   const tpToFps = new Map<string, string[]>();
@@ -1741,6 +1778,7 @@ export function validateP2(
       { label: "追踪矩阵" },
     ],
     out,
+    { missing: "ERR-DSGN-003", empty: "ERR-DSGN-004" },
   );
   const p1 = validateP1(p1Markdown, clarificationMarkdown, state);
   const fps = (p1.data?.fps as string[] | undefined) ?? [];
@@ -1754,6 +1792,7 @@ export function validateP2(
     ["ID", "路径", "职责", "对应FP"],
     "模块与文件清单",
     out,
+    { missing: "ERR-DSGN-003", noTable: "ERR-DSGN-010", missingColumn: "ERR-DSGN-011", noRows: "ERR-DSGN-012" },
   );
   const mods: string[] = [];
   const modToFps = new Map<string, string[]>();
@@ -1789,6 +1828,7 @@ export function validateP2(
     ["ID", "模块", "覆盖点", "方法", "预期"],
     "白盒测试设计",
     out,
+    { missing: "ERR-DSGN-003", noTable: "ERR-DSGN-010", missingColumn: "ERR-DSGN-011", noRows: "ERR-DSGN-012" },
   );
   const wbs: string[] = [];
   const wbModules = new Set<string>();
@@ -1816,6 +1856,7 @@ export function validateP2(
     ["ID", "对应TP", "前置", "步骤", "预期"],
     "功能测试设计",
     out,
+    { missing: "ERR-DSGN-003", noTable: "ERR-DSGN-010", missingColumn: "ERR-DSGN-011", noRows: "ERR-DSGN-012" },
   );
   const dtcs: string[] = [];
   const dtcTps = new Set<string>();
@@ -1968,6 +2009,7 @@ export function validateSimpleDesign(
       { label: "追踪与冻结声明", aliases: ["追踪矩阵", "范围冻结声明"] },
     ],
     out,
+    { missing: "ERR-DSGN-005", empty: "ERR-DSGN-006" },
   );
 
   const rows = requireTable(
@@ -1976,6 +2018,7 @@ export function validateSimpleDesign(
     ["ID", "描述", "验收标准", "优先级"],
     "功能需求",
     out,
+    { missing: "ERR-DSGN-005", noTable: "ERR-DSGN-010", missingColumn: "ERR-DSGN-011", noRows: "ERR-DSGN-012" },
   );
   const requirements: string[] = [];
   for (const row of rows) {
@@ -2003,7 +2046,7 @@ export function validateSimpleDesign(
   const outOfScope = sectionText(markdown, ["范围外", "范围外（明确不做）", "明确不做"]).trim();
   const outOfScopeText = outOfScope.replace(/^[-*]\s*/gm, "").trim();
   if (!outOfScopeText || /^(无|暂无|待定|-)+$/.test(outOfScopeText)) {
-    out.errors.push("范围外必须明确列出本次不做的内容，不能写“无”或留空。");
+    pushIssue(out, "ERR-CLAR-024", undefined, "简易设计#范围外");
   }
   checkScopeOutOfScopeQuality(markdown, out);
 
@@ -2136,10 +2179,11 @@ export function validateDevReport(markdown: string): ValidationResult {
       { label: "7. 架构与复用" },
     ],
     out,
+    { missing: "ERR-DEV-001", empty: "ERR-DEV-002" },
   );
   const evidenceIds = extractIds(markdown, "EV");
   if (evidenceIds.length === 0) {
-    out.errors.push("开发报告必须引用至少一个证据 ID（EV-001）。");
+    pushIssue(out, "ERR-DEV-005", undefined, "开发报告#证据");
   }
   const knownIssues = sectionText(markdown, ["已知问题"]).trim();
   if (knownIssues && !/^(无|0|none|没有)$/i.test(knownIssues) && !/BUG-\d{3}/.test(knownIssues)) {
@@ -2164,7 +2208,7 @@ export function validateDevReport(markdown: string): ValidationResult {
   }
   checkBuildToolchainSection(markdown, "开发报告", "构建与工具链", out, {
     missing: "error",
-    missingMessage: "缺少章节：8. 构建与工具链",
+    codes: { missing: "ERR-DEV-006", empty: "ERR-DSGN-021", element: "ERR-DSGN-022" },
   });
   out.data = { evidenceIds } satisfies DevReportData;
   return out;
@@ -2316,16 +2360,19 @@ function checkAcceptedEscalation(
 ): Escalation | undefined {
   const escalation = state?.escalations?.find((entry) => entry.id === escalationId);
   if (!escalation) {
-    out.errors.push(`${label} 引用的升级 ${escalationId} 不存在。`);
+    pushIssue(out, "ERR-TEST-053", { label, id: escalationId }, "测试报告#升级");
     return undefined;
   }
   if (escalation.status !== "resolved") {
-    out.errors.push(`${label} 引用的升级 ${escalationId} 尚未由真人解决（当前 ${escalation.status}）。`);
+    pushIssue(out, "ERR-TEST-054", { label, id: escalationId, status: escalation.status }, "测试报告#升级");
     return undefined;
   }
   if (!texts.some((text) => escalationAcceptsText(escalation, text))) {
-    out.errors.push(
-      `${label} 关联的升级 ${escalationId} 未在 resolved 时通过 acceptedItems 明确接受该项；请在 req_escalate(action="resolve", acceptedItems=[...]) 中列出被接受的条目，否则不得放行：${(texts[0] ?? "").slice(0, 100)}`,
+    pushIssue(
+      out,
+      "ERR-TEST-055",
+      { label, id: escalationId, item: (texts[0] ?? "").slice(0, 100) },
+      "测试报告#升级",
     );
     return undefined;
   }
@@ -2341,24 +2388,30 @@ function checkRiskEscalationLine(
 ): void {
   const ids = escalationIdsIn(line);
   if (ids.length === 0) {
-    out.errors.push(
-      `${label}包含未自动验证/人工走查/无法测量等风险条目但未关联已解决且明确接受的升级记录（ESC-xxx）：${line.trim().slice(0, 120)}。风险不得默认转嫁验收人；请先通过 req_escalate(action="resolve", acceptedItems=[...]) 由真人明确接受该项。`,
+    pushIssue(
+      out,
+      "ERR-TEST-051",
+      { label, line: line.trim().slice(0, 120) },
+      "风险升级",
     );
     return;
   }
   for (const id of ids) {
     const escalation = state?.escalations?.find((entry) => entry.id === id);
     if (!escalation) {
-      out.errors.push(`${label}引用的升级 ${id} 不存在。`);
+      pushIssue(out, "ERR-TEST-056", { label, id }, "风险升级");
       continue;
     }
     if (escalation.status !== "resolved") {
-      out.errors.push(`${label}引用的升级 ${id} 尚未由真人解决（当前 ${escalation.status}）。`);
+      pushIssue(out, "ERR-TEST-057", { label, id, status: escalation.status }, "风险升级");
       continue;
     }
     if (!escalationAcceptsText(escalation, line)) {
-      out.errors.push(
-        `${label}关联的升级 ${id} 未在 resolved 时通过 acceptedItems 明确接受该项：${line.trim().slice(0, 120)}。`,
+      pushIssue(
+        out,
+        "ERR-TEST-052",
+        { label, id, line: line.trim().slice(0, 120) },
+        "风险升级",
       );
     }
   }
@@ -2544,21 +2597,18 @@ export function validateTestPlan(
       { label: "异步生命周期与终态守卫" },
     ],
     out,
+    { missing: "ERR-TEST-001", empty: "ERR-TEST-002" },
   );
   // IMP-0038: test scripts must clean up child processes/ports/temp files and assert no residue.
   const cleanup = sectionText(markdown, ["进程清收与泄漏检查"]);
   if (cleanup.trim()) {
     for (const keyword of ["子进程", "端口", "临时文件"]) {
       if (!cleanup.includes(keyword)) {
-        out.errors.push(
-          `测试计划「进程清收与泄漏检查」缺少${keyword}的清理方式/无残留断言（IMP-0038/TS-20）。`,
-        );
+        pushIssue(out, "ERR-TEST-042", { keyword }, "测试计划#进程清收与泄漏检查");
       }
     }
     if (!/(无残留|清理|释放|删除|回收)/.test(cleanup)) {
-      out.errors.push(
-        "测试计划「进程清收与泄漏检查」缺少清理方式或无残留断言（IMP-0038/TS-20）。",
-      );
+      pushIssue(out, "ERR-TEST-043", undefined, "测试计划#进程清收与泄漏检查");
     }
   }
   // IMP-0044: requirements with connection/session/async lifecycle need terminal-state guard TCs
@@ -2583,14 +2633,10 @@ export function validateTestPlan(
         /(连接|会话|关闭|断线|回调|定时器|超时|状态|事件)/.test(text),
     );
     if (!hasGuardTc) {
-      out.errors.push(
-        "需求含连接/会话/异步生命周期：测试计划必须有覆盖迟到/重复/乱序事件与终态入口守卫的对应 TC（IMP-0044/TS-21）。",
-      );
+      pushIssue(out, "ERR-TEST-048", undefined, "测试计划#异步生命周期与终态守卫");
     }
     if (lifecycleSection.trim() && /不适用/.test(lifecycleSection) && !hasGuardTc) {
-      out.errors.push(
-        "需求含连接/会话/异步生命周期，不能在「异步生命周期与终态守卫」中写「不适用」（IMP-0044/TS-21）。",
-      );
+      pushIssue(out, "ERR-TEST-049", undefined, "测试计划#异步生命周期与终态守卫");
     }
   }
   // §8.1/§8.2 are graded separately: a missing chapter is already an error above, so the traversal
@@ -2630,6 +2676,7 @@ export function validateTestPlan(
     ["ID", "对应TP/REQ", "类型", "前置", "步骤", "预期", "优先级"],
     "测试用例",
     out,
+    { missing: "ERR-TEST-001", noTable: "ERR-TEST-020", missingColumn: "ERR-TEST-021", noRows: "ERR-TEST-022" },
   );
   const tcs: string[] = [];
   const tcSet = new Set<string>();
@@ -2639,11 +2686,11 @@ export function validateTestPlan(
   for (const row of rows) {
     const id = cell(row, "ID").trim();
     if (!/^TC-\d{3}$/.test(id)) {
-      out.errors.push(`测试用例 ID 非法：${id || "(空)"}，期望 TC-001。`);
+      pushIssue(out, "ERR-TEST-026", { id: id || "(空)" }, "测试计划#测试用例");
       continue;
     }
     if (tcSet.has(id)) {
-      out.errors.push(`测试用例 ID 重复：${id}。`);
+      pushIssue(out, "ERR-TEST-027", { id }, "测试计划#测试用例");
       continue;
     }
     tcSet.add(id);
@@ -2656,7 +2703,7 @@ export function validateTestPlan(
     coveredReqs.push(...reqRefs);
     coveredFps.push(...fpRefs);
     if (tpRefs.length === 0 && reqRefs.length === 0 && fpRefs.length === 0) {
-      out.errors.push(`测试用例 ${id} 未关联 TP 或 REQ。`);
+      pushIssue(out, "ERR-TEST-029", { id }, "测试计划#测试用例");
     }
     for (const ref of tpRefs) {
       if (!tps.includes(ref)) out.errors.push(`测试用例 ${id} 引用了不存在的测试点 ${ref}。`);
@@ -2667,13 +2714,13 @@ export function validateTestPlan(
     for (const ref of fpRefs) {
       if (!fps.includes(ref)) out.errors.push(`测试用例 ${id} 引用了不存在的功能点 ${ref}。`);
     }
-    if (!cell(row, "预期").trim()) out.errors.push(`测试用例 ${id} 缺少预期结果。`);
+    if (!cell(row, "预期").trim()) pushIssue(out, "ERR-TEST-028", { id }, "测试计划#测试用例");
   }
   for (const tp of tps) {
-    if (!coveredTps.includes(tp)) out.errors.push(`测试点 ${tp} 没有被任何测试用例覆盖。`);
+    if (!coveredTps.includes(tp)) pushIssue(out, "ERR-TEST-023", { tp }, "测试计划#覆盖");
   }
   for (const req of requirements) {
-    if (!coveredReqs.includes(req)) out.errors.push(`需求 ${req} 没有被任何测试用例覆盖。`);
+    if (!coveredReqs.includes(req)) pushIssue(out, "ERR-TEST-024", { req }, "测试计划#覆盖");
   }
   // FP coverage: a direct TC reference to the FP, or a covered TP that points at the FP.
   const coveredFpSet = new Set(coveredFps);
@@ -2685,7 +2732,7 @@ export function validateTestPlan(
   }
   for (const fp of fps) {
     if (!coveredFpSet.has(fp)) {
-      out.errors.push(`功能点 ${fp} 没有被任何测试用例覆盖（直接引用 FP 或经 TP 覆盖）。`);
+      pushIssue(out, "ERR-TEST-025", { fp }, "测试计划#覆盖");
     }
   }
 
@@ -2694,11 +2741,11 @@ export function validateTestPlan(
   if (matrixSection) {
     const table = parseFirstTable(matrixSection.body);
     if (!table) {
-      out.errors.push("设计条目覆盖矩阵 缺少 Markdown 表格（设计条目 | 条目类型/来源 | 对应TC | 证据/断言）。");
+      pushIssue(out, "ERR-TEST-005", undefined, "测试计划#设计条目覆盖矩阵");
     } else {
       for (const header of ["设计条目", "条目类型/来源", "对应TC", "证据/断言"]) {
         if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
-          out.errors.push(`设计条目覆盖矩阵 表格缺少列：${header}`);
+          pushIssue(out, "ERR-TEST-006", { header }, "测试计划#设计条目覆盖矩阵");
         }
       }
       const covered = new Set<string>();
@@ -2706,33 +2753,36 @@ export function validateTestPlan(
         const entryText = cell(row, "设计条目");
         const entryIds = extractDesignIds(entryText);
         if (entryIds.length === 0) {
-          out.errors.push(
-            `设计条目覆盖矩阵 第 ${index + 1} 行缺少可识别的设计条目 ID（${entryText || "(空)"}）。`,
+          pushIssue(
+            out,
+            "ERR-TEST-007",
+            { row: index + 1, entry: entryText || "(空)" },
+            "测试计划#设计条目覆盖矩阵",
           );
           return;
         }
         if (!cell(row, "条目类型/来源").trim()) {
-          out.errors.push(`设计条目覆盖矩阵 ${entryIds.join("、")} 缺少条目类型/来源。`);
+          pushIssue(out, "ERR-TEST-011", { ids: entryIds.join("、") }, "测试计划#设计条目覆盖矩阵");
         }
         const tcRefs = extractIds(cell(row, "对应TC"), "TC");
         if (tcRefs.length === 0) {
-          out.errors.push(`设计条目覆盖矩阵 ${entryIds.join("、")} 缺少对应 TC。`);
+          pushIssue(out, "ERR-TEST-012", { ids: entryIds.join("、") }, "测试计划#设计条目覆盖矩阵");
         }
         for (const tc of tcRefs) {
           if (!tcSet.has(tc)) {
-            out.errors.push(`设计条目覆盖矩阵 引用了不存在的测试用例 ${tc}。`);
+            pushIssue(out, "ERR-TEST-013", { tc }, "测试计划#设计条目覆盖矩阵");
           }
         }
         if (cell(row, "证据/断言").trim().length < 2) {
-          out.errors.push(`设计条目覆盖矩阵 ${entryIds.join("、")} 缺少证据/断言。`);
+          pushIssue(out, "ERR-TEST-014", { ids: entryIds.join("、") }, "测试计划#设计条目覆盖矩阵");
         }
         for (const id of entryIds) {
           if (!isValidDesignId(id)) {
-            out.errors.push(`设计条目覆盖矩阵 编号格式非法：${id}。`);
+            pushIssue(out, "ERR-TEST-015", { id }, "测试计划#设计条目覆盖矩阵");
             continue;
           }
           if (!registryIds.has(id)) {
-            out.errors.push(`设计条目覆盖矩阵 引用了不存在的设计条目 ${id}（孤儿引用）。`);
+            pushIssue(out, "ERR-TEST-016", { id }, "测试计划#设计条目覆盖矩阵");
             continue;
           }
           covered.add(id);
@@ -2740,13 +2790,23 @@ export function validateTestPlan(
       });
       const missingEntries = designRegistry.entries.filter((entry) => !covered.has(entry.id));
       if (missingEntries.length > 0) {
-        out.errors.push(
-          `设计条目覆盖矩阵缺少设计条目：${missingEntries.map((entry) => entry.id).join("、")}。每条设计条目（REQ/FP/TP/MOD/IF/WB/DTC/字段/帧/UI）至少一个测试用例/证据，缺项阻断；不得只覆盖已实现部分。`,
+        pushIssue(
+          out,
+          "ERR-TEST-003",
+          { ids: missingEntries.map((entry) => entry.id).join("、") },
+          "测试计划#设计条目覆盖矩阵",
         );
       }
       if (covered.size !== designRegistry.entries.length) {
-        out.errors.push(
-          `设计条目覆盖计数不一致：注册表共 ${designRegistry.entries.length} 条，覆盖矩阵有效覆盖 ${covered.size} 条（${designRegistry.entries.length - covered.size} 条未覆盖）。`,
+        pushIssue(
+          out,
+          "ERR-TEST-004",
+          {
+            total: designRegistry.entries.length,
+            covered: covered.size,
+            missing: designRegistry.entries.length - covered.size,
+          },
+          "测试计划#设计条目覆盖矩阵",
         );
       }
     }
@@ -2757,19 +2817,22 @@ export function validateTestPlan(
   if (existenceSection) {
     const table = parseFirstTable(existenceSection.body);
     if (!table) {
-      out.errors.push("存在性/负向测试 缺少 Markdown 表格（条目 | 预期 | 判定方式 | 对应TC）。");
+      pushIssue(out, "ERR-TEST-017", undefined, "测试计划#存在性/负向测试");
     } else {
       for (const header of ["条目", "预期", "判定方式", "对应TC"]) {
         if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
-          out.errors.push(`存在性/负向测试 表格缺少列：${header}`);
+          pushIssue(out, "ERR-TEST-018", { header }, "测试计划#存在性/负向测试");
         }
       }
       const coveredExistence = new Set<string>();
       table.rows.forEach((row, index) => {
         const entryIds = extractDesignIds(cell(row, "条目"));
         if (entryIds.length === 0) {
-          out.errors.push(
-            `存在性/负向测试 第 ${index + 1} 行缺少可识别的设计条目 ID（${cell(row, "条目") || "(空)"}）。`,
+          pushIssue(
+            out,
+            "ERR-TEST-019",
+            { row: index + 1, entry: cell(row, "条目") || "(空)" },
+            "测试计划#存在性/负向测试",
           );
           return;
         }
@@ -2803,8 +2866,11 @@ export function validateTestPlan(
       const requiredExistence = entriesOfKinds(designRegistry, EXISTENCE_ENTRY_KINDS);
       const missingExistence = requiredExistence.filter((entry) => !coveredExistence.has(entry.id));
       if (missingExistence.length > 0) {
-        out.errors.push(
-          `存在性/负向测试缺少条目：${missingExistence.map((entry) => entry.id).join("、")}。设计存在但当前实现可能缺失的条目（文件/模块、路由/接口、资源、字段/帧字段、界面元素、点击响应等）必须设计存在性/负向测试；缺实现时测试必须失败。`,
+        pushIssue(
+          out,
+          "ERR-TEST-009",
+          { ids: missingExistence.map((entry) => entry.id).join("、") },
+          "测试计划#存在性/负向测试",
         );
       }
     }
@@ -2877,8 +2943,11 @@ export function validateTestPlan(
         });
         const missingContract = contractEntries.filter((entry) => !coveredContract.has(entry.id));
         if (missingContract.length > 0) {
-          out.errors.push(
-            `契约接线矩阵缺少契约项：${missingContract.map((entry) => entry.id).join("、")}。每个接口/字段/帧字段/界面元素至少一行生产端→传输帧→消费端断言/证据，并对应已有 TC。`,
+          pushIssue(
+            out,
+            "ERR-TEST-010",
+            { ids: missingContract.map((entry) => entry.id).join("、") },
+            "测试计划#契约接线矩阵",
           );
         }
       }
@@ -2913,7 +2982,7 @@ export function validateTestPlan(
   if (nfrIndicators.length > 0) {
     for (const indicator of nfrIndicators) {
       if (!nfrPlan.includes(indicator)) {
-        out.errors.push(`NFR 指标“${indicator}”缺少验证方案。`);
+        pushIssue(out, "ERR-TEST-046", { indicator }, "测试计划#NFR验证方案");
       }
     }
   }
@@ -2925,7 +2994,7 @@ export function validateTestPlan(
     "与开发用例差异",
   ]).trim();
   if (!difference) {
-    out.errors.push("必须说明与开发视角用例的差异（标准模式 P2 用例 / 简易模式简易设计的 FP→TP），证明独立设计。");
+    pushIssue(out, "ERR-TEST-047", undefined, "测试计划#与开发视角用例差异");
   }
 
   out.data = {
@@ -2959,10 +3028,11 @@ export function validateTestReport(
       { label: "异步生命周期与终态守卫" },
     ],
     out,
+    { missing: "ERR-TEST-030", empty: "ERR-TEST-031" },
   );
   const reportCleanup = sectionText(markdown, ["进程清收与泄漏检查"]);
   if (reportCleanup.trim() && !/(清理|无残留|释放|删除|通过)/.test(reportCleanup)) {
-    out.errors.push("测试报告「进程清收与泄漏检查」缺少清理结果或无残留结论（IMP-0038/TS-20）。");
+    pushIssue(out, "ERR-TEST-050", undefined, "测试报告#进程清收与泄漏检查");
   }
 
   // The execution mode decides the registry source; a standard-mode report may never be checked
@@ -3076,11 +3146,11 @@ export function validateTestReport(
     const outcome = executionOutcome(status);
     resultOutcome.set(tc, outcome);
     if (outcome !== "pass" && outcome !== "not_run") {
-      out.errors.push(`用例 ${tc} 结果为“${status}”，未通过。`);
+      pushIssue(out, "ERR-TEST-032", { tc, status }, "测试报告#用例结果");
     }
   }
   for (const tc of tcs) {
-    if (!seen.has(tc)) out.errors.push(`测试报告缺少用例 ${tc} 的结果。`);
+    if (!seen.has(tc)) pushIssue(out, "ERR-TEST-033", { tc }, "测试报告#用例结果");
   }
 
   // ------------------------------------------------------- 计划 vs 实际执行
@@ -3089,9 +3159,7 @@ export function validateTestReport(
   if (planActualSection) {
     const table = parseFirstTable(planActualSection.body);
     if (!table) {
-      out.errors.push(
-        "计划 vs 实际执行 缺少 Markdown 表格（TC | 计划 | 实际结果 | 证据ID | 升级ID）。",
-      );
+      pushIssue(out, "ERR-TEST-036", undefined, "测试报告#计划 vs 实际执行");
     } else {
       for (const header of ["TC", "计划", "实际结果", "证据ID"]) {
         if (!table.headers.some((value) => normalizeTitle(value).includes(normalizeTitle(header)))) {
@@ -3158,7 +3226,7 @@ export function validateTestReport(
       });
       for (const tc of tcs) {
         if (!seenActual.has(tc)) {
-          out.errors.push(`计划 vs 实际执行缺少用例 ${tc} 的记录。`);
+          pushIssue(out, "ERR-TEST-034", { tc }, "测试报告#计划 vs 实际执行");
         }
       }
     }
@@ -3169,14 +3237,10 @@ export function validateTestReport(
     const result = resultOutcome.get(tc);
     const actual = planActualOutcome.get(tc);
     if ((result === "not_run" || actual === "not_run") && !acceptedTcs.has(tc)) {
-      out.errors.push(
-        `测试用例 ${tc} 为未执行/未覆盖/未自动化，但未在「未覆盖/未自动化条目」中关联已由真人明确接受该项的升级记录（ESC-xxx 已 resolved 且 acceptedItems 含 ${tc}）。不得只写进风险或转嫁验收人。`,
-      );
+      pushIssue(out, "ERR-TEST-008", { tc }, "测试报告#未覆盖/未自动化条目");
     }
     if (result && actual && result !== actual) {
-      out.errors.push(
-        `用例 ${tc} 在「用例结果」与「计划 vs 实际执行」中的结果不一致（${result} vs ${actual}）。`,
-      );
+      pushIssue(out, "ERR-TEST-035", { tc, result, actual }, "测试报告#计划 vs 实际执行");
     }
   }
 
@@ -3207,20 +3271,20 @@ export function validateTestReport(
   if (nfrIndicators.length > 0) {
     for (const indicator of nfrIndicators) {
       if (!nfrSection.includes(indicator)) {
-        out.errors.push(`NFR 验证结果缺少指标“${indicator}”。`);
+        pushIssue(out, "ERR-TEST-044", { indicator }, "测试报告#NFR验证结果");
       }
     }
     if (!/(通过|达标|pass|passed)/i.test(nfrSection)) {
-      out.errors.push("NFR 验证结果没有通过结论。");
+      pushIssue(out, "ERR-TEST-045", undefined, "测试报告#NFR验证结果");
     }
   }
 
   const conclusion = sectionText(markdown, ["最终结论"]);
   if (!/(PASS|通过)/i.test(conclusion)) {
-    out.errors.push("最终结论必须是 PASS / 通过。");
+    pushIssue(out, "ERR-TEST-040", undefined, "测试报告#最终结论");
   }
   if (!/代码指纹/.test(markdown)) {
-    out.errors.push("测试报告缺少代码指纹。");
+    pushIssue(out, "ERR-TEST-041", undefined, "测试报告#代码指纹");
   }
   return out;
 }
@@ -3238,6 +3302,7 @@ export function validateAgentsGuide(markdown: string): ValidationResult {
       { label: "扩展点与常见修改路径", aliases: ["扩展点", "常见修改"] },
     ],
     out,
+    { missing: "ERR-DEV-003", empty: "ERR-DEV-004" },
   );
   if (markdown.trim().length < 400) {
     out.errors.push("AGENTS.md 内容过少：需要项目概览、架构/契约、目录入口、构建测试、编码约束与扩展点。");
@@ -3413,13 +3478,25 @@ export function validateArtifact(
 
 export function formatValidation(out: ValidationResult): string {
   const lines: string[] = [];
+  const issues = out.issues ?? [];
+  const used = new Set<number>();
+  const render = (message: string, severity: "error" | "warning"): string => {
+    const index = issues.findIndex(
+      (item, position) =>
+        !used.has(position) && item.severity === severity && item.message === message,
+    );
+    if (index < 0) return `- ${message}`;
+    used.add(index);
+    const item = issues[index];
+    return `- [${item.code}] ${item.message}${item.location ? `（${item.location}）` : ""}`;
+  };
   if (out.errors.length) {
     lines.push("校验失败：");
-    for (const error of out.errors) lines.push(`- ${error}`);
+    for (const error of out.errors) lines.push(render(error, "error"));
   }
   if (out.warnings.length) {
     lines.push("警告：");
-    for (const warning of out.warnings) lines.push(`- ${warning}`);
+    for (const warning of out.warnings) lines.push(render(warning, "warning"));
   }
   if (!lines.length) lines.push("校验通过。");
   return lines.join("\n");

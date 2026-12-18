@@ -20,9 +20,11 @@ const STANDARD_SELECTED =
  *
  * Two switches are refused because they would strand the requirement:
  * - switching to `simple` while blocking clarification questions are unanswered (answers can only
- *   be recorded in `clarifying` / `clarification_review`, which simple mode leaves behind);
+ *   be recorded in `clarifying` / `clarification_review`; the simple flow goes `clarifying` →
+ *   `simple_design` → `simple_review` → `development` and never enters those two review/answer
+ *   stages);
  * - switching back to `standard` once a merged design has been submitted (the mode is frozen as
- *   soon as work starts). An untouched `simple_design` may still fall back.
+ *   soon as work starts). An untouched `simple_design` may still fall back to `clarifying`.
  *
  * `hotfix` requirements do not support simple mode.
  */

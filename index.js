@@ -33,6 +33,7 @@ import { isGitRepo, currentBranch, isWorkingTreeClean } from './lib/git.js'
 import { improvementsDir } from './lib/improvements.js'
 import { nowIso } from './lib/util.js'
 import { directRunner, setShellRunner } from './lib/shell-run.js'
+import { createPendingPresetCache } from './lib/pending-presets.js'
 import {
   AUTHOR_ROLES,
   ROLE_IDS,
@@ -92,6 +93,10 @@ export const CONFIG_DEFAULTS = {
   roleSections: true,
   /** How long a rendered workflow banner may be reused, in milliseconds; 0 disables the cache. */
   bannerCacheMs: 1500,
+  /** Maximum preset selections remembered while their Agent does not exist yet. */
+  pendingPresetLimit: 100,
+  /** Lifetime of one remembered preset selection in milliseconds. */
+  pendingPresetTtlMs: 600000,
 }
 
 const SECTION_ROLE = 'requirement:role'
@@ -437,7 +442,11 @@ function toolDefinitions(config) {
         requirementId: requirementIdParam,
         part: {
           type: 'integer',
-          description: '0 起的页码，默认 0；继续取下一页时把它加一',
+          description: '0 起的非负整数页码，默认 0；超出页数、负数或小数会被拒绝且不记录已取页',
+        },
+        pageChars: {
+          type: 'integer',
+          description: '每页字符数（2000–20000 的整数，默认 6000）；一次投递内固定，中途改页宽会被拒绝',
         },
       }),
       run: (args, call) => service.reviewInput(call.controlDir, call.service, args),
@@ -1268,8 +1277,11 @@ export function apply(ctx, rawConfig = {}) {
   const toolDefs = toolDefinitions(config)
   const commands = commandTools(config)
   const mounts = new Map()
-  /** Selections that arrived before their Agent was published (`sessionId` → preset). */
-  const pendingPresets = new Map()
+  /** Selections that arrived before their Agent was published (bounded + TTL, cleaned on dispose). */
+  const pendingPresets = createPendingPresetCache({
+    limit: config.pendingPresetLimit,
+    ttlMs: config.pendingPresetTtlMs,
+  })
 
   /** Teardown is best-effort: the owning scope may already be going away. */
   const disposeQuietly = (disposers) => {
@@ -1569,7 +1581,10 @@ export function apply(ctx, rawConfig = {}) {
     }
   })
 
-  ctx.on('agent/disposed', (payload) => unmount(payload?.agent))
+  ctx.on('agent/disposed', (payload) => {
+    pendingPresets.delete(payload?.agent?.id)
+    unmount(payload?.agent)
+  })
 
   logRuntime('apply.listeners', { agentsService: !!agentRegistry(), liveAgents: liveAgents().length })
 

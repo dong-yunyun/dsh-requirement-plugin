@@ -175,6 +175,8 @@ export interface ReviewInputDelivery {
   /** Names of the local sources the material was assembled from. */
   sources: string[];
   totalParts: number;
+  /** Page width the material was split with; mixing widths mid-delivery is refused. */
+  pageChars?: number;
   partsRead: number[];
   firstDeliveredAt: string;
   lastDeliveredAt: string;
@@ -416,6 +418,8 @@ export interface ImprovementItem {
   maxSeverity: Severity;
   occurrences: number;
   sourceCount: number;
+  /** Distinct source requirement ids that contributed to this item (legacy items may omit it). */
+  sourceIds?: string[];
   firstSeen: string;
   lastSeen: string;
   status: ImprovementStatus;

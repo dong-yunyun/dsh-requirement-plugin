@@ -197,7 +197,8 @@ test("improvements deduplicate, count, and reopen done items", () => {
   const second = submitImprovements(state, [validItem]);
   assert.equal(second.accepted[0].id, id);
   assert.equal(second.accepted[0].occurrences, 2);
-  assert.equal(second.accepted[0].sourceCount, 2);
+  assert.equal(second.accepted[0].sourceCount, 1, "the same requirement does not inflate sourceCount");
+  assert.deepEqual(second.accepted[0].sourceIds, [state.id]);
 
   triageImprovement(id, "done");
   const third = submitImprovements(state, [validItem]);
@@ -210,6 +211,25 @@ test("improvements deduplicate, count, and reopen done items", () => {
   const markdown = readFileSync(path.join(dir, "improvements", "IMPROVEMENTS.md"), "utf8");
   assert.match(markdown, /IMP-0001/);
   assert.doesNotMatch(markdown, /REQ-20261104-001/);
+});
+
+test("sourceCount counts distinct source requirements, not repeated merges", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "dsh-requirement-rules-"));
+  process.env.REQ_IMPROVEMENTS_DIR = path.join(dir, "improvements");
+  const state = stateFor(dir);
+  const other = { ...state, id: "REQ-20261104-002" };
+
+  const first = submitImprovements(state, [validItem]);
+  assert.equal(first.failures.length, 0);
+  assert.equal(first.accepted[0].sourceCount, 1);
+  const again = submitImprovements(state, [validItem]);
+  assert.equal(again.accepted[0].sourceCount, 1);
+  const second = submitImprovements(other, [validItem]);
+  assert.equal(second.accepted[0].sourceCount, 2);
+  assert.deepEqual(second.accepted[0].sourceIds, [state.id, other.id]);
+  const repeated = submitImprovements(other, [validItem]);
+  assert.equal(repeated.accepted[0].sourceCount, 2, "second requirement merging again stays at 2");
+  assert.equal(repeated.accepted[0].occurrences, 4);
 });
 
 test("improvement submission is all-or-nothing", () => {
@@ -247,7 +267,7 @@ test("mergeInto merges into an existing item instead of creating a new id", () =
   assert.equal(second.accepted.length, 1);
   assert.equal(second.accepted[0].id, id);
   assert.equal(second.accepted[0].occurrences, 3);
-  assert.equal(second.accepted[0].sourceCount, 2);
+  assert.equal(second.accepted[0].sourceCount, 1, "same requirement merging twice is one source");
   assert.match(second.accepted[0].notes, /再次出现/);
 
   const index = loadIndex(path.join(dir, "improvements"));

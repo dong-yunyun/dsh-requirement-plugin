@@ -5,6 +5,7 @@ import type { ChecklistItem } from "../constants.js";
 import {
   ARTIFACT_FILE,
   checklistForStage,
+  checklistRange,
   ROLE,
   ROLE_TOOLCHAIN,
   TOOLCHAIN_FALLBACK,
@@ -430,7 +431,7 @@ export function briefText(state: RequirementState, role: Role): string {
       );
       if (stage === "test_code_review") {
         instructions.push(
-          "测试代码评审按 TR-01..TR-07 逐项核对；必须以测试计划的 §6 设计条目覆盖矩阵、§7 存在性/负向测试、§11 契约接线矩阵为依据，覆盖全部设计条目，不允许只审已实现部分；TR-07 核对测试代码检视范围仅测试源码交付件，排除清单已列明，产品源码改动路径单独列出用于 TR-03 核对。",
+          "测试代码评审按 " + checklistRange("TR") + " 逐项核对；必须以测试计划的 §6 设计条目覆盖矩阵、§7 存在性/负向测试、§11 契约接线矩阵为依据，覆盖全部设计条目，不允许只审已实现部分；TR-07 核对测试代码检视范围仅测试源码交付件，排除清单已列明，产品源码改动路径单独列出用于 TR-03 核对。",
         );
       }
     }

@@ -1,0 +1,180 @@
+# 错误码注册表（ISSUE-CODES）
+
+> 由 `scripts/gen-issue-docs.mjs` 从 `src/issue-codes.ts` 与 `src/issue-messages.ts` 生成，不要手改；
+> 修改后运行 `npm run build && node scripts/gen-issue-docs.mjs`，`npm run check` 会用 `--check` 拦截漂移。
+
+错误码统一使用 `ERR-<域>-<NNN>` 命名空间，不占用交付件实体 ID（如 `UI-001`、`CL-01`、`TC-001`、`REQ-001`）。
+号段在域内永不复用、不改义；`errors`/`warnings` 保留纯文案兼容层，`ValidationResult.issues` 给出结构化 code/severity/message/location。
+
+| code | severity | domain | summary | message 模板 |
+|---|---|---|---|---|
+| `ERR-CLAR-001` | error | CLAR | 澄清件缺少必需章节 | `缺少章节：{label}` |
+| `ERR-CLAR-002` | error | CLAR | 澄清件章节内容为空 | `章节内容为空：{label}` |
+| `ERR-CLAR-005` | error | CLAR | 澄清件缺少验收口径语义章节 | `{label}缺少「验收口径语义」章节：每个 REQ 必须填写 判定入口 \| 边界条件 \| 反证条件 \| 阈值归属（可判定、非占位）。` |
+| `ERR-CLAR-006` | error | CLAR | 验收口径语义缺少表格 | `{label}「验收口径语义」缺少 Markdown 表格（REQ \| 判定入口 \| 边界条件 \| 反证条件 \| 阈值归属）。` |
+| `ERR-CLAR-007` | error | CLAR | 验收口径语义表格缺少列 | `{label}「验收口径语义」表格缺少列：{header}` |
+| `ERR-CLAR-008` | error | CLAR | 验收口径语义行缺少 REQ | `{label}「验收口径语义」存在缺少 REQ 的行。` |
+| `ERR-CLAR-009` | error | CLAR | 验收口径语义 REQ 编号非法 | `{label}「验收口径语义」REQ 编号非法：{req}。` |
+| `ERR-CLAR-010` | error | CLAR | 验收口径语义引用不存在的需求 | `{label}「验收口径语义」引用了不存在的需求 {req}。` |
+| `ERR-CLAR-011` | error | CLAR | 验收口径语义需求重复行 | `{label}「验收口径语义」需求 {req} 存在重复行。` |
+| `ERR-CLAR-012` | error | CLAR | 验收口径语义缺项/占位 | `{label}「验收口径语义」{req} 的「{column}」缺失、为占位或不可判定（当前：{value}）；必须填写可验证的判定口径。` |
+| `ERR-CLAR-013` | error | CLAR | 验收口径语义缺少某需求的判定口径 | `{label}「验收口径语义」缺少需求 {req} 的判定口径（判定入口/边界条件/反证条件/阈值归属）。` |
+| `ERR-CLAR-020` | error | CLAR | 功能需求 ID 非法 | `功能需求 ID 非法：{id}，期望 REQ-001。` |
+| `ERR-CLAR-021` | error | CLAR | 功能需求缺少验收标准 | `功能需求 {id} 缺少验收标准。` |
+| `ERR-CLAR-022` | error | CLAR | 功能需求缺少功能描述 | `功能需求 {id} 缺少功能描述。` |
+| `ERR-CLAR-023` | error | CLAR | 没有功能需求 | `至少需要一条功能需求。` |
+| `ERR-CLAR-024` | error | CLAR | 范围外为空 | `范围外必须明确列出本次不做的内容，不能写“无”或留空。` |
+| `ERR-CLAR-040` | error | CLAR | 澄清阶段自行决定技术栈 | `澄清阶段不得自行替需求提出人决定技术栈；技术栈应记录在 §技术栈与运行环境（需求提出人确认）。命中：“{term}”。` |
+| `ERR-CLAR-041` | warning | CLAR | 未记录需求提出人确认的技术栈 | `未记录需求提出人确认的技术栈；请先向需求提出人补问并记录后再进入设计。` |
+| `ERR-CLAR-042` | warning | CLAR | 技术栈缺少确认记录 | `技术栈小节存在，但没有「确认」记录（确认人/确认时间）；请先向需求提出人补问再进入设计。` |
+| `ERR-FEAS-001` | error | FEAS | 可行性评估缺少必需章节 | `缺少章节：{label}` |
+| `ERR-FEAS-002` | error | FEAS | 可行性评估章节内容为空 | `章节内容为空：{label}` |
+| `ERR-FEAS-010` | error | FEAS | 可行性结论非法 | `可行性结论必须是“可行 / 有条件可行 / 不可行”之一。` |
+| `ERR-FEAS-011` | error | FEAS | 有条件可行缺少前置条件 | `有条件可行必须列出前置条件。` |
+| `ERR-DSGN-001` | error | DSGN | 一阶段设计缺少必需章节 | `缺少章节：{label}` |
+| `ERR-DSGN-002` | error | DSGN | 一阶段设计章节内容为空 | `章节内容为空：{label}` |
+| `ERR-DSGN-003` | error | DSGN | 二阶段设计缺少必需章节 | `缺少章节：{label}` |
+| `ERR-DSGN-004` | error | DSGN | 二阶段设计章节内容为空 | `章节内容为空：{label}` |
+| `ERR-DSGN-005` | error | DSGN | 简易设计缺少必需章节 | `缺少章节：{label}` |
+| `ERR-DSGN-006` | error | DSGN | 简易设计章节内容为空 | `章节内容为空：{label}` |
+| `ERR-DSGN-010` | error | DSGN | 设计表格章节缺少 Markdown 表格 | `{label} 缺少 Markdown 表格` |
+| `ERR-DSGN-011` | error | DSGN | 设计表格缺少列 | `{label} 表格缺少列：{header}` |
+| `ERR-DSGN-012` | error | DSGN | 设计表格没有数据行 | `{label} 表格没有数据行` |
+| `ERR-DSGN-020` | error | DSGN | 设计件缺少构建与工具链章节 | `{label}缺少「{sectionLabel}」章节：须写清自研源码与可重建依赖/工具链缓存边界、依赖锁文件/git 依赖固定/工具链固定版本文件、仓库根构建脚本目录与缓存清理命令、构建阶段与运行时网络边界、忽略规则与构建/开发文档更新（IMP-0045）。` |
+| `ERR-DSGN-021` | error | DSGN | 构建与工具链章节为空或占位 | `{label}「{sectionLabel}」章节为空或只有占位内容：必须填写五个要素——源码/缓存边界、版本锁定、构建脚本目录与清理命令、网络边界、忽略规则与文档更新（IMP-0045）。` |
+| `ERR-DSGN-022` | error | DSGN | 构建与工具链章节缺少关键要素 | `{label}「{sectionLabel}」缺少关键要素：{element}。` |
+| `ERR-UI-001` | error | UI | 界面类需求缺示意图/元素清单 | `{label}缺少低保真界面示意图或页面流向图：界面类需求必须提供可验证的图代码块（mermaid/ASCII）或图片引用（如 ```mermaid / ~~~text / ![示意图](path)）。` |
+| `ERR-UI-002` | error | UI | 缺少界面元素清单表 | `{label}缺少界面元素清单表格：列必须包含 元素ID \| 区域 \| 必需元素 \| 状态 \| 操作路径 \| 目标视口。` |
+| `ERR-UI-003` | error | UI | 界面元素清单表缺少列 | `{label}界面元素清单表格缺少列：{header}` |
+| `ERR-UI-004` | error | UI | 界面元素 ID 非法 | `{label}界面元素清单的元素ID非法：「{id}」，期望 UI-001。` |
+| `ERR-UI-005` | error | UI | 界面元素 ID 重复 | `{label}界面元素清单的元素ID重复：{id}。` |
+| `ERR-UI-006` | error | UI | 界面元素缺少字段 | `{label}界面元素 {id} 缺少「{column}」。` |
+| `ERR-UI-007` | error | UI | 界面元素目标视口不明确 | `{label}界面元素 {id} 的「目标视口」必须给出明确尺寸（如 1280x800），当前：「{viewport}」。` |
+| `ERR-UI-008` | error | UI | 界面元素清单没有元素行 | `{label}界面元素清单没有任何 UI-NNN 元素行。` |
+| `ERR-UI-010` | warning | UI | 未显式声明界面类需求（澄清件） | `未显式声明「界面类需求：是/否」，已按功能需求/功能原型中的界面关键词判定为界面类需求；建议在澄清件显式声明。` |
+| `ERR-UI-011` | warning | UI | 未显式声明界面类需求（简易设计） | `未显式声明「界面类需求：是/否」，已按功能需求/功能原型中的界面关键词判定为界面类需求；建议在 §1.1 显式声明。` |
+| `ERR-UI-020` | error | UI | 缺少线框/布局图与状态矩阵章节 | `{label}缺少详细线框图/布局图与交互流程状态矩阵章节（如「界面线框、布局与状态矩阵」）。` |
+| `ERR-UI-021` | error | UI | 缺少详细线框图/布局图 | `{label}缺少详细线框图/布局图：界面类需求必须给出可验证的图代码块（mermaid/ASCII）或图片引用。` |
+| `ERR-UI-022` | error | UI | 线框/布局图缺少要素 | `{label}线框/布局图缺少：{keyword}（区域位置与层级、固定尺寸或栅格、最小视口、滚动策略、颜色/字体规范、状态样式）。` |
+| `ERR-UI-023` | error | UI | 缺少状态矩阵表 | `{label}缺少交互流程与状态矩阵表格：列必须包含 状态 \| 触发 \| 界面表现 \| 操作 \| 下一状态。` |
+| `ERR-UI-024` | error | UI | 状态矩阵表缺少列 | `{label}状态矩阵表缺少列：{header}` |
+| `ERR-UI-025` | error | UI | 状态矩阵行缺少状态 | `{label}状态矩阵存在缺少「状态」的行。` |
+| `ERR-UI-026` | error | UI | 状态矩阵缺少可判定值 | `{label}状态矩阵「{state}」缺少可判定的「{column}」。` |
+| `ERR-UI-027` | error | UI | 状态矩阵没有数据行 | `{label}状态矩阵没有数据行。` |
+| `ERR-UI-030` | error | UI | 缺少界面元素映射表 | `{label}缺少界面元素映射表：列为 元素ID \| 区域/元素 \| DOM选择器/CSS \| 文件 \| 接口字段/帧字段 \| 状态，且每个界面元素必须分配稳定 UI-NNN。` |
+| `ERR-UI-031` | error | UI | 界面元素映射表缺少列 | `{label}界面元素映射表缺少列：{header}` |
+| `ERR-UI-032` | error | UI | 映射表元素 ID 非法 | `{label}界面元素映射表的元素ID非法：「{id}」，期望 UI-001。` |
+| `ERR-UI-033` | error | UI | 映射表元素 ID 重复 | `{label}界面元素映射表的元素ID重复：{id}。` |
+| `ERR-UI-034` | error | UI | 映射表缺少实现文件路径 | `{label}界面元素映射表 {id} 缺少可识别的实现文件路径（相对路径，如 src/ui.js）。` |
+| `ERR-UI-035` | error | UI | 映射表缺少 DOM/CSS | `{label}界面元素映射表 {id} 缺少 DOM 选择器/CSS 映射。` |
+| `ERR-UI-036` | error | UI | 映射表缺少接口/帧字段 | `{label}界面元素映射表 {id} 缺少接口字段/帧字段映射（无字段写「无」）。` |
+| `ERR-UI-037` | error | UI | 映射表没有元素行 | `{label}界面元素映射表没有任何 UI-NNN 元素行。` |
+| `ERR-UI-040` | error | UI | 缺少交付文件清单 | `{label}缺少交付文件清单：列为 文件路径 \| 职责 \| 对应元素/区域（列出必须交付的真实前端/界面相对路径）。` |
+| `ERR-UI-041` | error | UI | 交付文件清单缺少列 | `{label}交付文件清单缺少列：{header}` |
+| `ERR-UI-042` | error | UI | 交付文件清单行缺少路径 | `{label}交付文件清单存在缺少可识别相对文件路径的行：「{path}」。` |
+| `ERR-UI-043` | error | UI | 交付文件清单缺少职责 | `{label}交付文件清单 {paths} 缺少「职责」。` |
+| `ERR-UI-044` | error | UI | 交付文件清单缺少对应元素 | `{label}交付文件清单 {paths} 缺少「对应元素/区域」。` |
+| `ERR-UI-045` | error | UI | 交付文件清单没有文件行 | `{label}交付文件清单没有任何文件行。` |
+| `ERR-UI-050` | error | UI | 映射表未覆盖元素清单 | `{label}界面元素映射表缺少界面元素清单中的元素：{ids}。界面元素清单中的每个 UI-NNN 都必须映射到 DOM/文件/接口字段/帧字段。` |
+| `ERR-UI-051` | error | UI | 交付文件清单未覆盖元素清单 | `{label}交付文件清单没有覆盖界面元素清单中的元素：{ids}。请在「对应元素/区域」列引用对应 UI-NNN。` |
+| `ERR-UI-052` | error | UI | 映射文件未列入交付文件清单 | `{label}界面元素映射表引用的实现文件未列入交付文件清单：{files}。` |
+| `ERR-TEST-001` | error | TEST | 测试计划缺少必需章节 | `缺少章节：{label}` |
+| `ERR-TEST-002` | error | TEST | 测试计划章节内容为空 | `章节内容为空：{label}` |
+| `ERR-TEST-003` | error | TEST | 测试计划缺设计条目覆盖 | `设计条目覆盖矩阵缺少设计条目：{ids}。每条设计条目（REQ/FP/TP/MOD/IF/WB/DTC/字段/帧/UI）至少一个测试用例/证据，缺项阻断；不得只覆盖已实现部分。` |
+| `ERR-TEST-004` | error | TEST | 设计条目覆盖计数不一致 | `设计条目覆盖计数不一致：注册表共 {total} 条，覆盖矩阵有效覆盖 {covered} 条（{missing} 条未覆盖）。` |
+| `ERR-TEST-005` | error | TEST | 设计条目覆盖矩阵缺少表格 | `设计条目覆盖矩阵 缺少 Markdown 表格（设计条目 \| 条目类型/来源 \| 对应TC \| 证据/断言）。` |
+| `ERR-TEST-006` | error | TEST | 设计条目覆盖矩阵缺少列 | `设计条目覆盖矩阵 表格缺少列：{header}` |
+| `ERR-TEST-007` | error | TEST | 设计条目覆盖行缺少条目 ID | `设计条目覆盖矩阵 第 {row} 行缺少可识别的设计条目 ID（{entry}）。` |
+| `ERR-TEST-008` | error | TEST | 未覆盖/未自动化项未获真人接受 | `测试用例 {tc} 为未执行/未覆盖/未自动化，但未在「未覆盖/未自动化条目」中关联已由真人明确接受该项的升级记录（ESC-xxx 已 resolved 且 acceptedItems 含 {tc}）。不得只写进风险或转嫁验收人。` |
+| `ERR-TEST-009` | error | TEST | 存在性/负向测试缺条目 | `存在性/负向测试缺少条目：{ids}。设计存在但当前实现可能缺失的条目（文件/模块、路由/接口、资源、字段/帧字段、界面元素、点击响应等）必须设计存在性/负向测试；缺实现时测试必须失败。` |
+| `ERR-TEST-010` | error | TEST | 契约接线矩阵缺契约项 | `契约接线矩阵缺少契约项：{ids}。每个接口/字段/帧字段/界面元素至少一行生产端→传输帧→消费端断言/证据，并对应已有 TC。` |
+| `ERR-TEST-011` | error | TEST | 覆盖行缺少条目类型/来源 | `设计条目覆盖矩阵 {ids} 缺少条目类型/来源。` |
+| `ERR-TEST-012` | error | TEST | 覆盖行缺少对应 TC | `设计条目覆盖矩阵 {ids} 缺少对应 TC。` |
+| `ERR-TEST-013` | error | TEST | 覆盖行引用不存在的 TC | `设计条目覆盖矩阵 引用了不存在的测试用例 {tc}。` |
+| `ERR-TEST-014` | error | TEST | 覆盖行缺少证据/断言 | `设计条目覆盖矩阵 {ids} 缺少证据/断言。` |
+| `ERR-TEST-015` | error | TEST | 覆盖行编号格式非法 | `设计条目覆盖矩阵 编号格式非法：{id}。` |
+| `ERR-TEST-016` | error | TEST | 覆盖行引用不存在的设计条目 | `设计条目覆盖矩阵 引用了不存在的设计条目 {id}（孤儿引用）。` |
+| `ERR-TEST-017` | error | TEST | 存在性/负向测试缺少表格 | `存在性/负向测试 缺少 Markdown 表格（条目 \| 预期 \| 判定方式 \| 对应TC）。` |
+| `ERR-TEST-018` | error | TEST | 存在性/负向测试缺少列 | `存在性/负向测试 表格缺少列：{header}` |
+| `ERR-TEST-019` | error | TEST | 存在性/负向测试行缺少条目 ID | `存在性/负向测试 第 {row} 行缺少可识别的设计条目 ID（{entry}）。` |
+| `ERR-TEST-020` | error | TEST | 测试计划表格缺少 Markdown 表格 | `{label} 缺少 Markdown 表格` |
+| `ERR-TEST-021` | error | TEST | 测试计划表格缺少列 | `{label} 表格缺少列：{header}` |
+| `ERR-TEST-022` | error | TEST | 测试计划表格没有数据行 | `{label} 表格没有数据行` |
+| `ERR-TEST-023` | error | TEST | 测试点未被任何用例覆盖 | `测试点 {tp} 没有被任何测试用例覆盖。` |
+| `ERR-TEST-024` | error | TEST | 需求未被任何用例覆盖 | `需求 {req} 没有被任何测试用例覆盖。` |
+| `ERR-TEST-025` | error | TEST | 功能点未被任何用例覆盖 | `功能点 {fp} 没有被任何测试用例覆盖（直接引用 FP 或经 TP 覆盖）。` |
+| `ERR-TEST-026` | error | TEST | 测试用例 ID 非法 | `测试用例 ID 非法：{id}，期望 TC-001。` |
+| `ERR-TEST-027` | error | TEST | 测试用例 ID 重复 | `测试用例 ID 重复：{id}。` |
+| `ERR-TEST-028` | error | TEST | 测试用例缺少预期结果 | `测试用例 {id} 缺少预期结果。` |
+| `ERR-TEST-029` | error | TEST | 测试用例未关联 TP/REQ/FP | `测试用例 {id} 未关联 TP 或 REQ。` |
+| `ERR-TEST-030` | error | TEST | 测试报告缺少必需章节 | `缺少章节：{label}` |
+| `ERR-TEST-031` | error | TEST | 测试报告章节内容为空 | `章节内容为空：{label}` |
+| `ERR-TEST-032` | error | TEST | 用例结果为未通过 | `用例 {tc} 结果为“{status}”，未通过。` |
+| `ERR-TEST-033` | error | TEST | 测试报告缺少用例结果 | `测试报告缺少用例 {tc} 的结果。` |
+| `ERR-TEST-034` | error | TEST | 计划 vs 实际执行缺少用例记录 | `计划 vs 实际执行缺少用例 {tc} 的记录。` |
+| `ERR-TEST-035` | error | TEST | 用例结果与计划 vs 实际不一致 | `用例 {tc} 在「用例结果」与「计划 vs 实际执行」中的结果不一致（{result} vs {actual}）。` |
+| `ERR-TEST-036` | error | TEST | 计划 vs 实际执行缺少表格 | `计划 vs 实际执行 缺少 Markdown 表格（TC \| 计划 \| 实际结果 \| 证据ID \| 升级ID）。` |
+| `ERR-TEST-040` | error | TEST | 最终结论不是 PASS/通过 | `最终结论必须是 PASS / 通过。` |
+| `ERR-TEST-041` | error | TEST | 测试报告缺少代码指纹 | `测试报告缺少代码指纹。` |
+| `ERR-TEST-042` | error | TEST | 测试计划进程清收缺要素 | `测试计划「进程清收与泄漏检查」缺少{keyword}的清理方式/无残留断言（IMP-0038/TS-20）。` |
+| `ERR-TEST-043` | error | TEST | 测试计划进程清收缺结论 | `测试计划「进程清收与泄漏检查」缺少清理方式或无残留断言（IMP-0038/TS-20）。` |
+| `ERR-TEST-044` | error | TEST | NFR 验证结果缺少指标 | `NFR 验证结果缺少指标“{indicator}”。` |
+| `ERR-TEST-045` | error | TEST | NFR 验证结果没有通过结论 | `NFR 验证结果没有通过结论。` |
+| `ERR-TEST-046` | error | TEST | 测试计划缺少 NFR 验证方案 | `NFR 指标“{indicator}”缺少验证方案。` |
+| `ERR-TEST-047` | error | TEST | 测试计划缺少与开发视角差异 | `必须说明与开发视角用例的差异（标准模式 P2 用例 / 简易模式简易设计的 FP→TP），证明独立设计。` |
+| `ERR-TEST-048` | error | TEST | 生命周期需求缺少终态守卫 TC | `需求含连接/会话/异步生命周期：测试计划必须有覆盖迟到/重复/乱序事件与终态入口守卫的对应 TC（IMP-0044/TS-21）。` |
+| `ERR-TEST-049` | error | TEST | 生命周期需求不得写不适用 | `需求含连接/会话/异步生命周期，不能在「异步生命周期与终态守卫」中写「不适用」（IMP-0044/TS-21）。` |
+| `ERR-TEST-050` | error | TEST | 测试报告进程清收缺结论 | `测试报告「进程清收与泄漏检查」缺少清理结果或无残留结论（IMP-0038/TS-20）。` |
+| `ERR-TEST-051` | error | TEST | 风险行未关联接受升级 | `{label}包含未自动验证/人工走查/无法测量等风险条目但未关联已解决且明确接受的升级记录（ESC-xxx）：{line}。风险不得默认转嫁验收人；请先通过 req_escalate(action="resolve", acceptedItems=[...]) 由真人明确接受该项。` |
+| `ERR-TEST-052` | error | TEST | 风险行升级未明确接受该项 | `{label}关联的升级 {id} 未在 resolved 时通过 acceptedItems 明确接受该项：{line}。` |
+| `ERR-TEST-053` | error | TEST | 升级不存在 | `{label} 引用的升级 {id} 不存在。` |
+| `ERR-TEST-054` | error | TEST | 升级尚未解决 | `{label} 引用的升级 {id} 尚未由真人解决（当前 {status}）。` |
+| `ERR-TEST-055` | error | TEST | 升级未明确接受该项 | `{label} 关联的升级 {id} 未在 resolved 时通过 acceptedItems 明确接受该项；请在 req_escalate(action="resolve", acceptedItems=[...]) 中列出被接受的条目，否则不得放行：{item}` |
+| `ERR-TEST-056` | error | TEST | 风险行引用的升级不存在 | `{label}引用的升级 {id} 不存在。` |
+| `ERR-TEST-057` | error | TEST | 风险行引用的升级尚未解决 | `{label}引用的升级 {id} 尚未由真人解决（当前 {status}）。` |
+| `ERR-DEV-001` | error | DEV | 开发报告缺少必需章节 | `缺少章节：{label}` |
+| `ERR-DEV-002` | error | DEV | 开发报告章节内容为空 | `章节内容为空：{label}` |
+| `ERR-DEV-003` | error | DEV | AGENTS.md 缺少必需章节 | `缺少章节：{label}` |
+| `ERR-DEV-004` | error | DEV | AGENTS.md 章节内容为空 | `章节内容为空：{label}` |
+| `ERR-DEV-005` | error | DEV | 开发报告缺少证据 ID | `开发报告必须引用至少一个证据 ID（EV-001）。` |
+| `ERR-DEV-006` | error | DEV | 开发报告缺少构建与工具链章节 | `缺少章节：8. 构建与工具链` |
+| `ERR-DEV-020` | error | DEV | 设计声明的交付文件路径非法 | `设计声明的交付文件路径非法（必须是代码目录内的相对路径）：{path}（来源 {source}/{section}）。` |
+| `ERR-DEV-021` | error | DEV | 设计声明的交付文件缺失 | `设计声明的必需交付文件在代码目录缺失：{path}（来源 {source}/{section}）。请实现并提交该文件；如确认不交付，须通过 req_escalate(action="resolve", acceptedItems=["file:{path}"]) 由真人明确接受，或走变更流程更新设计文件清单，否则不得推进。` |
+| `ERR-DEV-022` | error | DEV | 设计声明的交付文件为空 | `设计声明的必需交付文件在代码目录为空（0 字节）：{path}（来源 {source}/{section}）。请实现并提交该文件；如确认不交付，须通过 req_escalate(action="resolve", acceptedItems=["file:{path}"]) 由真人明确接受，或走变更流程更新设计文件清单，否则不得推进。` |
+| `ERR-DEV-023` | warning | DEV | 交付文件缺失已获真人接受 | `设计声明的交付文件 {path} {status}，已由真人升级记录明确接受（{acceptText}）。` |
+| `ERR-EVID-001` | error | EVID | 验证命令未配置/不可解析 | `验证命令未配置或不可解析。` |
+| `ERR-CFG-001` | error | CFG | 验证命令槽位未知 | `未知验证命令槽位「{name}」；允许：{allowed}。` |
+| `ERR-CFG-002` | error | CFG | 验证命令为空 | `验证命令「{name}」为空，无法解析执行。` |
+| `ERR-CFG-003` | error | CFG | 验证命令包含换行/控制字符 | `验证命令「{name}」包含换行或控制字符，必须是单条可解析命令。` |
+| `ERR-CFG-004` | error | CFG | 验证命令以 shell 操作符开头 | `验证命令「{name}」以 shell 操作符开头，无法解析可执行命令。` |
+| `ERR-CFG-005` | error | CFG | 验证命令引号不配对 | `验证命令「{name}」引号不配对，无法解析执行。` |
+| `ERR-CFG-006` | error | CFG | 验证命令缺少可执行命令名 | `验证命令「{name}」缺少可执行命令名。` |
+| `ERR-CFG-007` | error | CFG | 验证命令包含未解析的 shell 展开 | `验证命令「{name}」的可执行命令名包含未解析的 shell 展开：{head}。` |
+| `ERR-CFG-008` | error | CFG | 验证命令可执行工具不可解析 | `验证命令「{name}」可执行工具不存在或不可解析：{head}（请确认已在 PATH 中或改用可执行路径）。` |
+| `ERR-CFG-009` | error | CFG | 没有配置任何验证命令 | `没有配置任何验证命令；请由主控调用 req_config(commands={...})。` |
+| `ERR-CFG-010` | error | CFG | 缺少必需验证命令槽位 | `缺少必需验证命令槽位：{name}。请由主控调用 req_config 配置。` |
+| `ERR-GIT-001` | error | GIT | git 交付产物卫生命中断 | `git 交付产物不合规：{where}禁止入库的{categoryLabel} {file}（{label}；规则 {rule}）。请执行 git rm --cached {file}（保留本地文件）并提交移除；过程/结果产物不得进入 git 历史，已进入历史的部分不自动改写，需人工裁决。` |
+| `ERR-GIT-002` | error | GIT | 代码评审范围蔓延 | `代码评审范围蔓延：产品源码改动 {file} 未在设计的交付文件清单中声明（已声明 {declared} 个文件）。请移除该改动、补齐设计（走变更流程/重新设计），或由真人 req_escalate(action="resolve", acceptedItems=["scope:{file}"]) 明确接受。` |
+| `ERR-GIT-003` | warning | GIT | 代码评审范围蔓延已获真人接受 | `代码评审范围蔓延已由真人接受：{file} 不在设计交付文件清单中（acceptedItems scope:{file}）。` |
+| `ERR-GIT-004` | error | GIT | 无法解析评审范围 | `无法解析评审范围：{error}` |
+| `ERR-SMOKE-001` | error | SMOKE | smoke 日志协议不合格 | `smoke 日志协议不合格：{detail}` |
+| `ERR-SMOKE-002` | error | SMOKE | 无浏览器渲染风险未获真人接受 | `{base}：缺少无头浏览器渲染/关键交互证据（SMOKE_BROWSER_OK viewport=1280x800 interaction=<动作>）；环境无浏览器时须由真人通过 req_escalate(action="resolve", acceptedItems=["smoke:browser"]) 明确接受真实渲染风险。` |
+| `ERR-SMOKE-010` | error | SMOKE | 缺少页面 GET 断言 | `缺少页面 GET 断言标记 SMOKE_HTTP_OK（格式：SMOKE_HTTP_OK url=<url> status=200 mime=<mime>）。` |
+| `ERR-SMOKE-011` | error | SMOKE | 页面断言语义状态不是 200 | `SMOKE_HTTP_OK 页面断言状态不是 200：{line}` |
+| `ERR-SMOKE-012` | error | SMOKE | 页面断言缺少 MIME | `SMOKE_HTTP_OK 页面断言缺少 MIME：{line}` |
+| `ERR-SMOKE-013` | error | SMOKE | 缺少静态资源汇总标记 | `缺少静态资源汇总标记 SMOKE_ASSETS_OK（格式：SMOKE_ASSETS_OK count=<资源数>）。` |
+| `ERR-SMOKE-014` | error | SMOKE | 缺少静态资源明细标记 | `未输出任何静态资源断言明细 SMOKE_ASSET_OK（页面引用的每个静态资源都须断言 HTTP 状态/MIME/非空）。` |
+| `ERR-SMOKE-015` | error | SMOKE | 资源断言状态不是 200 | `SMOKE_ASSET_OK 资源断言状态不是 200：{line}` |
+| `ERR-SMOKE-016` | error | SMOKE | 资源断言缺少 MIME | `SMOKE_ASSET_OK 资源断言缺少 MIME：{line}` |
+| `ERR-SMOKE-017` | error | SMOKE | 资源断言缺少非空字节数 | `SMOKE_ASSET_OK 资源断言缺少非空字节数 bytes=<n>（n>0）：{line}` |
+| `ERR-SMOKE-018` | error | SMOKE | 资源汇总缺少 count | `SMOKE_ASSETS_OK 缺少 count=<n>：{line}` |
+| `ERR-SMOKE-019` | error | SMOKE | 资源汇总计数不一致 | `SMOKE_ASSETS_OK count={count} 与 SMOKE_ASSET_OK 明细行数 {lines} 不一致（必须逐个断言页面引用的全部静态资源）。` |
+| `ERR-SMOKE-020` | error | SMOKE | 浏览器证据视口不是 1280x800 | `SMOKE_BROWSER_OK 必须按 1280x800 视口渲染（viewport=1280x800）：{line}` |
+| `ERR-SMOKE-021` | error | SMOKE | 浏览器证据缺少关键交互 | `SMOKE_BROWSER_OK 必须至少驱动一次关键交互并写明 interaction=<动作>：{line}` |
+| `ERR-SMOKE-030` | error | SMOKE | 缺少 smoke 证据 | `{base}：缺少 smoke 证据。请由主控用 req_config(commands={smoke:"..."}) 配置界面冒烟命令（package.json 的 test:smoke/smoke 会自动探测），再调用 req_verify(names=["smoke"]) 产出当前代码指纹下 exit=0 的证据。` |
+| `ERR-SMOKE-031` | error | SMOKE | smoke 证据退出码非 0 | `{base}：smoke 证据 {id} 退出码为 {exitCode}；修复页面/资源/交互后重新运行 req_verify(names=["smoke"])。` |
+| `ERR-SMOKE-032` | error | SMOKE | smoke 证据不是当前代码指纹 | `{base}：smoke 证据 {id} 不是针对当前代码指纹；请提交后重新运行 req_verify(names=["smoke"])。` |
+| `ERR-SMOKE-033` | error | SMOKE | 无法计算代码指纹 | `{base}：无法计算代码指纹：{error}` |
+| `ERR-SMOKE-034` | error | SMOKE | smoke 证据日志不可读 | `{base}：smoke 证据 {id} 的日志不可读（{path}）。` |
+| `ERR-SMOKE-035` | error | SMOKE | smoke 证据日志不合格 | `{base}：smoke 证据 {id} 日志不合格——{error}` |
+| `ERR-GEN-001` | error | GEN | 通用校验错误（迁移期未标注码的遗留错误） | `校验错误：{message}` |

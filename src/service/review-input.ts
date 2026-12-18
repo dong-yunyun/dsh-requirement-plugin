@@ -49,6 +49,31 @@ export const ANALYSIS_STAGE: Stage = "ga_analysis";
 
 /** Default page size; each page stays below the requirement presets' tool-result pruner threshold. */
 export const DEFAULT_PAGE_CHARS = 6000;
+/** Accepted page-width bounds (characters per page). Widths are fixed for one delivery. */
+export const MIN_PAGE_CHARS = 2000;
+export const MAX_PAGE_CHARS = 20000;
+
+/** Validate a caller-supplied page width instead of silently clamping it. */
+function parsePageChars(value: unknown): number {
+  if (!Number.isInteger(value) || (value as number) < MIN_PAGE_CHARS || (value as number) > MAX_PAGE_CHARS) {
+    throw new Error(
+      `pageChars 必须是 ${MIN_PAGE_CHARS}–${MAX_PAGE_CHARS} 之间的整数（当前：${String(value)}）；一页宽度确定后本次投递不可混用其他宽度。`,
+    );
+  }
+  return value as number;
+}
+
+/** Validate a 0-based page index: non-negative integer inside the delivered page count. */
+function parsePart(value: unknown, totalParts: number): number {
+  if (value === undefined) return 0;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new Error(`part 必须是非负整数页码（0 起，当前：${String(value)}）；小数、负数或非数字均被拒绝，且不会记录到已取页。`);
+  }
+  if (value >= totalParts) {
+    throw new Error(`part=${value} 超出范围：本次材料共 ${totalParts} 页（有效页码 0–${totalParts - 1}）；未记录到已取页。`);
+  }
+  return value;
+}
 
 /** Files each review stage may consume, in display order. */
 const STAGE_SOURCES: Record<string, Array<{ kind: ArtifactKind; title: string }>> = {
@@ -548,12 +573,23 @@ async function recordDelivery(
     const existing = index >= 0 ? state.reviewInputs[index] : undefined;
     const fresh =
       !existing || existing.artifactHash !== delivery.artifactHash || existing.digest !== delivery.digest;
+    if (!fresh && existing) {
+      // Same delivered material: the page width is part of the delivery contract. A different
+      // width would invalidate totalParts/partsRead; refuse it (a changed material reopens fresh).
+      const existingWidth = existing.pageChars ?? delivery.pageChars;
+      if (existingWidth !== delivery.pageChars || existing.totalParts !== delivery.totalParts) {
+        throw new Error(
+          `评审材料分页宽度已固定为 pageChars=${existingWidth}（共 ${existing.totalParts} 页），不能中途改用 pageChars=${delivery.pageChars}（${delivery.totalParts} 页）；请保持同一页宽继续取页，材料变化后才会重新开一次投递。`,
+        );
+      }
+    }
     const record: ReviewInputDelivery = fresh
       ? { ...delivery, partsRead: [part], firstDeliveredAt: nowIso(), lastDeliveredAt: nowIso() }
       : {
-          ...existing,
+          ...existing!,
           totalParts: delivery.totalParts,
-          partsRead: [...new Set([...existing.partsRead, part])].sort((a, b) => a - b),
+          pageChars: delivery.pageChars,
+          partsRead: [...new Set([...existing!.partsRead, part])].sort((a, b) => a - b),
           lastDeliveredAt: nowIso(),
         };
     if (index >= 0) state.reviewInputs[index] = record;
@@ -568,6 +604,7 @@ async function recordDelivery(
       detail: {
         part,
         totalParts: delivery.totalParts,
+        pageChars: delivery.pageChars,
         digest: delivery.digest,
         artifactHash: delivery.artifactHash,
       },
@@ -604,13 +641,26 @@ export async function reviewInput(
   }
 
   const material = buildReviewMaterial(state, stage, reviewer);
-  const pageChars = Math.max(2000, Math.min(20000, Number(input.pageChars) || DEFAULT_PAGE_CHARS));
+  const digest = sha256(material.text);
+  const existing = (state.reviewInputs ?? []).find(
+    (entry) => entry.stage === stage && entry.reviewer === reviewer,
+  );
+  const sameMaterial =
+    existing !== undefined &&
+    existing.artifactHash === material.reviewHash &&
+    existing.digest === digest;
+  // Omitted pageChars continues the width already recorded for this delivery; a new/legacy
+  // delivery defaults to DEFAULT_PAGE_CHARS. A supplied width is validated, never clamped.
+  const pageChars =
+    input.pageChars === undefined
+      ? (sameMaterial ? existing?.pageChars : undefined) ?? DEFAULT_PAGE_CHARS
+      : parsePageChars(input.pageChars);
   const parts: string[] = [];
   for (let offset = 0; offset < material.text.length; offset += pageChars) {
     parts.push(material.text.slice(offset, offset + pageChars));
   }
   if (parts.length === 0) parts.push("");
-  const partIndex = Math.max(0, Math.min(parts.length - 1, Number(input.part) || 0));
+  const partIndex = parsePart(input.part, parts.length);
 
   const record = await recordDelivery(
     controlDir,
@@ -619,9 +669,10 @@ export async function reviewInput(
       stage,
       reviewer,
       artifactHash: material.reviewHash,
-      digest: sha256(material.text),
+      digest,
       sources: material.sources,
       totalParts: parts.length,
+      pageChars,
     },
     partIndex,
   );

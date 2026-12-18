@@ -9,6 +9,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { VerificationCommandName } from "./types.js";
+import { issue, type IssueCode, type ValidationIssue } from "./issues.js";
 
 export const VERIFICATION_COMMAND_NAMES: VerificationCommandName[] = [
   "build",
@@ -89,55 +90,78 @@ function hasExecutableOnPath(name: string, cwd: string): boolean {
 }
 
 /**
- * Errors for one command entry; empty means well-formed and resolvable. Pure except for the
- * best-effort PATH / path resolution of the executable head.
+ * Structured issues for one command entry; empty means well-formed and resolvable. Pure except for
+ * the best-effort PATH / path resolution of the executable head.
  */
+export function validateVerificationCommandIssues(
+  name: string,
+  command: string | undefined,
+  cwd: string,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const add = (code: IssueCode, params?: Record<string, string | number>): void => {
+    issues.push(issue(code, params, "config.commands"));
+  };
+  if (!VERIFICATION_COMMAND_NAMES.includes(name as VerificationCommandName)) {
+    add("ERR-CFG-001", { name, allowed: VERIFICATION_COMMAND_NAMES.join("、") });
+  }
+  const text = (command ?? "").trim();
+  if (!text) {
+    add("ERR-CFG-002", { name });
+    return issues;
+  }
+  if (/[\r\n\0]/.test(text)) {
+    add("ERR-CFG-003", { name });
+    return issues;
+  }
+  if (/^[|&;<>]/.test(text)) {
+    add("ERR-CFG-004", { name });
+    return issues;
+  }
+  // Balanced quotes: an unterminated quote cannot be parsed into a command line.
+  if ((text.match(/"/g)?.length ?? 0) % 2 !== 0 || (text.match(/'/g)?.length ?? 0) % 2 !== 0) {
+    add("ERR-CFG-005", { name });
+    return issues;
+  }
+  const head = executableHead(text);
+  if (!head || !firstCommandToken(text)) {
+    add("ERR-CFG-006", { name });
+    return issues;
+  }
+  if (/[$`(){}]/.test(head)) {
+    add("ERR-CFG-007", { name, head });
+    return issues;
+  }
+  const bare = path.basename(head).toLowerCase().replace(/\.(exe|cmd|bat|com)$/i, "");
+  if (SHELL_BUILTINS.has(bare)) return issues;
+  if (!hasExecutableOnPath(head, cwd)) {
+    add("ERR-CFG-008", { name, head });
+  }
+  return issues;
+}
+
+/** Errors for one command entry; empty means well-formed and resolvable. */
 export function validateVerificationCommand(
   name: string,
   command: string | undefined,
   cwd: string,
 ): string[] {
-  const errors: string[] = [];
-  if (!VERIFICATION_COMMAND_NAMES.includes(name as VerificationCommandName)) {
-    errors.push(
-      `未知验证命令槽位「${name}」；允许：${VERIFICATION_COMMAND_NAMES.join("、")}。`,
-    );
+  return validateVerificationCommandIssues(name, command, cwd).map((entry) => entry.message);
+}
+
+/** Structured issues for every configured command entry. */
+export function validateVerificationCommandsIssues(
+  commands: Record<string, string>,
+  cwd: string,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  for (const [name, command] of Object.entries(commands)) {
+    issues.push(...validateVerificationCommandIssues(name, command, cwd));
   }
-  const text = (command ?? "").trim();
-  if (!text) {
-    errors.push(`验证命令「${name}」为空，无法解析执行。`);
-    return errors;
+  if (Object.keys(commands).length === 0) {
+    issues.push(issue("ERR-CFG-009", undefined, "config.commands"));
   }
-  if (/[\r\n\0]/.test(text)) {
-    errors.push(`验证命令「${name}」包含换行或控制字符，必须是单条可解析命令。`);
-    return errors;
-  }
-  if (/^[|&;<>]/.test(text)) {
-    errors.push(`验证命令「${name}」以 shell 操作符开头，无法解析可执行命令。`);
-    return errors;
-  }
-  // Balanced quotes: an unterminated quote cannot be parsed into a command line.
-  if ((text.match(/"/g)?.length ?? 0) % 2 !== 0 || (text.match(/'/g)?.length ?? 0) % 2 !== 0) {
-    errors.push(`验证命令「${name}」引号不配对，无法解析执行。`);
-    return errors;
-  }
-  const head = executableHead(text);
-  if (!head || !firstCommandToken(text)) {
-    errors.push(`验证命令「${name}」缺少可执行命令名。`);
-    return errors;
-  }
-  if (/[$`(){}]/.test(head)) {
-    errors.push(`验证命令「${name}」的可执行命令名包含未解析的 shell 展开：${head}。`);
-    return errors;
-  }
-  const bare = path.basename(head).toLowerCase().replace(/\.(exe|cmd|bat|com)$/i, "");
-  if (SHELL_BUILTINS.has(bare)) return errors;
-  if (!hasExecutableOnPath(head, cwd)) {
-    errors.push(
-      `验证命令「${name}」可执行工具不存在或不可解析：${head}（请确认已在 PATH 中或改用可执行路径）。`,
-    );
-  }
-  return errors;
+  return issues;
 }
 
 /** Validate every configured command entry; returns all errors (name + format + executable). */
@@ -145,19 +169,17 @@ export function validateVerificationCommands(
   commands: Record<string, string>,
   cwd: string,
 ): string[] {
-  const errors: string[] = [];
-  for (const [name, command] of Object.entries(commands)) {
-    errors.push(...validateVerificationCommand(name, command, cwd));
-  }
-  if (Object.keys(commands).length === 0) {
-    errors.push("没有配置任何验证命令；请由主控调用 req_config(commands={...})。");
-  }
-  return errors;
+  return validateVerificationCommandsIssues(commands, cwd).map((entry) => entry.message);
+}
+
+/** Structured required-slot issues for `req_dev_start`. */
+export function missingRequiredCommandIssues(commands: Record<string, string>): ValidationIssue[] {
+  return REQUIRED_VERIFICATION_COMMANDS.filter((name) => !(commands[name] ?? "").trim()).map((name) =>
+    issue("ERR-CFG-010", { name }, "config.commands"),
+  );
 }
 
 /** Required-slot errors for `req_dev_start`. */
 export function missingRequiredCommands(commands: Record<string, string>): string[] {
-  return REQUIRED_VERIFICATION_COMMANDS.filter(
-    (name) => !(commands[name] ?? "").trim(),
-  ).map((name) => `缺少必需验证命令槽位：${name}。请由主控调用 req_config 配置。`);
+  return missingRequiredCommandIssues(commands).map((entry) => entry.message);
 }

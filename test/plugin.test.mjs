@@ -928,7 +928,7 @@ test('the local copy masks complete API keys while the fact source keeps them', 
   )
 })
 
-test('a repository that ignores docs keeps working; the opt-in commit still warns', async () => {
+test('a repository that ignores docs keeps working; docs are never committed', async () => {
   const project = makeProject()
   writeFileSync(path.join(project, '.gitignore'), 'docs/\n', 'utf8')
 
@@ -955,10 +955,16 @@ test('a repository that ignores docs keeps working; the opt-in commit still warn
   )
   assert.equal(loadState(project, id).artifacts.clarification.kind, 'clarification', 'the requirement still works')
 
-  // The ignore warning remains for the explicit opt-in path (default off).
-  const outcome = commitRequirementDocs(loadState(project, id), 'clarification v1', { allowCommit: true })
-  assert.match(outcome.warning, /忽略|check-ignore|\.gitignore/)
-  assert.equal(runGit(project, ['ls-files', `docs/${id}`]).stdout.trim(), '', 'opt-in still respects .gitignore')
+  // docs/REQ-* are process artifacts: there is no opt-in commit path, even if a caller passes the
+  // removed allowCommit option. The local export above stays on disk and no commit is created.
+  const outcome = commitRequirementDocs(loadState(project, id))
+  assert.equal(outcome.skipped, true)
+  assert.match(outcome.warning, /过程产物/)
+  const before = runGit(project, ['rev-parse', 'HEAD']).stdout.trim()
+  const legacy = commitRequirementDocs(loadState(project, id), 'clarification v1', { allowCommit: true })
+  assert.equal(legacy.skipped, true)
+  assert.equal(runGit(project, ['rev-parse', 'HEAD']).stdout.trim(), before, 'no docs commit is created')
+  assert.equal(runGit(project, ['ls-files', `docs/${id}`]).stdout.trim(), '', 'docs never enter git')
 })
 
 test('mounts tools, sections and commands only on requirement presets', () => {

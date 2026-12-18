@@ -359,9 +359,20 @@ function mergeOccurrence(
   severity: Severity,
   month: string,
   dir: string,
+  sourceId: string,
 ): ImprovementItem {
   existing.occurrences += occurrences;
-  existing.sourceCount += 1;
+  // `sourceCount` counts distinct source requirements: merging the same requirement twice (or
+  // several times in one batch) must not inflate it. Legacy items have no `sourceIds`; the first
+  // merge records the id and keeps counting as before, later merges from that same id do not.
+  const knownIds = existing.sourceIds ?? [];
+  if (!knownIds.includes(sourceId)) {
+    existing.sourceIds = [...knownIds, sourceId];
+    existing.sourceCount =
+      knownIds.length === 0
+        ? existing.sourceCount + 1
+        : Math.max(existing.sourceCount, existing.sourceIds.length);
+  }
   existing.lastSeen = month;
   existing.maxSeverity = maxSeverity(existing.maxSeverity, severity);
   existing.priority = computePriority({
@@ -432,18 +443,7 @@ export function submitImprovements(
   }
 
   submissions.forEach((submission, position) => {
-    const errors = [
-      ...validateGenericItem(submission, tokens),
-      ...mergeIntoErrors(submission, index),
-    ];
-    if (errors.length > 0) {
-      failures.push({
-        index: position,
-        genericTitle: submission.genericTitle ?? "",
-        errors,
-      });
-      return;
-    }
+    // Validation already completed all-or-nothing in the pass above; this pass only mutates.
     const occurrences = Math.max(1, submission.occurrences ?? 1);
     const severity = submission.maxSeverity ?? "major";
 
@@ -452,15 +452,8 @@ export function submitImprovements(
     if (submission.mergeInto) {
       const targetId = submission.mergeInto.trim();
       const target = index.items.find((item) => item.id === targetId);
-      if (!target) {
-        failures.push({
-          index: position,
-          genericTitle: submission.genericTitle ?? "",
-          errors: [`mergeInto 指向不存在的改进项：${targetId}`],
-        });
-        return;
-      }
-      accepted.push(mergeOccurrence(target, submission, occurrences, severity, month, dir));
+      if (!target) return; // unreachable: the validation pass rejected unknown mergeInto targets
+      accepted.push(mergeOccurrence(target, submission, occurrences, severity, month, dir, state.id));
       return;
     }
 
@@ -474,7 +467,7 @@ export function submitImprovements(
     );
 
     if (existing) {
-      accepted.push(mergeOccurrence(existing, submission, occurrences, severity, month, dir));
+      accepted.push(mergeOccurrence(existing, submission, occurrences, severity, month, dir, state.id));
       return;
     }
 
@@ -496,6 +489,7 @@ export function submitImprovements(
       maxSeverity: severity,
       occurrences,
       sourceCount: 1,
+      sourceIds: [state.id],
       firstSeen: month,
       lastSeen: month,
       status: "proposed",

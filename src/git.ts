@@ -9,6 +9,7 @@ import {
   deliverableCategoryLabel,
   isForbiddenDeliverable,
 } from "./deliverables.js";
+import { issue, type ValidationIssue } from "./issues.js";
 
 export interface GitResult {
   code: number;
@@ -231,22 +232,34 @@ function isIgnoredStatusPath(file: string): boolean {
   return isForbiddenDeliverable(normalized);
 }
 
-function statusPath(line: string): string {
-  const raw = line.slice(3).trim();
-  const arrow = raw.indexOf(" -> ");
-  const value = arrow >= 0 ? raw.slice(arrow + 4) : raw;
-  return value.replace(/^"|"$/g, "");
+/**
+ * Parse `git status --porcelain -z` output into `{ code, path }` entries.
+ *
+ * `-z` disables `core.quotePath` escaping entirely: paths are emitted verbatim (UTF-8, spaces and
+ * special characters included) separated by NUL, so non-ASCII names such as `src/中文.ts` are
+ * compared against the classifier without octal unescaping. Rename/copy entries carry the new path
+ * in the status field and the original path in the next NUL token.
+ */
+function statusEntriesZ(output: string): Array<{ code: string; path: string }> {
+  const tokens = output.split("\0");
+  const entries: Array<{ code: string; path: string }> = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.length < 4) continue;
+    const code = token.slice(0, 2);
+    entries.push({ code, path: token.slice(3) });
+    if (code.includes("R") || code.includes("C")) index += 1;
+  }
+  return entries;
 }
 
 function significantStatus(cwd: string): string {
   // `--untracked-files=all` keeps nested evidence paths visible instead of collapsing them to a
-  // parent directory such as `?? tests/`, so the classifier can ignore them precisely.
-  return gitRaw(cwd, ["status", "--porcelain", "--untracked-files=all"])
-    .split("\n")
-    .filter((line) => {
-      if (line.length < 4) return false;
-      return !isIgnoredStatusPath(statusPath(line));
-    })
+  // parent directory such as `?? tests/`, so the classifier can ignore them precisely. `-z` keeps
+  // non-ASCII / special-character paths verbatim instead of git's quoted octal escapes.
+  return statusEntriesZ(gitRaw(cwd, ["status", "--porcelain", "-z", "--untracked-files=all"]))
+    .filter((entry) => !isIgnoredStatusPath(entry.path))
+    .map((entry) => `${entry.code} ${entry.path}`)
     .join("\n")
     .trim();
 }
@@ -380,6 +393,7 @@ export interface DeliverableAudit {
   violations: DeliverableViolation[];
   blockers: string[];
   warnings: string[];
+  issues?: ValidationIssue[];
 }
 
 /**
@@ -435,6 +449,7 @@ export function auditGitDeliverables(codeDir: string, baseCommit?: string): Deli
 
   const violations: DeliverableViolation[] = [];
   const blockers: string[] = [];
+  const issues: ValidationIssue[] = [];
   for (const [file, entry] of found) {
     const categoryLabel = deliverableCategoryLabel(entry.category);
     const both = entry.sources.has("diff") && entry.sources.has("tracked");
@@ -443,11 +458,12 @@ export function auditGitDeliverables(codeDir: string, baseCommit?: string): Deli
       : entry.sources.has("diff")
         ? "base..HEAD 改动包含"
         : "仓库已追踪";
-    const message =
-      `git 交付产物不合规：${where}禁止入库的${categoryLabel} ${file}` +
-      `（${entry.label}；规则 ${entry.rule}）。` +
-      `请执行 git rm --cached ${file}（保留本地文件）并提交移除；` +
-      "过程/结果产物不得进入 git 历史，已进入历史的部分不自动改写，需人工裁决。";
+    const value = issue(
+      "ERR-GIT-001",
+      { where, categoryLabel, file, label: entry.label, rule: entry.rule },
+      file,
+    );
+    const message = value.message;
     const violation: DeliverableViolation = {
       path: file,
       category: entry.category,
@@ -459,6 +475,7 @@ export function auditGitDeliverables(codeDir: string, baseCommit?: string): Deli
     };
     violations.push(violation);
     blockers.push(message);
+    issues.push(value);
   }
-  return { violations, blockers, warnings };
+  return issues.length > 0 ? { violations, blockers, warnings, issues } : { violations, blockers, warnings };
 }

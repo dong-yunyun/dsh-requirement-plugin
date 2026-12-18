@@ -170,13 +170,11 @@
 - **不导出**：`state.json`、`events.jsonl`、`scope-baseline.json`、`evidence/**`（运行状态与日志）。
 - **导出时脱敏**：每个导出文件写入前把完整密钥形态（`sk-` + 20 位以上）替换为 `sk-****`；
   **事实源保持原文不动**（它是审计原文，且不在版本库内）。因此仓库受控文件里 0 处完整密钥。
-- **默认不提交**：交付件提交、评审提交与 GA 仍会刷新本地导出并返回「需求文档已导出到本地 docs/<id>/
-  （过程产物，不提交 git；事实源 .requirements/<id>/）」，但 `commitRequirementDocs` 默认返回
-  `{ skipped: true, warning }`，**不产生 `docs(<id>): …` commit**。仅显式 opt-in
-  （`commitRequirementDocs(state, reason, { allowCommit: true })`，默认关闭；`syncRequirementDocs` 透传同一选项）
-  才走旧提交路径（`docs(<id>): <kind> v<n>` / `review <stage> r<n>` / `ga`）；内容无变化不产生 commit，
-  提交失败只作为警告返回。
-- **忽略的处理**：显式 opt-in 提交时若项目 `.gitignore` 忽略 `docs/<id>`，导出仍写盘但返回明确警告，
+- **永不提交**：交付件提交、评审提交与 GA 仍会刷新本地导出并返回「需求文档已导出到本地 docs/<id>/
+  （过程产物，不提交 git；事实源 .requirements/<id>/）」，`commitRequirementDocs(state)` 恒返回
+  `{ skipped: true, warning }`，**不产生 `docs(<id>): …` commit**；不存在 `allowCommit` 或其他 opt-in 提交路径，
+  `docs/REQ-*/` 永远不进入 git（与 §4.1 交付产物卫生一致）。
+- **忽略/失败处理**：导出是写盘动作，若项目 `.gitignore` 忽略 `docs/<id>` 或导出失败只返回明确警告，
   **不修改**项目 `.gitignore`。
 - **不干扰代码**：`changedFiles`、`codeFingerprint`、`testCodeFingerprint`、`diffStat`、
   `commitSummary` 均排除 `docs`（以及 4.1 的全部禁止路径）；`codeFingerprint` 的 head 取「最后一个非排除路径
@@ -719,3 +717,69 @@ open/resolve 语义、finding 关闭/豁免与非 cancel 裁决保持不变；�
 
 `/req-*`：`/req-new`、`/req-status`、`/req-next`、`/req-answer`、`/req-pause`、`/req-resume`、
 `/req-cr`、`/req-improvements`、`/req-improvement`、`/req-doctor`（共 10 个）。
+
+## 10. 错误码体系（OPT-02）
+
+- **注册表与命名空间**：`src/issue-codes.ts` 定义 `ISSUE_CODES`（`domain`/`severity`/`summary`/`messageKey`），
+  code 一律匹配 `^ERR-(CLAR|FEAS|DSGN|UI|TEST|DEV|DEF|EVID|GIT|CFG|SEC|STORE|SMOKE|REV|BATCH|ART|POL|GEN)-\d{3}$`，
+  前缀与域一致、不复用不改义；错误码绝不占用交付件实体 ID（`UI-001`、`CL-01`、`TC-001`、`REQ-001` 等）。
+- **文案分离**：`src/issue-messages.ts` 按 `messageKey` 保存 `{name}` 占位模板；`src/issues.ts` 的
+  `issue(code, params, location)` 渲染 `ValidationIssue { code, severity, message, location?, params? }`（未提供的占位
+  保留 `{name}` 便于发现漏参），`pushIssue(out, code, params, location)` 同时写入 `errors`/`warnings` 纯文案兼容数组与
+  `issues` 结构化数组（`ValidationResult`、UI 校验输出、`AdvanceCheck` 等均新增可选 `issues`）。
+- **兼容格式化**：`formatValidation` 对能匹配到 issue 的条目输出 `- [ERR-CODE] message（location）`，旧结果（无 issues）
+  输出与以前逐字一致；`errors`/`warnings` 本身始终是最终文案，不含 `[CODE]`。
+- **已迁移校验器**：validation 的 clarification/feasibility/design-p1/design-p2/simple-design/dev-report/agents-guide/
+  test-plan/test-report（含设计条目覆盖、存在性、契约接线、计划 vs 实际、未覆盖未接受、风险升级、进程清收、
+  NFR 验证、最终结论）、UI 设计章节校验、smoke 日志与证据门禁、config-check 命令自检、reconcile 设计—实现对账、
+  git 交付审计、review-scope 蔓延检查。未迁移规则保持只写 `errors/warnings`；迁移不改变旧文案，现有测试兼容。
+- **错误码文档**：`scripts/gen-issue-docs.mjs` 从构建后的注册表/模板生成 `docs/ISSUE-CODES.md`（code、severity、
+  domain、summary、message 模板），`--check` 比较磁盘与重算结果，纳入 `npm run check` 与 CI。
+
+## 11. 模板/检查项/范围单一来源（OPT-03）
+
+- **canonical 源**：`spec/checklists.json`（检查项 `group`/`prefix`/`id`/`item`，8 组共 108 项）与
+  `spec/templates/*.md`（至少 clarification、test-plan、test-plan-simple、test-report）；可选 `spec/partials/`、
+  `spec/briefs/`、`spec/personas/`。模板支持 `{{include:name}}`（最多嵌套 2 层，循环引用报错）、
+  `{{checklistRange:XX}}` 与 `{{checklistList:XX}}`。
+- **生成器**：`scripts/spec-compile.mjs` 提供 `loadSpec`/`validateSpec`/`compileSpec`（纯函数）；
+  `scripts/gen-spec.mjs [--check] [--spec-dir] [--out]` 生成入库的 `src/generated/checklists.ts`
+  （`CHECKLISTS`、`CHECKLIST_RANGES`、`checklistRange`、`expandChecklistPlaceholders`）与
+  `src/generated/templates.ts`（`TEMPLATES`）；`--check` 逐字节比较，漂移 exit 1。
+- **校验**：重复 ID、分组/前缀混用、编号不连续、未知清单前缀、未定义/循环 include、与当前计算范围不一致的
+  硬编码旧范围均被 `validateSpec` 拒绝；`validateSourceRangeTokens` 还拒绝 `src/constants.ts`、
+  `src/service/common.ts`、`roles.js` 中硬编码的清单范围字面量（`CL/P1/P2/SM/CR/TR/TS/IM`）。
+- **消费方**：`src/constants.ts` 从生成物读取 `TEMPLATES`/`CHECKLISTS`/`CHECKLIST_RANGES`（既有导出名不变），
+  `STAGE_BRIEFS`/`STAGE_BRIEFS_SIMPLE` 展开 `{{checklistRange:XX}}`；`common.ts` 与 `roles.js` 用
+  `checklistRange("XX")` 引用范围；`spec/README.md` 记录「改 spec → gen:spec → build → check → 提交」流程。
+
+## 12. 类型检查与 CI（OPT-04）
+
+- **开发期依赖**：`package.json.devDependencies` 固定 `typescript` 与 `@types/node` 精确版本，`package-lock.json`
+  （lockfileVersion 3）入库；**运行时 `dependencies` 保持为空**，插件运行只用 Node 内置模块，`lib/` 随包提交。
+- **tsconfig**：`strict`、`noEmit`、`module`/`moduleResolution` 为 `NodeNext`、`types: ["node"]`，include `src/**/*.ts`；
+  `npm run typecheck` 运行 `tsc -p tsconfig.json`。
+- **脚本与漂移门禁**：`package.json.scripts` 含 `build`、`typecheck`、`gen:patch`、`gen:spec`、`gen:issue-docs`、
+  `check:patch`、`check:spec`、`check:issue-docs`、`check:clean`、`test` 与 `check`（build → gen-patch --check →
+  gen-spec --check → gen-issue-docs --check → typecheck → tests）。`scripts/gen-patch.mjs --check` 检测
+  `cordis.patch.yml` 漂移；`scripts/check-clean-worktree.mjs` 执行 `git status --porcelain --untracked-files=all`，
+  任何未跟踪/已暂存/已修改文件都 exit 1（补足 `git diff --exit-code` 漏检未跟踪文件）。
+- **CI**：`.github/workflows/ci.yml` 在 Ubuntu/Windows × Node 22/24 运行 `npm ci`、build、三处漂移检查、
+  typecheck、tests、`git diff --exit-code` 与 `check-clean-worktree.mjs`；`.nvmrc` 固定开发 Node 22.13.0。
+- **注意**：`roles.js` 现在从 `lib/generated/checklists.js` 读取范围，因此单独运行 `gen-patch` 前需先 `build`
+  （`check` 与 CI 顺序已保证；`lib/` 入库）。
+
+## 13. 评审分页、改进项来源与低危行为
+
+- **`req_review_input` 分页校验**：`part` 必须是非负整数且在 `0..totalParts-1`，小数/负数/越界直接报错且不写入
+  `partsRead`（不产生投递记录）；`pageChars` 在工具 schema 中暴露，必须是 2000–20000 的整数，非法值报错不 clamp。
+  `ReviewInputDelivery` 保存 `pageChars`、`artifactHash`、`digest`：同一材料中途改变 `pageChars` 被拒绝（材料变化
+  才重新开投递并重置已取页）；省略 `pageChars` 时沿用已记录的页宽（新投递默认 6000）；事件记录含 `pageChars`。
+- **改进项来源去重**：`ImprovementItem.sourceCount` 按来源需求 ID 去重（`sourceIds`），同一需求多次合并或同一批
+  多次合并不增加 `sourceCount`；不同需求合并才 +1（旧条目无 `sourceIds` 时首次合并按旧行为计数并记录 ID）。
+- **预设选择缓存**：`pendingPresets` 使用有界缓存（`pendingPresetLimit` 默认 100、`pendingPresetTtlMs` 默认 600000ms），
+  超出上限淘汰最旧条目、过期惰性清理、Agent 挂载或 `agent/disposed` 时删除对应条目。
+- **低危清理**：检查项证据必须含可核查锚点（`#`/`:`/`/`、`§N`、`第 N 行`、具体扩展名路径、`EV-NNN`、`sha256`），
+  裸 `md` 子串不再放行；`git status` 用 `-z` 解析（非 ASCII 路径按原样参与忽略分类与指纹）；
+  `review-scope` 对 `test_code_review` 有意不做范围蔓延检查（注释说明）；改进项提交只做一遍全量校验；
+  `docs/REQ-*` 文档副本永不提交（无 `allowCommit` 路径）。

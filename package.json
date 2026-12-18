@@ -31,13 +31,24 @@
   ],
   "scripts": {
     "build": "node scripts/build-lib.mjs",
+    "typecheck": "tsc -p tsconfig.json",
     "gen:patch": "node scripts/gen-patch.mjs",
+    "gen:spec": "node scripts/gen-spec.mjs",
+    "gen:issue-docs": "node scripts/gen-issue-docs.mjs",
+    "check:spec": "node scripts/gen-spec.mjs --check",
+    "check:patch": "node scripts/gen-patch.mjs --check",
+    "check:issue-docs": "node scripts/gen-issue-docs.mjs --check",
+    "check:clean": "node scripts/check-clean-worktree.mjs",
     "test": "node --test \"test/*.test.mjs\"",
-    "check": "node scripts/build-lib.mjs && node scripts/gen-patch.mjs && node --test \"test/*.test.mjs\""
+    "check": "node scripts/build-lib.mjs && node scripts/gen-patch.mjs --check && node scripts/gen-spec.mjs --check && node scripts/gen-issue-docs.mjs --check && npm run typecheck && node --test \"test/*.test.mjs\""
   },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
+  },
+  "devDependencies": {
+    "@types/node": "22.10.2",
+    "typescript": "5.7.2"
   }
 }

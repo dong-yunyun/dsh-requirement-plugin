@@ -1,0 +1,244 @@
+/**
+ * User-facing message templates for issue codes (OPT-02).
+ *
+ * Keys are the `messageKey` values referenced by `ISSUE_CODES`; placeholders use `{name}` and are
+ * filled by `issue(code, params, location)`. Keeping text here (separate from the code registry)
+ * means an i18n catalogue can be added later without touching the registry.
+ */
+export const ISSUE_MESSAGES: Record<string, string> = {
+  // ---------------------------------------------------------------- generic sections / tables
+  "clar.sectionMissing": "缺少章节：{label}",
+  "clar.sectionEmpty": "章节内容为空：{label}",
+  "tbl.noTable": "{label} 缺少 Markdown 表格",
+  "tbl.missingColumn": "{label} 表格缺少列：{header}",
+  "tbl.noRows": "{label} 表格没有数据行",
+  "gen.unknown": "校验错误：{message}",
+
+  // ---------------------------------------------------------------- clarification
+  "clar.acceptanceMissing":
+    "{label}缺少「验收口径语义」章节：每个 REQ 必须填写 判定入口 | 边界条件 | 反证条件 | 阈值归属（可判定、非占位）。",
+  "clar.acceptanceNoTable":
+    "{label}「验收口径语义」缺少 Markdown 表格（REQ | 判定入口 | 边界条件 | 反证条件 | 阈值归属）。",
+  "clar.acceptanceMissingColumn": "{label}「验收口径语义」表格缺少列：{header}",
+  "clar.acceptanceEmptyReq": "{label}「验收口径语义」存在缺少 REQ 的行。",
+  "clar.acceptanceBadReq": "{label}「验收口径语义」REQ 编号非法：{req}。",
+  "clar.acceptanceUnknownReq": "{label}「验收口径语义」引用了不存在的需求 {req}。",
+  "clar.acceptanceDuplicateReq": "{label}「验收口径语义」需求 {req} 存在重复行。",
+  "clar.acceptanceValue":
+    "{label}「验收口径语义」{req} 的「{column}」缺失、为占位或不可判定（当前：{value}）；必须填写可验证的判定口径。",
+  "clar.acceptanceMissingReq":
+    "{label}「验收口径语义」缺少需求 {req} 的判定口径（判定入口/边界条件/反证条件/阈值归属）。",
+  "clar.reqBadId": "功能需求 ID 非法：{id}，期望 REQ-001。",
+  "clar.reqMissingAcceptance": "功能需求 {id} 缺少验收标准。",
+  "clar.reqMissingDescription": "功能需求 {id} 缺少功能描述。",
+  "clar.reqNone": "至少需要一条功能需求。",
+  "clar.outOfScopeEmpty": "范围外必须明确列出本次不做的内容，不能写“无”或留空。",
+  "clar.techStackDenied":
+    "澄清阶段不得自行替需求提出人决定技术栈；技术栈应记录在 §技术栈与运行环境（需求提出人确认）。命中：“{term}”。",
+  "clar.techStackMissing": "未记录需求提出人确认的技术栈；请先向需求提出人补问并记录后再进入设计。",
+  "clar.techStackUnconfirmed":
+    "技术栈小节存在，但没有「确认」记录（确认人/确认时间）；请先向需求提出人补问再进入设计。",
+
+  // ---------------------------------------------------------------- feasibility
+  "feas.badVerdict": "可行性结论必须是“可行 / 有条件可行 / 不可行”之一。",
+  "feas.conditionalNoConditions": "有条件可行必须列出前置条件。",
+
+  // ---------------------------------------------------------------- design / build toolchain
+  "dsgn.buildToolchainMissing":
+    "{label}缺少「{sectionLabel}」章节：须写清自研源码与可重建依赖/工具链缓存边界、依赖锁文件/git 依赖固定/工具链固定版本文件、仓库根构建脚本目录与缓存清理命令、构建阶段与运行时网络边界、忽略规则与构建/开发文档更新（IMP-0045）。",
+  "dsgn.buildToolchainEmpty":
+    "{label}「{sectionLabel}」章节为空或只有占位内容：必须填写五个要素——源码/缓存边界、版本锁定、构建脚本目录与清理命令、网络边界、忽略规则与文档更新（IMP-0045）。",
+  "dsgn.buildToolchainElement": "{label}「{sectionLabel}」缺少关键要素：{element}。",
+
+  // ---------------------------------------------------------------- UI design
+  "ui.missingDiagram":
+    "{label}缺少低保真界面示意图或页面流向图：界面类需求必须提供可验证的图代码块（mermaid/ASCII）或图片引用（如 ```mermaid / ~~~text / ![示意图](path)）。",
+  "ui.missingElementTable":
+    "{label}缺少界面元素清单表格：列必须包含 元素ID | 区域 | 必需元素 | 状态 | 操作路径 | 目标视口。",
+  "ui.elementTableColumn": "{label}界面元素清单表格缺少列：{header}",
+  "ui.elementBadId": "{label}界面元素清单的元素ID非法：「{id}」，期望 UI-001。",
+  "ui.elementDuplicateId": "{label}界面元素清单的元素ID重复：{id}。",
+  "ui.elementMissingField": "{label}界面元素 {id} 缺少「{column}」。",
+  "ui.elementBadViewport":
+    "{label}界面元素 {id} 的「目标视口」必须给出明确尺寸（如 1280x800），当前：「{viewport}」。",
+  "ui.elementNone": "{label}界面元素清单没有任何 UI-NNN 元素行。",
+  "ui.noDeclarationClarification":
+    "未显式声明「界面类需求：是/否」，已按功能需求/功能原型中的界面关键词判定为界面类需求；建议在澄清件显式声明。",
+  "ui.noDeclarationSimple":
+    "未显式声明「界面类需求：是/否」，已按功能需求/功能原型中的界面关键词判定为界面类需求；建议在 §1.1 显式声明。",
+  "ui.layoutMissingSection":
+    "{label}缺少详细线框图/布局图与交互流程状态矩阵章节（如「界面线框、布局与状态矩阵」）。",
+  "ui.layoutMissingDiagram":
+    "{label}缺少详细线框图/布局图：界面类需求必须给出可验证的图代码块（mermaid/ASCII）或图片引用。",
+  "ui.layoutMissingKeyword":
+    "{label}线框/布局图缺少：{keyword}（区域位置与层级、固定尺寸或栅格、最小视口、滚动策略、颜色/字体规范、状态样式）。",
+  "ui.stateMissingTable":
+    "{label}缺少交互流程与状态矩阵表格：列必须包含 状态 | 触发 | 界面表现 | 操作 | 下一状态。",
+  "ui.stateTableColumn": "{label}状态矩阵表缺少列：{header}",
+  "ui.stateMissingState": "{label}状态矩阵存在缺少「状态」的行。",
+  "ui.stateMissingValue": "{label}状态矩阵「{state}」缺少可判定的「{column}」。",
+  "ui.stateNoRows": "{label}状态矩阵没有数据行。",
+  "ui.mappingMissingTable":
+    "{label}缺少界面元素映射表：列为 元素ID | 区域/元素 | DOM选择器/CSS | 文件 | 接口字段/帧字段 | 状态，且每个界面元素必须分配稳定 UI-NNN。",
+  "ui.mappingTableColumn": "{label}界面元素映射表缺少列：{header}",
+  "ui.mappingBadId": "{label}界面元素映射表的元素ID非法：「{id}」，期望 UI-001。",
+  "ui.mappingDuplicateId": "{label}界面元素映射表的元素ID重复：{id}。",
+  "ui.mappingMissingFile":
+    "{label}界面元素映射表 {id} 缺少可识别的实现文件路径（相对路径，如 src/ui.js）。",
+  "ui.mappingMissingDom": "{label}界面元素映射表 {id} 缺少 DOM 选择器/CSS 映射。",
+  "ui.mappingMissingField":
+    "{label}界面元素映射表 {id} 缺少接口字段/帧字段映射（无字段写「无」）。",
+  "ui.mappingNoRows": "{label}界面元素映射表没有任何 UI-NNN 元素行。",
+  "ui.filesMissingTable":
+    "{label}缺少交付文件清单：列为 文件路径 | 职责 | 对应元素/区域（列出必须交付的真实前端/界面相对路径）。",
+  "ui.filesTableColumn": "{label}交付文件清单缺少列：{header}",
+  "ui.filesMissingPath":
+    "{label}交付文件清单存在缺少可识别相对文件路径的行：「{path}」。",
+  "ui.filesMissingResponsibility": "{label}交付文件清单 {paths} 缺少「职责」。",
+  "ui.filesMissingElements": "{label}交付文件清单 {paths} 缺少「对应元素/区域」。",
+  "ui.filesNoRows": "{label}交付文件清单没有任何文件行。",
+  "ui.mappingMissingElements":
+    "{label}界面元素映射表缺少界面元素清单中的元素：{ids}。界面元素清单中的每个 UI-NNN 都必须映射到 DOM/文件/接口字段/帧字段。",
+  "ui.fileListMissingElements":
+    "{label}交付文件清单没有覆盖界面元素清单中的元素：{ids}。请在「对应元素/区域」列引用对应 UI-NNN。",
+  "ui.mappingFileUnlisted":
+    "{label}界面元素映射表引用的实现文件未列入交付文件清单：{files}。",
+
+  // ---------------------------------------------------------------- tests
+  "test.coverageMissingEntries":
+    "设计条目覆盖矩阵缺少设计条目：{ids}。每条设计条目（REQ/FP/TP/MOD/IF/WB/DTC/字段/帧/UI）至少一个测试用例/证据，缺项阻断；不得只覆盖已实现部分。",
+  "test.coverageCountMismatch":
+    "设计条目覆盖计数不一致：注册表共 {total} 条，覆盖矩阵有效覆盖 {covered} 条（{missing} 条未覆盖）。",
+  "test.coverageNoTable":
+    "设计条目覆盖矩阵 缺少 Markdown 表格（设计条目 | 条目类型/来源 | 对应TC | 证据/断言）。",
+  "test.coverageColumn": "设计条目覆盖矩阵 表格缺少列：{header}",
+  "test.coverageRowNoId":
+    "设计条目覆盖矩阵 第 {row} 行缺少可识别的设计条目 ID（{entry}）。",
+  "test.coverageRowNoType": "设计条目覆盖矩阵 {ids} 缺少条目类型/来源。",
+  "test.coverageRowNoTc": "设计条目覆盖矩阵 {ids} 缺少对应 TC。",
+  "test.coverageRowUnknownTc": "设计条目覆盖矩阵 引用了不存在的测试用例 {tc}。",
+  "test.coverageRowNoAssertion": "设计条目覆盖矩阵 {ids} 缺少证据/断言。",
+  "test.coverageRowBadId": "设计条目覆盖矩阵 编号格式非法：{id}。",
+  "test.coverageRowOrphan": "设计条目覆盖矩阵 引用了不存在的设计条目 {id}（孤儿引用）。",
+  "test.existenceNoTable":
+    "存在性/负向测试 缺少 Markdown 表格（条目 | 预期 | 判定方式 | 对应TC）。",
+  "test.existenceColumn": "存在性/负向测试 表格缺少列：{header}",
+  "test.existenceRowNoId":
+    "存在性/负向测试 第 {row} 行缺少可识别的设计条目 ID（{entry}）。",
+  "test.existenceMissing":
+    "存在性/负向测试缺少条目：{ids}。设计存在但当前实现可能缺失的条目（文件/模块、路由/接口、资源、字段/帧字段、界面元素、点击响应等）必须设计存在性/负向测试；缺实现时测试必须失败。",
+  "test.contractMissing":
+    "契约接线矩阵缺少契约项：{ids}。每个接口/字段/帧字段/界面元素至少一行生产端→传输帧→消费端断言/证据，并对应已有 TC。",
+  "test.uncoveredNotAccepted":
+    "测试用例 {tc} 为未执行/未覆盖/未自动化，但未在「未覆盖/未自动化条目」中关联已由真人明确接受该项的升级记录（ESC-xxx 已 resolved 且 acceptedItems 含 {tc}）。不得只写进风险或转嫁验收人。",
+  "test.tpUncovered": "测试点 {tp} 没有被任何测试用例覆盖。",
+  "test.reqUncovered": "需求 {req} 没有被任何测试用例覆盖。",
+  "test.fpUncovered": "功能点 {fp} 没有被任何测试用例覆盖（直接引用 FP 或经 TP 覆盖）。",
+  "test.tcBadId": "测试用例 ID 非法：{id}，期望 TC-001。",
+  "test.tcDuplicateId": "测试用例 ID 重复：{id}。",
+  "test.tcMissingExpected": "测试用例 {id} 缺少预期结果。",
+  "test.tcNoLink": "测试用例 {id} 未关联 TP 或 REQ。",
+  "test.caseFailed": "用例 {tc} 结果为“{status}”，未通过。",
+  "test.reportMissingCase": "测试报告缺少用例 {tc} 的结果。",
+  "test.planActualMissingCase": "计划 vs 实际执行缺少用例 {tc} 的记录。",
+  "test.resultMismatch":
+    "用例 {tc} 在「用例结果」与「计划 vs 实际执行」中的结果不一致（{result} vs {actual}）。",
+  "test.planActualNoTable":
+    "计划 vs 实际执行 缺少 Markdown 表格（TC | 计划 | 实际结果 | 证据ID | 升级ID）。",
+  "test.conclusionNotPass": "最终结论必须是 PASS / 通过。",
+  "test.reportNoFingerprint": "测试报告缺少代码指纹。",
+  "test.planCleanupMissing":
+    "测试计划「进程清收与泄漏检查」缺少{keyword}的清理方式/无残留断言（IMP-0038/TS-20）。",
+  "test.planCleanupConclusion":
+    "测试计划「进程清收与泄漏检查」缺少清理方式或无残留断言（IMP-0038/TS-20）。",
+  "test.reportCleanupMissing":
+    "测试报告「进程清收与泄漏检查」缺少清理结果或无残留结论（IMP-0038/TS-20）。",
+  "test.nfrReportMissing": "NFR 验证结果缺少指标“{indicator}”。",
+  "test.nfrReportNoPass": "NFR 验证结果没有通过结论。",
+  "test.nfrPlanMissing": "NFR 指标“{indicator}”缺少验证方案。",
+  "test.planNoDifference":
+    "必须说明与开发视角用例的差异（标准模式 P2 用例 / 简易模式简易设计的 FP→TP），证明独立设计。",
+  "test.lifecycleGuardMissing":
+    "需求含连接/会话/异步生命周期：测试计划必须有覆盖迟到/重复/乱序事件与终态入口守卫的对应 TC（IMP-0044/TS-21）。",
+  "test.lifecycleNotApplicable":
+    "需求含连接/会话/异步生命周期，不能在「异步生命周期与终态守卫」中写「不适用」（IMP-0044/TS-21）。",
+  "test.riskNoEscalation":
+    "{label}包含未自动验证/人工走查/无法测量等风险条目但未关联已解决且明确接受的升级记录（ESC-xxx）：{line}。风险不得默认转嫁验收人；请先通过 req_escalate(action=\"resolve\", acceptedItems=[...]) 由真人明确接受该项。",
+  "test.riskNotAccepted":
+    "{label}关联的升级 {id} 未在 resolved 时通过 acceptedItems 明确接受该项：{line}。",
+  "test.escalationMissing": "{label} 引用的升级 {id} 不存在。",
+  "test.escalationUnresolved": "{label} 引用的升级 {id} 尚未由真人解决（当前 {status}）。",
+  "test.escalationNotAccepted":
+    "{label} 关联的升级 {id} 未在 resolved 时通过 acceptedItems 明确接受该项；请在 req_escalate(action=\"resolve\", acceptedItems=[...]) 中列出被接受的条目，否则不得放行：{item}",
+  "test.riskEscalationMissing": "{label}引用的升级 {id} 不存在。",
+  "test.riskEscalationUnresolved": "{label}引用的升级 {id} 尚未由真人解决（当前 {status}）。",
+
+  // ---------------------------------------------------------------- development / reconcile
+  "dev.noEvidenceId": "开发报告必须引用至少一个证据 ID（EV-001）。",
+  "dev.buildToolchainMissing": "缺少章节：8. 构建与工具链",
+  "dev.reconcileBadPath":
+    "设计声明的交付文件路径非法（必须是代码目录内的相对路径）：{path}（来源 {source}/{section}）。",
+  "dev.reconcileMissing":
+    "设计声明的必需交付文件在代码目录缺失：{path}（来源 {source}/{section}）。请实现并提交该文件；如确认不交付，须通过 req_escalate(action=\"resolve\", acceptedItems=[\"file:{path}\"]) 由真人明确接受，或走变更流程更新设计文件清单，否则不得推进。",
+  "dev.reconcileEmpty":
+    "设计声明的必需交付文件在代码目录为空（0 字节）：{path}（来源 {source}/{section}）。请实现并提交该文件；如确认不交付，须通过 req_escalate(action=\"resolve\", acceptedItems=[\"file:{path}\"]) 由真人明确接受，或走变更流程更新设计文件清单，否则不得推进。",
+  "dev.reconcileAccepted":
+    "设计声明的交付文件 {path} {status}，已由真人升级记录明确接受（{acceptText}）。",
+  "dev.evidence": "验证证据缺失/过期/失败。",
+  "evid.command": "验证命令未配置或不可解析。",
+
+  // ---------------------------------------------------------------- config check
+  "cfg.unknownSlot": "未知验证命令槽位「{name}」；允许：{allowed}。",
+  "cfg.empty": "验证命令「{name}」为空，无法解析执行。",
+  "cfg.controlChars": "验证命令「{name}」包含换行或控制字符，必须是单条可解析命令。",
+  "cfg.shellOperator": "验证命令「{name}」以 shell 操作符开头，无法解析可执行命令。",
+  "cfg.unbalancedQuotes": "验证命令「{name}」引号不配对，无法解析执行。",
+  "cfg.noExecutableName": "验证命令「{name}」缺少可执行命令名。",
+  "cfg.shellExpansion": "验证命令「{name}」的可执行命令名包含未解析的 shell 展开：{head}。",
+  "cfg.executableMissing":
+    "验证命令「{name}」可执行工具不存在或不可解析：{head}（请确认已在 PATH 中或改用可执行路径）。",
+  "cfg.noCommands": "没有配置任何验证命令；请由主控调用 req_config(commands={...})。",
+  "cfg.missingRequired": "缺少必需验证命令槽位：{name}。请由主控调用 req_config 配置。",
+
+  // ---------------------------------------------------------------- git / review scope
+  "git.deliverables":
+    "git 交付产物不合规：{where}禁止入库的{categoryLabel} {file}（{label}；规则 {rule}）。请执行 git rm --cached {file}（保留本地文件）并提交移除；过程/结果产物不得进入 git 历史，已进入历史的部分不自动改写，需人工裁决。",
+  "git.scopeCreep":
+    "代码评审范围蔓延：产品源码改动 {file} 未在设计的交付文件清单中声明（已声明 {declared} 个文件）。请移除该改动、补齐设计（走变更流程/重新设计），或由真人 req_escalate(action=\"resolve\", acceptedItems=[\"scope:{file}\"]) 明确接受。",
+  "git.scopeCreepAccepted":
+    "代码评审范围蔓延已由真人接受：{file} 不在设计交付文件清单中（acceptedItems scope:{file}）。",
+  "git.scopeUnresolved": "无法解析评审范围：{error}",
+
+  // ---------------------------------------------------------------- smoke
+  "smoke.protocol": "smoke 日志协议不合格：{detail}",
+  "smoke.missingHttp":
+    "缺少页面 GET 断言标记 SMOKE_HTTP_OK（格式：SMOKE_HTTP_OK url=<url> status=200 mime=<mime>）。",
+  "smoke.httpStatus": "SMOKE_HTTP_OK 页面断言状态不是 200：{line}",
+  "smoke.httpMime": "SMOKE_HTTP_OK 页面断言缺少 MIME：{line}",
+  "smoke.missingSummary":
+    "缺少静态资源汇总标记 SMOKE_ASSETS_OK（格式：SMOKE_ASSETS_OK count=<资源数>）。",
+  "smoke.missingAssetDetail":
+    "未输出任何静态资源断言明细 SMOKE_ASSET_OK（页面引用的每个静态资源都须断言 HTTP 状态/MIME/非空）。",
+  "smoke.assetStatus": "SMOKE_ASSET_OK 资源断言状态不是 200：{line}",
+  "smoke.assetMime": "SMOKE_ASSET_OK 资源断言缺少 MIME：{line}",
+  "smoke.assetBytes":
+    "SMOKE_ASSET_OK 资源断言缺少非空字节数 bytes=<n>（n>0）：{line}",
+  "smoke.summaryMissingCount": "SMOKE_ASSETS_OK 缺少 count=<n>：{line}",
+  "smoke.summaryCountMismatch":
+    "SMOKE_ASSETS_OK count={count} 与 SMOKE_ASSET_OK 明细行数 {lines} 不一致（必须逐个断言页面引用的全部静态资源）。",
+  "smoke.browserViewport":
+    "SMOKE_BROWSER_OK 必须按 1280x800 视口渲染（viewport=1280x800）：{line}",
+  "smoke.browserInteraction":
+    "SMOKE_BROWSER_OK 必须至少驱动一次关键交互并写明 interaction=<动作>：{line}",
+  "smoke.browserNotAccepted":
+    "{base}：缺少无头浏览器渲染/关键交互证据（SMOKE_BROWSER_OK viewport=1280x800 interaction=<动作>）；环境无浏览器时须由真人通过 req_escalate(action=\"resolve\", acceptedItems=[\"smoke:browser\"]) 明确接受真实渲染风险。",
+  "smoke.evidenceMissing":
+    "{base}：缺少 smoke 证据。请由主控用 req_config(commands={smoke:\"...\"}) 配置界面冒烟命令（package.json 的 test:smoke/smoke 会自动探测），再调用 req_verify(names=[\"smoke\"]) 产出当前代码指纹下 exit=0 的证据。",
+  "smoke.evidenceFailed":
+    "{base}：smoke 证据 {id} 退出码为 {exitCode}；修复页面/资源/交互后重新运行 req_verify(names=[\"smoke\"])。",
+  "smoke.evidenceStale":
+    "{base}：smoke 证据 {id} 不是针对当前代码指纹；请提交后重新运行 req_verify(names=[\"smoke\"])。",
+  "smoke.fingerprintError": "{base}：无法计算代码指纹：{error}",
+  "smoke.logUnreadable": "{base}：smoke 证据 {id} 的日志不可读（{path}）。",
+  "smoke.logInvalid": "{base}：smoke 证据 {id} 日志不合格——{error}",
+};

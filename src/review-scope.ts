@@ -13,6 +13,7 @@
  * and build-script changes still invalidate verification evidence.
  */
 import type { RequirementState } from "./types.js";
+import { issue, type ValidationIssue } from "./issues.js";
 import type { DeliverableClassification } from "./deliverables.js";
 import { classifyDeliverable } from "./deliverables.js";
 import { buildDesignRegistry } from "./design-registry.js";
@@ -186,33 +187,42 @@ function acceptsScopePath(state: RequirementState, file: string): boolean {
 export function reviewScopeBlockers(state: RequirementState): {
   blockers: string[];
   warnings: string[];
+  issues?: ValidationIssue[];
 } {
-  if (state.stage !== "code_review" && state.stage !== "test_code_review") {
+  // `test_code_review` deliberately does NOT run the scope-creep (unlisted product source) check:
+  // that review inspects only test sources, while the product-source diff is listed separately for
+  // TR-03. Every other stage returns empty as well.
+  if (state.stage !== "code_review") {
     return { blockers: [], warnings: [] };
   }
-  if (state.stage !== "code_review") return { blockers: [], warnings: [] };
   let scope: ReviewScope;
   try {
     scope = reviewScopeForState(state, "code_review");
   } catch (error) {
+    const value = issue("ERR-GIT-004", { error: (error as Error).message }, "review-scope");
     return {
-      blockers: [`无法解析评审范围：${(error as Error).message}`],
+      blockers: [value.message],
       warnings: [],
+      issues: [value],
     };
   }
   const blockers: string[] = [];
   const warnings: string[] = [];
+  const issues: ValidationIssue[] = [];
   for (const file of scope.unlisted) {
     if (acceptsScopePath(state, file)) {
-      warnings.push(
-        `代码评审范围蔓延已由真人接受：${file} 不在设计交付文件清单中（acceptedItems scope:${file}）。`,
-      );
+      const value = issue("ERR-GIT-003", { file }, "review-scope");
+      issues.push(value);
+      warnings.push(value.message);
       continue;
     }
-    blockers.push(
-      `代码评审范围蔓延：产品源码改动 ${file} 未在设计的交付文件清单中声明（已声明 ${scope.declaredFiles.length} 个文件）。` +
-        `请移除该改动、补齐设计（走变更流程/重新设计），或由真人 req_escalate(action="resolve", acceptedItems=["scope:${file}"]) 明确接受。`,
+    const value = issue(
+      "ERR-GIT-002",
+      { file, declared: scope.declaredFiles.length },
+      "review-scope",
     );
+    issues.push(value);
+    blockers.push(value.message);
   }
-  return { blockers, warnings };
+  return issues.length > 0 ? { blockers, warnings, issues } : { blockers, warnings };
 }

@@ -3,8 +3,8 @@
 // The patch is checked in, so a plain install needs no build step; run this script after editing
 // `roles.js` to keep the agent presets and the code in sync:
 //
-//   node scripts/gen-patch.mjs
-import { writeFileSync } from 'node:fs'
+//   node scripts/gen-patch.mjs [--check]
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DELEGABLE_PRESETS, ROLES } from '../roles.js'
@@ -224,5 +224,16 @@ for (const entry of ROLES) {
   for (const row of rows) lines.push(...renderRow(row, 10))
 }
 
-writeFileSync(path.join(ROOT, 'cordis.patch.yml'), `${lines.join('\n')}\n`, 'utf8')
-console.log(`wrote cordis.patch.yml (${ROLES.length} presets)`)
+const target = path.join(ROOT, 'cordis.patch.yml')
+const content = `${lines.join('\n')}\n`
+if (process.argv.includes('--check')) {
+  const current = existsSync(target) ? readFileSync(target, 'utf8') : ''
+  if (current !== content) {
+    console.error('cordis.patch.yml 漂移：与 roles.js 生成结果不一致。请运行 node scripts/gen-patch.mjs 并提交。')
+    process.exit(1)
+  }
+  console.log(`cordis.patch.yml is up to date (${ROLES.length} presets)`)
+} else {
+  writeFileSync(target, content, 'utf8')
+  console.log(`wrote cordis.patch.yml (${ROLES.length} presets)`)
+}
