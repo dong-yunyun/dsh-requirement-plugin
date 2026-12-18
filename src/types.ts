@@ -406,6 +406,13 @@ export interface ReviewSubmission {
   artifactHash: string;
   codeFingerprint?: string;
   testCodeFingerprint?: string;
+  /** TODO 60/I4: review-scope hash at approval time (code_review=product scope, test_code_review=test scope). */
+  scopeHash?: string;
+  /** Approval-time commit/branch context for audit. */
+  approvedHead?: string;
+  reviewRoundKind?: "initial" | "post-approval-scoped" | "post-approval-full";
+  /** Files in the delta of a post-approval re-review (server-computed). */
+  deltaFiles?: string[];
   feasibilityConfirmed?: boolean;
   findingIds: string[];
   /** Non-blocking observations raised with this submission (IMP-0036). */
@@ -791,6 +798,45 @@ export interface Evidence {
   beforeDirty?: boolean;
   afterDirty?: boolean;
   stable?: boolean;
+  /** TODO 86/M5: workspace mutation classification observed around the command. */
+  workspaceMutation?: {
+    files: string[];
+    source: string[];
+    snapshot: string[];
+    generated: string[];
+    sourceChanged: boolean;
+    snapshotChanged: boolean;
+    generatedChanged: boolean;
+    classification: "none" | "generated" | "snapshot" | "source" | "mixed";
+    headChanged: boolean;
+    branchChanged: boolean;
+  };
+  /** TODO 92: evidence produced outside the sandbox (human-attested) and imported by lead. */
+  source?: string;
+  external?: {
+    trust: "human-attested";
+    requestId: string;
+    protocolVersion: string;
+    behaviorFingerprint: string;
+    operator?: string;
+    importedAt: string;
+    sourceHash: string;
+    environment?: Record<string, string>;
+    warnings?: string[];
+  };
+  /** TODO 87/M6: structured runtime contract results parsed from the command output. */
+  contractResults?: Array<{
+    contractId: string;
+    tcIds: string[];
+    result: "pass" | "fail";
+    producer?: { file?: string; symbol?: string; entry?: string; verified: boolean; tcId?: string };
+    carrier?: { kind?: string; file?: string; field?: string; selector?: string; verified: boolean; tcId?: string };
+    consumer?: { file?: string; symbol?: string; selector?: string; verified: boolean; tcId?: string };
+    carrierKind?: string;
+    negative?: Array<{ case: string; tcId: string; result: "pass" | "fail" }>;
+    codeFingerprint?: string;
+    designRevision?: string;
+  }>;
   smoke?: SmokeEvidenceSummary;
   /** Layered regression scope; absent on legacy evidence (inferred from `kind`). */
   scope?: VerifyScope;
@@ -1053,6 +1099,18 @@ export interface RequirementConfig {
   aggregates?: Record<string, { includes: Array<"build" | "unit">; proof: "structured" }>;
   /** Presentation detail of NFR risk-domain guidance only (`full` default); never relaxes gates. */
   nfrGuidance?: "full" | "compact";
+  /** TODO 92: smoke refresh handoff settings (validated before write). */
+  smokeSettings?: {
+    url?: string;
+    port?: number;
+    startCommand?: string;
+    stopCommand?: string;
+    readyTimeoutMs?: number;
+    env?: Record<string, string>;
+    browserPath?: string;
+    browserChannel?: string;
+    interaction?: string;
+  };
 }
 
 /** Baseline-deferred target declaration (TODO 94 §3.4). */
@@ -1450,6 +1508,21 @@ export interface RequirementState {
   reviews: ReviewCycle[];
   /** Latest review-input delivery per (stage, reviewer); absent until a reviewer fetches material. */
   reviewInputs?: ReviewInputDelivery[];
+  /** TODO 24 / OPT-06: recent reviewer scoped-query audit entries (last 200, redacted + truncated). */
+  reviewQueries?: Array<{
+    at: string;
+    stage: Stage;
+    reviewer: Role;
+    path: string;
+    pathLength?: number;
+    startLine?: number;
+    endLine?: number;
+    search?: string;
+    searchLength?: number;
+    resultLines: number;
+    denied: boolean;
+    reason?: string;
+  }>;
   defects: Defect[];
   evidence: Evidence[];
   changes: ChangeRequest[];
@@ -1502,6 +1575,28 @@ export interface RequirementState {
   evidencePolicy?: { mode: "legacy" | "v2"; effectiveAt?: string; authorizedBy?: string; escalationId?: string };
   /** Design/implementation binding mode (TODO 83); new requirements are `enforced`. */
   designConsistencyMode?: "legacy" | "enforced";
+  /** TODO 87/M6: require runtime contract results (REQ_CONTRACT_RESULT) for every contract node. */
+  contractRuntimeMode?: "legacy" | "enforced";
+  /** TODO 85/M4: require captured HTML asset recomputation + per-UI-element assertions (new UI reqs). */
+  smokeUiMode?: "legacy" | "enforced";
+  /** TODO 84/M2/M8: content-level reconciliation + implementation matrix enforcement. */
+  implementationMatrixMode?: "legacy" | "enforced";
+  /** TODO 84/M8: structured implementation deviations approved by the code-review reviewer. */
+  designDeviations?: Array<{
+    designItem: string;
+    actual?: string;
+    replacement?: string;
+    reason?: string;
+    approved?: boolean;
+    reviewer?: string;
+    approvedAt?: string;
+  }>;
+  /** TODO 92: external true-render evidence refresh requests / capability gaps / capability probe. */
+  externalEvidenceRequests?: import("./external-evidence.js").EvidenceRefreshRequest[];
+  evidenceGaps?: import("./external-evidence.js").EvidenceGapDraft[];
+  capabilities?: import("./capabilities.js").CapabilityReport;
+  /** TODO 92: smoke settings (url/port/startCommand/browserPath/...). */
+  /** stored under config.smokeSettings */
   designRevisions?: DesignRevision[];
   activeDesignRevision?: string;
   implementationInputs?: ImplementationInput[];

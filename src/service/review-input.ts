@@ -34,6 +34,7 @@ import { assertRole, isArtifactInScope, reviewerBaseline } from "./common.js";
 import type { ReviewScope, ReviewScopeStage } from "../review-scope.js";
 import { reviewScopeForState } from "../review-scope.js";
 import { redactSecrets } from "../redact.js";
+import { buildReviewNavigation, renderReviewNavigation } from "../review-navigation.js";
 import { effectiveAcceptedKeys } from "../escalation-match.js";
 import { readEvidenceLog } from "../archive.js";
 import {
@@ -778,6 +779,14 @@ export function buildReviewMaterial(
       "",
     ].join("\n"),
   );
+
+  // TODO 24 / OPT-06: deterministic review navigation (locator only, never a substitute).
+  try {
+    const nav = buildReviewNavigation(state, stage, reviewer);
+    blocks.push(renderReviewNavigation(nav));
+  } catch (error) {
+    blocks.push(`## 审阅导航（自动生成）\n\n- 导航生成降级：${(error as Error).message}`);
+  }
 
   const packetInfo = packetSection(state);
   if (packetInfo) blocks.push(packetInfo);

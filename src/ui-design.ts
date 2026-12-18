@@ -61,12 +61,36 @@ function functionalSectionsText(markdown: string): string {
  *     out-of-scope and candidate-capability chapters are never scanned, so "不做 GUI/界面" in the
  *     scope section cannot turn a non-UI requirement into a UI one.
  */
+export const UI_SECTION_NAMES = [
+  "界面示意",
+  "界面元素清单",
+  "界面元素映射表",
+  "界面需求",
+  "线框图",
+  "页面流向图",
+  "低保真",
+];
+
 export function isUiRequirement(markdown: string): boolean {
   const declaration = uiRequirementDeclaration(markdown);
   if (declaration === "yes") return true;
   if (declaration === "no") return false;
-  if (/\bUI-\d{3}\b/.test(markdown)) return true;
-  if (/(界面示意|界面元素清单|界面元素映射表|线框图|页面流向图|低保真)/.test(markdown)) return true;
+  // TODO 38 (E9): only structured UI declarations count — declared element-id rows in the UI
+  // element/mapping tables, UI section headings, or UI keywords inside the functional chapters.
+  // A `UI-NNN` mentioned in prose / an out-of-scope example no longer triggers the UI gate.
+  const declaredElements = [...clarificationUiElementIds(markdown)];
+  for (const row of uiMappingRows(markdown)) {
+    if (/^UI-\d{3}$/.test(row.id)) declaredElements.push(row.id);
+  }
+  if (declaredElements.length > 0) return true;
+  // A declared element id inside the functional/prototype chapters is structured enough; the
+  // scope-out / candidate chapters are never scanned (TODO 38).
+  if (/\bUI-\d{3}\b/.test(functionalSectionsText(markdown))) return true;
+  const uiSections = sectionNodesMatching(markdown, UI_SECTION_NAMES).filter((section) => {
+    const body = section.body.trim();
+    return body.length > 0 && !/^(不适用|非界面类需求|无[:：。]?)/.test(body);
+  });
+  if (uiSections.length > 0) return true;
   return UI_KEYWORD_PATTERN.test(functionalSectionsText(markdown));
 }
 
@@ -122,7 +146,18 @@ export interface UiMappingRow {
   pathIssues?: ReturnType<typeof parsePathCell>["issues"];
   dom: string;
   fields: string;
+  /** TODO 85/M4: declared states (`状态` column split by `/、,`), actions and counterexamples. */
+  states: string[];
+  actions: string[];
+  counterexamples: string[];
   raw: Record<string, string>;
+}
+
+function splitCellList(value: string): string[] {
+  return value
+    .split(/[\/、,，;；]+/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
 }
 
 function directoryColumnOf(row: Record<string, string>): string {
@@ -148,6 +183,8 @@ export function uiMappingRows(markdown: string): UiMappingRow[] {
         directory: directoryColumnOf(row),
         mode: getSectionMode(),
       });
+      const actionCell = tableCell(row, "关键操作") || tableCell(row, "操作") || "";
+      const counterCell = tableCell(row, "反例") || "";
       return {
         id: tableCell(row, "元素ID").trim(),
         fileCell,
@@ -158,6 +195,9 @@ export function uiMappingRows(markdown: string): UiMappingRow[] {
         pathIssues: parsed.issues,
         dom: tableCell(row, "DOM") || tableCell(row, "选择器") || tableCell(row, "CSS"),
         fields: tableCell(row, "接口字段") || tableCell(row, "帧字段") || tableCell(row, "字段"),
+        states: splitCellList(tableCell(row, "状态") || tableCell(row, "状态矩阵") || ""),
+        actions: splitCellList(actionCell),
+        counterexamples: counterCell.trim() ? [counterCell.trim()] : [],
         raw: row,
       };
     }),

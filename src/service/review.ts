@@ -45,8 +45,11 @@ import {
 import { syncDeferredBaseline } from "../baseline-policy.js";
 import {
   codeFingerprint,
+  head,
   testCodeFingerprint,
+  isGitRepo,
 } from "../git.js";
+import { reviewScopeHash } from "../review-scope.js";
 import { syncRequirementDocs } from "../docsync.js";
 import {
   assertLeadSession,
@@ -288,6 +291,8 @@ export async function reviewSubmit(
     decision: ReviewDecision;
     summary: string;
     feasibilityConfirmed?: boolean;
+    /** TODO 60/I4: post-approval re-review marker (records reviewRoundKind="post-approval-full"). */
+    reReview?: boolean;
     checklist?: Array<{
       id: string;
       item?: string;
@@ -693,6 +698,19 @@ export async function reviewSubmit(
         input.stage === "test_code_review" && current.baseCommit
           ? testCodeFingerprint(current.codeDir, current.baseCommit)
           : undefined;
+      // TODO 60/I4: record the review-scope hash at approval time so later stages can detect drift.
+      let scopeHash: string | undefined;
+      if (
+        (input.stage === "code_review" || input.stage === "test_code_review") &&
+        current.baseCommit
+      ) {
+        try {
+          scopeHash = reviewScopeHash(current, input.stage);
+        } catch {
+          scopeHash = undefined;
+        }
+      }
+      const approvedHead = isGitRepo(current.codeDir) ? head(current.codeDir) : undefined;
       review.submissions.push({
         reviewer,
         decision: input.decision,
@@ -701,6 +719,9 @@ export async function reviewSubmit(
         artifactHash: currentHash,
         codeFingerprint: code,
         testCodeFingerprint: testCode,
+        ...(scopeHash ? { scopeHash } : {}),
+        ...(approvedHead ? { approvedHead } : {}),
+        reviewRoundKind: input.reReview ? "post-approval-full" : "initial",
         feasibilityConfirmed: input.feasibilityConfirmed,
         findingIds: createdFindingIds,
         ...(createdObservationIds.length > 0

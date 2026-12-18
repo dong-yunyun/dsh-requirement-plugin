@@ -543,6 +543,32 @@ export async function escalateAction(
   );
 }
 
+/**
+ * TODO 40 (A4): derive the GA document's test conclusion from the structured test report result
+ * (all planned TCs effectively passed, no failed/unexecuted-unaccepted items, no open defects).
+ * Returns "见测试报告" when the report cannot be structurally proven.
+ */
+export function deriveTestConclusion(state: RequirementState, testReport: string): string {
+  if (!testReport.trim()) return "见测试报告";
+  const reportCheck = validateArtifact("test-report", testReport, state);
+  const finalVerdict = reportCheck.data?.finalVerdict as "pass" | "fail" | undefined;
+  const openDefects = state.defects.filter(
+    (defect) => defect.status !== "verified" && defect.status !== "rejected",
+  );
+  if (finalVerdict === "pass") {
+    return openDefects.length === 0 ? "通过" : "未通过（见测试报告）";
+  }
+  if (finalVerdict === "fail") return "未通过（见测试报告）";
+  // Legacy (non-enforced) report: only "通过" when the validator reports no errors, no open
+  // defects, and the 最终结论 line is a strict PASS/通过 enum.
+  if (reportCheck.errors.length > 0 || openDefects.length > 0) return "未通过（见测试报告）";
+  const conclusionLine = /##\s*最终结论[\s\S]*?\n([^\n#]+)/.exec(testReport)?.[1]?.trim() ?? "";
+  const parsed = parseStrictOutcome(conclusionLine.replace(/[*_`#]/g, ""), "final-conclusion");
+  if (parsed === "pass") return "通过";
+  if (parsed === "fail") return "未通过（见测试报告）";
+  return "见测试报告";
+}
+
 export async function deliverGa(
   controlDir: string,
   context: { agent: string; sessionID: string },
@@ -599,22 +625,9 @@ export async function deliverGa(
       const clarification = readArtifact(state.controlDir, state.id, "clarification") ?? "";
       const simpleDesign = readArtifact(state.controlDir, state.id, "simple-design") ?? "";
       const testReport = readArtifact(state.controlDir, state.id, "test-report") ?? "";
-      // Structured test conclusion (TODO 58/I1): never derive "通过" from a substring regex.
-      let testConclusion = "见测试报告";
-      if (testReport.trim()) {
-        const reportCheck = validateArtifact("test-report", testReport, state);
-        const finalVerdict = reportCheck.data?.finalVerdict as "pass" | "fail" | undefined;
-        if (finalVerdict === "pass") testConclusion = "通过";
-        else if (finalVerdict === "fail") testConclusion = "未通过（见测试报告）";
-        else {
-          const conclusionLine = /##\s*最终结论[\s\S]*?\n([^\n#]+)/.exec(testReport)?.[1]?.trim() ?? "";
-          const parsed = parseStrictOutcome(
-            conclusionLine.replace(/[*_`#]/g, ""),
-            "final-conclusion",
-          );
-          testConclusion = parsed === "pass" ? "通过" : parsed === "fail" ? "未通过（见测试报告）" : "见测试报告";
-        }
-      }
+      // Structured test conclusion (TODO 40/A4): derived from validateTestReport structured result
+      // and open defects — never from a whole-text `PASS|通过` regex.
+      const testConclusion = deriveTestConclusion(state, testReport);
       // TODO 57/59/83: GA is the final delivery gate; reuse the same evidence matrix + independent
       // verification + post-release closure checks.
       let slotCtx;

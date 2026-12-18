@@ -36,13 +36,15 @@
     "gen:spec": "node scripts/gen-spec.mjs",
     "gen:issue-docs": "node scripts/gen-issue-docs.mjs",
     "gen:protocols": "node scripts/gen-protocols.mjs",
+    "gen:rules": "node scripts/gen-rules-digest.mjs",
+    "check:rules": "node scripts/gen-rules-digest.mjs --check",
     "check:spec": "node scripts/gen-spec.mjs --check",
     "check:protocols": "node scripts/gen-protocols.mjs --check",
     "check:patch": "node scripts/gen-patch.mjs --check",
     "check:issue-docs": "node scripts/gen-issue-docs.mjs --check",
     "check:clean": "node scripts/check-clean-worktree.mjs",
     "test": "node --test \"test/*.test.mjs\"",
-    "check": "node scripts/build-lib.mjs && node scripts/gen-patch.mjs --check && node scripts/gen-spec.mjs --check && node scripts/gen-protocols.mjs --check && node scripts/gen-issue-docs.mjs --check && npm run typecheck && node --test \"test/*.test.mjs\""
+    "check": "node scripts/build-lib.mjs && node scripts/gen-patch.mjs --check && node scripts/gen-spec.mjs --check && node scripts/gen-protocols.mjs --check && node scripts/gen-issue-docs.mjs --check && node scripts/gen-rules-digest.mjs --check && npm run typecheck && node --test \"test/*.test.mjs\""
   },
   "dsh": {
     "bundle": {

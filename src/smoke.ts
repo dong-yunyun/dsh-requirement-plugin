@@ -27,6 +27,15 @@ import { sectionModeForState, withSectionMode } from "./section-matcher.js";
 import { PathError, resolveInside } from "./paths.js";
 import { readEvidenceLog } from "./archive.js";
 import { redactSecrets } from "./redact.js";
+import {
+  analyzeUiAssertions,
+  extractSmokeHtml,
+  normalizeSmokeUrl,
+  parseUiAssertionLine,
+  recomputeHtmlAssets,
+  type SmokeUiAssertion,
+} from "./smoke-html.js";
+import { uiMappingRows } from "./ui-design.js";
 
 export const SMOKE_BROWSER_ACCEPT_ITEM = "smoke:browser";
 
@@ -45,6 +54,15 @@ export interface SmokeLogAnalysis {
   errors: string[];
   /** Structured protocol violations (ERR-SMOKE-*), parallel to `errors`. */
   issues: ValidationIssue[];
+  /** TODO 85/M4: HTML recomputation and per-UI-element assertion summary. */
+  pageUrl?: string;
+  htmlHash?: string;
+  htmlBytes?: number;
+  assetsRecomputed?: string[];
+  assetsAsserted?: string[];
+  uiAssertions?: SmokeUiAssertion[];
+  viewport?: { width: number; height: number };
+  interactions?: string[];
 }
 
 interface SmokeRules {
@@ -214,10 +232,13 @@ export function analyzeSmokeLog(text: string): SmokeLogAnalysis {
       fixExample: validLines.summary,
     });
   }
-  if (assetLines.length === 0) {
+  // TODO 38 (E9): an inline-only page has no external assets and explicitly reports
+  // `SMOKE_ASSETS_OK count=0`; that is valid (the browser layer is still required by the gate).
+  const zeroSummary = summaryLines.some((line) => lineValue(line, "count") === "0");
+  if (assetLines.length === 0 && !zeroSummary) {
     add("ERR-SMOKE-014", undefined, {
       rule: missingRule() || "smoke.asset.missing",
-      expected: `至少一行 ${markers.asset}`,
+      expected: `至少一行 ${markers.asset}，或页面无外部资源时显式 ${markers.summary} count=0`,
       received: "(未找到)",
       fixExample: validLines.asset,
     });
@@ -298,8 +319,67 @@ export function analyzeSmokeLog(text: string): SmokeLogAnalysis {
     }
   }
 
+  // TODO 85/M4: HTML-captured asset recomputation (only when the log carries a captured page).
+  const pageUrl = lineValue(httpLines[0] ?? "", "url") || "/";
+  const htmlExtraction = extractSmokeHtml(text);
+  const assetsAsserted = assetLines
+    .map((line) => normalizeSmokeUrl(lineValue(line, "url"), pageUrl) ?? lineValue(line, "url"))
+    .filter(Boolean)
+    .sort();
+  let assetsRecomputed: string[] | undefined;
+  if (htmlExtraction.html !== undefined) {
+    for (const error of htmlExtraction.errors) {
+      errors.push(error);
+      sink.issues.push(
+        issue("ERR-SMOKE-034", { base: error }, "smoke 日志", { protocol: "smoke.log", protocolVersion: "1.0" }),
+      );
+    }
+    if (htmlExtraction.htmlHash && htmlExtraction.errors.length === 0) {
+      const recomputed = recomputeHtmlAssets(htmlExtraction.html, pageUrl);
+      assetsRecomputed = recomputed;
+      const missing = recomputed.filter((url) => !assetsAsserted.includes(url));
+      if (missing.length > 0) {
+        const message = `[ERR-SMOKE-049] 捕获 HTML 引用的资源未在 SMOKE_ASSET_OK 中断言：${missing.join("、")}`;
+        errors.push(message);
+        sink.issues.push(
+          issue("ERR-SMOKE-034", { base: message }, "smoke 日志", { protocol: "smoke.log", protocolVersion: "1.0" }),
+        );
+      }
+      for (const line of summaryLines) {
+        const count = Number.parseInt(lineValue(line, "count"), 10);
+        if (Number.isFinite(count) && count !== recomputed.length) {
+          const message = `[ERR-SMOKE-049] SMOKE_ASSETS_OK count=${count} 与捕获 HTML 重算的应请求资源数 ${recomputed.length} 不一致。`;
+          errors.push(message);
+          sink.issues.push(
+            issue("ERR-SMOKE-034", { base: message }, "smoke 日志", { protocol: "smoke.log", protocolVersion: "1.0" }),
+          );
+        }
+      }
+    }
+  }
+
+  // TODO 85/M4: per-UI-element assertions (`SMOKE_UI_OK` / `SMOKE_UI_NEG`).
+  const uiAssertions: SmokeUiAssertion[] = [];
+  for (let index = 0; index < output.length; index += 1) {
+    const entry = output[index];
+    if (!/^\s*SMOKE_UI_(OK|NEG)\b/.test(entry.line)) continue;
+    const parsed = parseUiAssertionLine(entry.line, entry.lineNo);
+    if (parsed.error) {
+      errors.push(parsed.error);
+      sink.issues.push(
+        issue("ERR-SMOKE-034", { base: parsed.error }, locationOf(entry.line), { protocol: "smoke.log", protocolVersion: "1.0" }),
+      );
+    }
+    if (parsed.assertion) uiAssertions.push(parsed.assertion);
+  }
+
   const browserLines = lines.filter((line) => markerPattern(markers.browser).test(line));
   const viewportRe = viewportPattern();
+  const viewport = {
+    width: SMOKE_RULES.browser.viewport.width,
+    height: SMOKE_RULES.browser.viewport.height,
+  };
+  const interactions: string[] = [];
   let validBrowser = 0;
   for (const line of browserLines) {
     const viewportOk = viewportRe.test(line);
@@ -331,7 +411,27 @@ export function analyzeSmokeLog(text: string): SmokeLogAnalysis {
         },
       );
     }
-    if (viewportOk && interaction.length >= (SMOKE_RULES.browser.interactionMinChars ?? 2)) validBrowser += 1;
+    if (viewportOk && interaction.length >= (SMOKE_RULES.browser.interactionMinChars ?? 2)) {
+      validBrowser += 1;
+      interactions.push(interaction);
+    }
+  }
+  // UI assertions must cover the browser interaction (not just an unrelated button click).
+  if (uiAssertions.length > 0) {
+    const passing = uiAssertions.filter((item) => item.result === "ok");
+    for (const interaction of interactions) {
+      const norm = interaction.toLowerCase();
+      const matched = passing.some((item) => {
+        const action = item.action.toLowerCase();
+        const state = item.state.toLowerCase();
+        const selector = item.selector.toLowerCase();
+        return norm.includes(action) || norm.includes(state) || norm.includes(selector);
+      });
+      if (!matched) {
+        const message = `[ERR-SMOKE-050] SMOKE_BROWSER_OK interaction=${interaction} 未对应任何通过的 SMOKE_UI_OK 断言（不能只点无关按钮）。`;
+        errors.push(message);
+      }
+    }
   }
 
   return {
@@ -339,7 +439,52 @@ export function analyzeSmokeLog(text: string): SmokeLogAnalysis {
     hasBrowser: validBrowser > 0,
     errors,
     issues: sink.issues,
+    ...(pageUrl ? { pageUrl } : {}),
+    ...(htmlExtraction.htmlHash ? { htmlHash: htmlExtraction.htmlHash } : {}),
+    ...(htmlExtraction.htmlBytes !== undefined ? { htmlBytes: htmlExtraction.htmlBytes } : {}),
+    ...(assetsRecomputed ? { assetsRecomputed } : {}),
+    assetsAsserted,
+    ...(uiAssertions.length > 0 ? { uiAssertions } : {}),
+    viewport,
+    interactions,
   };
+}
+
+/**
+ * Extended analysis against the design's UI mapping rows and the requirement's strict mode.
+ * When `enforced` (state.smokeUiMode === "enforced" or the log carries M4 markers), captured HTML
+ * and per-UI assertions are mandatory; legacy requirements keep the old protocol.
+ */
+export function analyzeSmokeLogForDesign(
+  text: string,
+  options: { enforced?: boolean; uiRows?: Array<import("./ui-design.js").UiMappingRow> } = {},
+): SmokeLogAnalysis {
+  const base = analyzeSmokeLog(text);
+  const errors = [...base.errors];
+  const issues = [...base.issues];
+  const push = (message: string) => {
+    errors.push(message);
+    issues.push(issue("ERR-SMOKE-034", { base: message }, "smoke 日志", { protocol: "smoke.log", protocolVersion: "1.0" }));
+  };
+  const hasHtml = base.htmlHash !== undefined;
+  const hasUi = (base.uiAssertions?.length ?? 0) > 0;
+  if (options.enforced) {
+    if (!hasHtml && !/SMOKE_PAGE_HTML_BEGIN/.test(text)) {
+      push("[ERR-SMOKE-040] 需要捕获页面 HTML（SMOKE_PAGE_HTML_BEGIN/END）以重算应请求资源。");
+    }
+    const rows = (options.uiRows ?? []).filter((row) => /^UI-\d{3}$/.test(row.id));
+    if (rows.length > 0 && !hasUi) {
+      push(`[ERR-SMOKE-044] 需要逐 UI 元素断言（SMOKE_UI_OK/SMOKE_UI_NEG）；设计声明了：${rows.map((row) => row.id).join("、")}。`);
+    }
+  }
+  if (hasUi) {
+    const rows = options.uiRows ?? [];
+    if (rows.length > 0) {
+      const analysis = analyzeUiAssertions(base.uiAssertions ?? [], rows);
+      for (const error of analysis.errors) push(error);
+    }
+  }
+  return { ...base, ok: errors.length === 0, errors, issues };
 }
 
 /** Files that make a delivery a front-end / static-asset delivery. */
@@ -354,27 +499,8 @@ export function isFrontendAssetPath(file: string): boolean {
   return false;
 }
 
-function designRegistryForState(state: RequirementState) {
-  const mode = executionMode(state);
-  const sectionMode = sectionModeForState(state);
-  const build = () => {
-    if (mode === "simple") {
-      return buildDesignRegistry({
-        mode,
-        sectionMode,
-        simpleDesignMarkdown: readArtifact(state.controlDir, state.id, "simple-design") ?? "",
-      });
-    }
-    return buildDesignRegistry({
-      mode,
-      sectionMode,
-      clarificationMarkdown: readArtifact(state.controlDir, state.id, "clarification") ?? "",
-      p1Markdown: readArtifact(state.controlDir, state.id, "design-p1") ?? "",
-      p2Markdown: readArtifact(state.controlDir, state.id, "design-p2") ?? "",
-    });
-  };
-  return withSectionMode(sectionMode, build);
-}
+// TODO 27 / OPT-09: one registry implementation shared with reconcile.ts (was duplicated here).
+import { designRegistryForState } from "./reconcile.js";
 
 export interface SmokeRequirement {
   required: boolean;
@@ -472,7 +598,16 @@ export function smokeEvidenceIssues(state: RequirementState): ValidationIssue[] 
     add("ERR-SMOKE-034", { base, id: latest.id, path: latest.logPath });
     return sink.issues;
   }
-  const analysis = analyzeSmokeLog(log);
+  // TODO 85/M4: recompute HTML assets and compare per-UI assertions against the design mapping.
+  const designMarkdown =
+    executionMode(state) === "simple"
+      ? (readArtifact(state.controlDir, state.id, "simple-design") ?? "")
+      : (readArtifact(state.controlDir, state.id, "design-p2") ?? "");
+  const uiRows = withSectionMode(sectionModeForState(state), () => uiMappingRows(designMarkdown));
+  const enforcedUi =
+    state.smokeUiMode === "enforced" ||
+    /SMOKE_PAGE_HTML_BEGIN|SMOKE_UI_OK/.test(log);
+  const analysis = analyzeSmokeLogForDesign(log, { enforced: enforcedUi, uiRows });
   for (const error of analysis.errors) {
     add("ERR-SMOKE-035", { base, id: latest.id, error });
   }
@@ -482,7 +617,29 @@ export function smokeEvidenceIssues(state: RequirementState): ValidationIssue[] 
         escalation.status === "resolved" &&
         escalationAcceptsKey(escalation, SMOKE_BROWSER_ACCEPT_ITEM),
     );
-    if (!accepted) add("ERR-SMOKE-002", { base });
+    // TODO 92: external smoke-browser evidence imported by lead can supply the browser layer when
+    // its request is satisfied and the behavior fingerprint matches the current one.
+    const slotCtx = slotContextForState(state);
+    const externalBrowser = state.evidence.some((ev) => {
+      if (ev.baseline || ev.kind !== "smoke-browser" || ev.exitCode !== 0) return false;
+      if (ev.source !== "external-refresh") return false;
+      const request = (state.externalEvidenceRequests ?? []).find(
+        (item) => item.requestId === ev.external?.requestId,
+      );
+      if (!request || request.status !== "satisfied") return false;
+      if (state.changeFingerprintMode === "slots") {
+        if (!ev.fingerprints || ev.fingerprints.behavior !== slotCtx.current.behavior) return false;
+      } else if (latest && ev.fingerprint !== latest.fingerprint) {
+        return false;
+      }
+      try {
+        const log = readEvidenceLog(ev.logPath);
+        return analyzeSmokeLog(log).hasBrowser;
+      } catch {
+        return false;
+      }
+    });
+    if (!accepted && !externalBrowser) add("ERR-SMOKE-002", { base });
   }
   return sink.issues;
 }

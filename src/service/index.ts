@@ -25,6 +25,15 @@ export {
   ANALYSIS_STAGE,
   DEFAULT_PAGE_CHARS,
 } from "./review-input.js";
+export { reviewQuery, reviewQueryAllowedFiles, sanitizeQueryAudit } from "../review-query.js";
+export { evidenceImport } from "./external.js";
+export { detectCapabilities, capabilityDigest, renderDegradationTemplate } from "../capabilities.js";
+export {
+  syncEvidenceRefreshRequests,
+  renderRefreshRequestSection,
+  renderCapabilitiesSection,
+} from "../external-evidence.js";
+export { buildReviewNavigation, renderReviewNavigation } from "../review-navigation.js";
 export {
   changeAction,
   escalateAction,

@@ -18,6 +18,7 @@ import { issue, type ValidationIssue } from "./issues.js";
 import { PathError, resolveInside } from "./paths.js";
 import { sectionModeForState, withSectionMode } from "./section-matcher.js";
 import { expandGlob } from "./design-paths.js";
+import { currentGateContext } from "./gate-context-holder.js";
 
 /** Stages whose gate reconciles the design declaration against the code directory. */
 export const RECONCILE_STAGES: Stage[] = [
@@ -31,6 +32,14 @@ export const RECONCILE_STAGES: Stage[] = [
 
 /** Build the registry of the requirement's execution mode from the artifacts currently on disk. */
 export function designRegistryForState(state: RequirementState): DesignRegistry {
+  // TODO 27 / OPT-09: reuse the single-call gate memo when a gate context is active.
+  const active = currentGateContext();
+  if (active) return active.registry();
+  return buildRegistryForState(state);
+}
+
+/** Uncached registry build (used by the gate-context memo). */
+export function buildRegistryForState(state: RequirementState): DesignRegistry {
   const mode = executionMode(state);
   const sectionMode = sectionModeForState(state);
   if (mode === "simple") {

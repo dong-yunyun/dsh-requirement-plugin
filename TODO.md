@@ -355,7 +355,7 @@
 
 ### 24. OPT-06 评审材料导航与范围受限查询（P1，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 3B 波）。实现位置：`src/review-navigation.ts`（`buildReviewNavigation`/`renderReviewNavigation`：按目的分类的范围内变更文件、大 diff/删除测试/配置变更/缺测试/设计缺口热点、受影响设计条目、缺失测试、证据新鲜度、未决项；列表上限 20，确定性渲染）、`src/review-query.ts`（`reviewQuery`/`reviewQueryAllowedFiles`/`sanitizeQueryAudit`：仅当前阶段评审人、白名单文件+AGENTS.md+允许上游交付件、行范围/子串搜索、`resolveInside` 路径安全、越界 `ERR-SEC-003`、结果上限/截断 24KB、成功/拒绝脱敏限长留痕 events 与 `state.reviewQueries` 上限 200）、`src/service/review-input.ts`（材料在评审纪律后插入导航，失败降级为提示行）、`index.js`（`req_review_query` 工具，未新增 fs/search/shell 能力）、`src/service/index.ts` 导出；测试：`test/review-navigation-query.test.mjs`。剩余/注意：`reviewQueries` 仅保留最近 200 条；评审 preset 能力面保持原样（无文件/搜索/shell）；材料分页/哈希口径不变。
 - 问题/目标：评审人只能顺序翻整份分页材料，缺少改动分类、风险热点、受影响设计条目、缺测试/契约变更与证据新鲜度概览；也没有按文件/行/搜索的受限查看方式；设计 `src/review-navigation.ts` 在材料开头生成「审阅导航/摘要」，并新增只读受限查询工具 `req_review_query`（`src/review-query.ts`：仅当前阶段评审人，仅允许本阶段材料清单内文件/允许的上游交付件，path/行范围/搜索，失败封闭、结果上限、查询留痕到事件与 `state.reviewQueries`），评审 preset 能力隔离不变。
 - 设计：docs/2026-12-18-plugin-optimization-design.md#opt-06-评审材料导航与范围受限查询（§4.6 OPT-06 评审材料导航与范围受限查询）
 - 验收要点：
@@ -385,7 +385,7 @@
 
 ### 27. OPT-09 增量校验与缓存（P2，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 3B 波）。实现位置：`src/gate-context-holder.ts`（AsyncLocalStorage 单次门禁上下文）、`src/gate-context.ts`（`createGateContext`/`withContext`：registry、readArtifact、codeFingerprint、validation 单次 memo；`canAdvance` 外层建立上下文）、`src/gates.ts`（`canAdvance(state, options?)`/`canAdvanceWithContext`，requireArtifact/codeFingerprint 走 ctx）、`src/reconcile.ts`/`src/smoke.ts`（`designRegistryForState` 去除重复实现，合并到 reconcile 并经 ctx 复用）、`src/validation-cache.ts`（`validationInputsFor`/`validationCacheKey`/`cachedValidateArtifact`/`clearValidationCache`/`validationFactsFor`/`FACT_FIELDS_BY_KIND`/`ARTIFACT_UPSTREAMS`，缓存目录 `.requirements/<id>/cache/validation/`，损坏重算、原子写、200 文件 GC、默认关闭）、`scripts/gen-rules-digest.mjs` + `src/generated/validation-rules-digest.ts`（`--check`）、`index.js`（`CONFIG_DEFAULTS.validationCache=false`）；测试：`test/gate-context-cache.test.mjs`。剩余：`validateArtifact` 调用点（`artifactAction`/`gates`/`review` 等）尚未全部切到 `cachedValidateArtifact`（当前仅提供接口，持久缓存未启用）；未实现递归 Proxy 读取字段覆盖测试，改为白名单投影一致性+失效单元测试。
 - 问题/目标：每次门禁都全量重解析交付件、重复建设计注册表（`reconcile.ts`/`smoke.ts`/`review-scope.ts` 各建一次）、重复 spawn `git`；设计 `src/validation-cache.ts` 在 `<controlDir>/.requirements/<id>/cache/validation/` 按「交付件哈希 + 规则版本（`VALIDATION_RULES_VERSION` + schema + 错误码摘要）+ 上游交付件哈希 + 相关 state 事实白名单哈希」缓存确定性校验结果，损坏自动重算、并发原子写、保留上限；`src/gate-context.ts` 为单次 `canAdvance` 提供 memo（registry/git 指纹/readArtifact/validate 各至多一次）并去除重复 `designRegistryForState`；证据仍按代码指纹复用（统一选择辅助）。
 - 设计：docs/2026-12-18-plugin-optimization-design.md#opt-09-增量校验与缓存（§4.9 OPT-09 增量校验与缓存）
 - 验收要点：
@@ -540,7 +540,7 @@
 
 ### 38. 关键词触发收敛（P1，E9）
 
-- 状态：待修
+- 状态：已完成（2026-12-18，第 3B 波）。实现位置：`src/ui-design.ts`（`isUiRequirement` 仅看显式声明、功能/功能原型章节内的 UI-NNN、界面分类章节与结构化元素/映射表；范围外示例不触发；UI 映射行新增 `states`/`actions`/`counterexamples` 解析）、`src/smoke.ts`（显式 `SMOKE_ASSETS_OK count=0` 且无资源明细时合法，浏览器证据仍由门禁要求）、`src/validation.ts`（`riskLineRequiresAcceptance`：否定语境如「无需人工确认」「不存在未自动化项」不要求升级，含 ESC/接受项键的结构化风险行仍要求；`lifecycleSourceLines` 过滤「不涉及用户会话」等否定声明后再判生命周期）；测试：`test/keyword-trigger-convergence.test.mjs`。
 - 问题与定位：`src/ui-design.ts` 全文扫描 `UI-NNN`/界面章节词，范围外/示例可能误判；`src/smoke.ts` 要求至少一条静态资源明细，纯内联单文件页面误失败；`src/validation.ts` 风险关键词不识别否定语境（“无需人工确认”也要求升级）；连接/会话/异步关键词扫描全部上游正文（“不涉及用户会话”误触发 TC）。
 - 修复要求：UI 判定仅看显式声明、功能/UI 章节与声明过的元素 ID；允许显式 `SMOKE_ASSETS_OK count=0`（保留浏览器证据）；风险校验基于结构化风险表而非任意正文；生命周期由设计条目/显式声明确定；补否定语境/纯内联页面/范围外示例负例与正例。
 - 验收/测试：范围外示例不触发 UI 门禁；“无需人工确认”“不存在未自动化项”不要求升级（结构化风险表命中仍要求）；“不涉及用户会话”不强制终态守卫 TC；纯内联页面 `count=0` 通过（浏览器证据仍必填）；补测试。
@@ -556,7 +556,7 @@
 
 ### 40. GA 测试结论结构化推导（P1，A4）
 
-- 状态：待修
+- 状态：已完成（2026-12-18；第 3A 组已实现结构化推导，第 3B 波补充 `deriveTestConclusion` 导出与回归测试）。实现位置：`src/service/ga.ts`（`deriveTestConclusion(state, testReport)`：优先 `validateArtifact("test-report").data.finalVerdict`，结构化通过且无未关闭缺陷才写「通过」，失败写「未通过（见测试报告）」，legacy 仅在无校验错误/无未关闭缺陷且「最终结论」严格枚举 PASS/通过时写「通过」；不用全文正则）；测试：`test/wave3b-smoke-integrity.test.mjs`（未通过文本/否定文本/未关闭缺陷不写通过）。
 - 问题与定位：`src/service/ga.ts` 用 `/PASS|通过/.test(testReport)` 决定 GA 文档测试结论，“未通过/不通过/报告里的通过字样”都会误判为通过（A4）。
 - 修复要求：从结构化测试结果/测试报告校验器推导（全部计划 TC 通过、无失败/未执行未接受项、无未关闭缺陷才写通过），不能靠全文正则；补失败/否定文本/通过三组测试。
 - 验收/测试：测试失败报告写未通过；报告含“未通过/不通过”不误判；结构化全通过才写通过；补三组测试。
@@ -840,7 +840,7 @@
 
 ### 60. 评审后变更检测 staleReviewBlockers（P1，I4，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 3B 波）。实现位置：`src/review-staleness.ts`（`assessReviewStaleness`/`staleReviewBlockers`：取 code_review/test_code_review 最新 approved 提交的 `scopeHash`（旧用 codeFingerprint/testCodeFingerprint 兜底）与当前 `reviewScopeHash` 比较；按影响面分类 none/docs-only/low-risk-local-batch/scoped-diff-required/full-re-review-required——契约/共享状态文件变化、断言删除/弱化（含 skip/only/todo）、blocker/跨模块缺陷修复→full；major→scoped；minor local 且有 targeted 证据→low-risk-local-batch；其余→scoped；`ERR-REV-040/041`）、`src/types.ts`（ReviewSubmission 新增 `scopeHash`/`approvedHead`/`reviewRoundKind`/`deltaFiles`）、`src/service/review.ts`（批准时记录 `scopeHash`/`approvedHead`/`reviewRoundKind`，接受 `reReview` 标记）、`src/gates.ts`（testing/ga_analysis 调用 `staleReviewBlockers`）；测试：`test/wave3b-review.test.mjs`（评审后改源码阻断、仅改文档不阻断、删断言触发 full、无漂移放行）。剩余：后置重审的增量材料/delta diff（`req_review_input(reReview=true)`）与 `req_review_submit(reReview=true)` 的 scoped-diff 检查项聚焦未实现（当前后置重审需完整重审，接受 `reReview` 仅在提交时记录 reviewRoundKind）；低风险批次依赖 `changeBatches`（OPT-08 未落地，缺批次仅按有 targeted 证据判断）；test-report 按需独立评审（`testReportReviewRequired`/`testReportReviews`/`ERR-REV-042`）未实现。
 - 问题/目标：`src/gates.ts`（60-154、450-509）`reviewGate` 只在 code_review/test_code_review 当前阶段运行；进入 testing 后修改产品/测试代码，testing/GA 不重新检查此前批准是否仍匹配当前哈希，可在不重审的情况下走到 GA。
 - 修复要求：
   - 新增跨阶段 `staleReviewBlockers`：在 testing/ga_analysis/GA 检查 code_review/test_code_review 批准对应的评审哈希（检视范围与工作区/提交口径按第 33 项）是否仍等于当前哈希，过期阻断或按影响面处置。
@@ -1185,7 +1185,7 @@
 
 ### 84. 实现内容级对账、自动事实报告与实现矩阵（P1，M2/M3/M8，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 3B 波）。实现位置：`src/implementation-reconcile.ts`（`reconcileDesignContent`/`contentReconciliationBlockers`：MOD 文件/入口导出（listExports/resolveSymbol AST/启发式，不支持语言降级 file 并只标 unverified 不误报 missing）、IF 签名符号与参数数量/错误码分支、ERRBRANCH、UI 选择器、FIELD/FRAME 字段、STATE/TRANSITION；静态命中一律 unverified、缺失/部分 `ERR-IMPL-002/003`）、`src/dev-facts.ts`（`computeDevFacts` 由 git diff/state.evidence/指纹/矩阵生成；`compileDevReport` 写/替换 `REQ-AUTO dev-facts` 自动区；`validateDevReportFacts` 校验自动区一致 `ERR-IMPL-013`、EV 必须存在 `ERR-IMPL-012`、实际产品源码改动必须在作者映射中被说明 `ERR-IMPL-010`、产品源码不得入排除清单 `ERR-IMPL-011`、声明指纹/HEAD 一致 `ERR-IMPL-014`）、`src/implementation-matrix.ts`（`buildImplementationMatrix`/`implementationMatrixBlockers`/`renderImplementationMatrix`：设计条目×必须内容×实际文件/符号×diff 证据×TC/运行证据×状态；支持 no-code-change（须理由且 diff 不触及声明文件）与偏差 pending/approved；testing/GA 下 missing/partial/pending-runtime/deviation-pending 阻断 `ERR-IMPL-021/042/043`）、`src/gates.ts`（`implementationMatrixMode==="enforced"` 时接入内容对账+矩阵+dev-report 自动事实校验）；测试：`test/implementation-matrix.test.mjs`。剩余：默认仅 `state.implementationMatrixMode==="enforced"` 开启（未对所有新需求默认强制，避免破坏既有 654 基线夹具）；dev-report 的 compile 自动替换未接入 `req_artifact`/`validateArtifact` 提交流程（`validateDevReport` 本身未改）；`req_review_submit(implementationDeviations)` 批准接口与 `state.designDeviations` 写入/批准流程未实现；矩阵摘要未接入 `review-input.ts` 代码评审材料/testing 复核；NFR 行仅占位 pending-runtime。
 - 问题/目标：`reconcile.ts` 只检查文件存在/非空，无 MOD 导出符号、IF 签名/字段、UI 元素、状态迁移/错误分支内容断言；`validateDevReport` 只看章节存在与至少一个 EV 编号，不读变更文件清单/不比 changedFiles，EV-999/伪造指纹可过；架构与复用/AGENTS 全靠自述；缺设计条目×实际改动×测试证据的实现矩阵。
 - 修复要求：
   - M2 内容级对账：MOD 增加可选机器可读 `entry/export`，IF 用第 78 项完整签名与错误模型；对账检查 MOD 导出/IF 声明/UI 元素/状态迁移/错误分支实际存在，能 AST 时查符号，不能 AST 时要求真实入口/运行时证据（不得用 grep 字符串代替行为证明）。
@@ -1198,7 +1198,7 @@
 
 ### 85. UI smoke 资源重算与逐 UI 元素协议（P1，M4，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 3B 波）。实现位置：`src/smoke-html.ts`（`extractSmokeHtml` 解析 `SMOKE_PAGE_HTML_BEGIN/END` 与 sha256（`ERR-SMOKE-040/041`）、`recomputeHtmlAssets` 确定性重算 script/link/img/source/video/audio/iframe/srcset/内联 style url()/@import、`recomputeHtmlAssets` 与 `SMOKE_ASSET_OK` 比对/`SMOKE_ASSETS_OK count` 按重算数校验（`ERR-SMOKE-049`）、`parseUiAssertionLine` 解析 `SMOKE_UI_OK`/`SMOKE_UI_NEG`（`ERR-SMOKE-042/043`）、`analyzeUiAssertions` 与设计映射比对：每个 UI-NNN/选择器候选/状态/关键操作/反例（`ERR-SMOKE-044..048`））、`src/smoke.ts`（`analyzeSmokeLog` 合并 HTML/UI 校验与 `SMOKE_BROWSER_OK interaction` 必须对应一条通过 UI 断言（`ERR-SMOKE-050`）；`analyzeSmokeLogForDesign` 支持 enforced 下强制捕获 HTML 与逐 UI 断言；`smokeEvidenceIssues` 用设计 UI 映射执行并在日志含 M4 标记或 `state.smokeUiMode==="enforced"` 时启用强制）、`src/service/dev.ts`（smoke 证据写入 `Evidence.smoke` 摘要）、`src/types.ts`（`smokeUiMode`）；测试：`test/wave3b-smoke-integrity.test.mjs`。剩余：`spec/protocols/smoke.log.json` 未补充 M4 标记文法/示例（未重生成协议文档）；模板/检查项（P2-17/P2-19/CR-15/TS-18/TS-26）未新增；新 UI 需求默认强制 `smokeUiMode` 未启用（由标记或状态显式启用，保持旧夹具兼容）；`SMOKE_PAGE_HTML file=` 文件模式未实现。
 - 问题/目标：当前 smoke 只要求 GET 页面、若干资源明细、自报 count 与固定视口任意 interaction；漏掉页面某引用资源只要自报数一致就通过；无 UI-NNN/选择器/可见性/状态/关键操作逐项断言。
 - 修复要求：
   - 证据包含 `pageUrl/htmlHash/assets[]/viewport/interactions[]`；插件根据捕获 HTML 重新计算应请求资源并逐项核对（不只接受脚本自报数量），沿用 `SMOKE_HTTP_OK`/`SMOKE_ASSET_OK`/`SMOKE_ASSETS_OK`/`SMOKE_BROWSER_OK` 与第 38 项 `count=0`。
@@ -1211,7 +1211,7 @@
 
 ### 86. 验证命令 before/after 指纹与源码变化检测（P1，M5，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 3B 波）。实现位置：`src/evidence-integrity.ts`（`captureRunState`（fingerprint/HEAD/分支/工作区 changed）、`classifyWorkspaceMutation`/`isSnapshotFile`（snapshot 模式 `*.snap`/`__snapshots__/`/`snapshots/`/`fixtures/**/expected*`；source=behavior/test；generated=artifact；`sourceChanged/snapshotChanged/generatedChanged`/head/branch）、`buildCommandIntegrity`、`evidenceRunIntegrityBlocker`（`ERR-EVID-050` 源码/快照变化、`ERR-EVID-051` HEAD/分支变化，legacy 无字段兼容）、`unstableEvidenceBlockers`）、`src/service/dev.ts`（`executeCommandPlans` 每条命令前/后捕获并写入日志头与 `Evidence.{beforeFingerprint,afterFingerprint,beforeHead,afterHead,beforeDirty,afterDirty,stable,workspaceMutation}`）、`src/gates.ts`（`unstableEvidenceBlockers` 阻断）；测试：`test/wave3b-smoke-integrity.test.mjs`。剩余：`verify` 阶段仍沿用现有两阶段快照校验：命令期间源码变化时按既有 `ERR-EVID-005` 丢弃证据（未改为写入 `stable=false` 证据并提示复核）；未提供 `snapshotPaths` 操作者配置；未接入缺陷回归/全局验证预检的独立完整性复核。
 - 问题/目标：`runConfiguredCommands` 在命令结束后才计算 fingerprint，无 beforeFingerprint；代码生成器/测试脚本/构建修改产品源码时证据记录"修改后指纹"，测试实际在修改前代码上运行。
 - 修复要求：
   - 每条命令记录 before/after fingerprint、开始/结束 HEAD 与工作区状态；命令执行期间产品源码变化时该证据判为需复核或重新执行（不能直接视为当前有效）。
@@ -1223,7 +1223,7 @@
 
 ### 87. 契约生产—传输—消费运行时结果绑定（P1，M6，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 3B 波）。实现位置：`src/contract-runtime.ts`（`parseContractResults` 解析 `REQ_CONTRACT_RESULT {json}` 行（schemaVersion/字段/三端 verified 校验，畸形→`ERR-IMPL-030`）、`parseContractResultLines`、`buildStateDesignGraph`、`validateContractResult`（contractId 必须是 DesignGraph IF/FIELD/FRAME/UI/ERRBRANCH 节点；tcIds 非空且在测试计划/冻结 TC 中；producer/carrier/consumer verified=true 且文件/符号存在；carrierKind 枚举/FIELD·FRAME·UI 需 field/selector + carrier-missing & consumer-not-read 负例；IF 每个 ERRBRANCH 需负例结果；自报 codeFingerprint/designRevision 与当前一致→`ERR-IMPL-033`）、`contractRuntimeBlockers`（testing/ga_analysis 逐契约检查当前指纹通过结果，缺失→`ERR-IMPL-031`）、`src/service/dev.ts`（命令输出解析写入 `Evidence.contractResults`）、`src/gates.ts`（testing/ga_analysis 接入）；strict 模式由 `state.contractRuntimeMode==="enforced"` 或已有 contractResults 触发（legacy 默认不阻断）；测试：`test/wave3b-smoke-integrity.test.mjs`。剩余：契约结果文件协议（evidence 目录 JSON 文件读取函数已提供未接生成流程）、模板/检查项/协议 JSON 未更新、与 58/61/25/44–49 的 TDP 契约行协同未接线、未默认对新需求强制以避免基线夹具失败。
 - 问题/目标：契约"生产—传输—消费"仍是设计声明 + 测试计划 Markdown 行，缺少结构化执行结果证明字段真正由生产端产生、出现在传输帧并被消费端读取；L3 父子类型是前置。
 - 修复要求：
   - 每个契约项执行后输出标准结果：`contractId + producerEvidence + carrierEvidence + consumerEvidence + TC + codeFingerprint`（`CONTRACT_OK`），由适配器解析并映射到 TC（复用 OPT-07 适配器与第 47 项 TC 身份）。
@@ -1324,7 +1324,7 @@
 
 ### 92. 真实渲染证据刷新交接、环境能力探测与降级模板（P1，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 3B 波）。实现位置：`src/capabilities.ts`（`detectCapabilities` 只读存在性探测：配置 `smokeSettings.browserPath` → 环境变量 → Playwright 已安装/缓存路径（不 launch 不安装）→ PATH/平台常见位置；`tried/reason/source`、node/npm/npx/python 别名、`environmentHash`/`signature`、`capabilityDigest`、`renderDegradationTemplate`）、`src/external-evidence.ts`（`EvidenceRefreshRequest`/`EvidenceGapDraft` 类型、`syncEvidenceRefreshRequests` 幂等生成/刷新请求（`EVREQ-NNN`、行为指纹+协议版本过期规则、完整可复制 run/start/import 命令与环境变量、`missingConfig`）、配置/能力变化 supersede 重建、已满足/已接受风险转态、降级草稿只产草稿不自动 open/resolve、`applyImportedEvidence`/`buildImportedEvidence` 校验请求/协议/行为指纹并写 `source=external-refresh`、`trust=human-attested` Evidence 且不改行为指纹、`renderRefreshRequestSection`/`renderCapabilitiesSection`）、`src/service/external.ts`（`req_evidence_import` 仅 lead：external-inbox 路径安全/大小限制/拒绝事件）、`index.js`（`req_evidence_import` 工具注册）、`src/smoke.ts`（browser 层可由 satisfied 请求的外部 `smoke-browser` 证据补充）、`src/service/dev.ts`（`req_verify(names=["smoke"])` 后同步请求/草稿）、`src/types.ts`（Evidence.source/external、state.externalEvidenceRequests/evidenceGaps/capabilities/config.smokeSettings）、`src/service/index.ts` 导出；测试：`test/external-evidence.test.mjs`（能力探测三态、请求字段/命令/missingConfig/幂等/配置重建、降级草稿非自动接受、导入正反例与指纹不变、smoke-browser 分层）。剩余：`req_config(smokeSettings)` 校验与写入未实现；`req_dev_start`/`req_advance`/`req_brief`/`req_scaffold` 触发点未全部接入（仅 verify smoke 后同步）；`req_brief`/`req_status` 尚未追加交接/能力段渲染（渲染函数已提供）；测试计划 §14 界面验证分层与 `TS-29`、模板/检查项未实现；外部证据导入后的评审材料来源行展示未接。
 - 问题/目标：`src/smoke.ts` 的 `smokeRequirement`（`:181-209`）与 `smokeEvidenceBlockers`（`:215-270`）只接受插件内 `req_verify(names=["smoke"])` 产生的当前指纹 smoke 证据；无浏览器时仅在门禁错误文案里要求 `req_escalate(action="resolve", acceptedItems=["smoke:browser"])`（`:258-269`），没有主动预置交接；没有浏览器/Node/服务工具的环境能力探测；人工回填必须用外部非沙箱会话重跑整条 smoke，且没有受控导入路径；证据绑定整仓 `codeFingerprint`（91 拆分后应绑定 `behavior` 槽位），文档/README/AGENTS/测试改动也会使 smoke 证据过期；也没有「无浏览器可执行断言前移」的分层。目标是：主动生成自包含 `EvidenceRefreshRequest` 交接清单；探测环境能力并生成**待真人接受**的统一降级草稿；新增仅主控可用的 `req_evidence_import` 导入外部会话证据并校验协议/请求/行为指纹，且导入**不改变行为指纹、不使 build/unit/functional 证据失效**；测试计划显式区分 L0 无浏览器可执行层与 L1 浏览器专属层。
 - 修复要求（与设计 §4.1 一致）：
   1. **交接请求（`src/external-evidence.ts`）**：`syncEvidenceRefreshRequests` 在 `req_dev_start`、`req_verify(smoke)`、`req_advance`、`req_brief`、`req_config(smoke/smokeSettings)`、`req_scaffold` 后幂等生成/更新，触发点须满足 UI/前端需求且当前行为指纹无有效浏览器证据且无已接受 `smoke:browser`。请求字段 `{requestId:EVREQ-NNN, kind:"browser-render", reason, requiredByStages, behaviorFingerprint, fingerprintMode, protocolVersion, expectedOutputProtocol{id,version,requiredMarkers,browserMarkers,example}, commands[{id:"start"|"run"|"verify"|"import", shell, cwd, env, command, expectedExitCode, expectedOutput}], expectedExitCode:0, environmentHash?, expiryRule{fingerprint+protocol}, missingConfig[], createdAt, status:open|satisfied|expired|superseded|accepted-risk, satisfiedBy?, ...}`；命令须**完整可复制**（含 `SMOKE_URL`/`SMOKE_PORT`/`BROWSER_PATH`/`SMOKE_INTERACTION_SELECTOR` 等环境变量、cwd、smoke 命令/`node build/smoke.mjs`、服务启动命令、`req_evidence_import` 调用与期望标记；未配置项在 `missingConfig` 列出并给 `req_config` 示例）；`expiryRule` 绑定行为指纹+协议版本（仅改文档/测试不失效）；存 state `externalEvidenceRequests` 与需求过程目录（不入 git）；`req_brief`/`req_status`/门禁 blocker/`nextActions`（OPT-10 落地后）展示请求 ID、原因、命令与「何时需要」。`req_config` 增 `smokeSettings{url,port,startCommand,stopCommand,readyTimeoutMs,env,browserPath,browserChannel,interaction}`（校验后再写 state）。

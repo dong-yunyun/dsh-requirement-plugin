@@ -119,6 +119,8 @@ export const CONFIG_DEFAULTS = {
   pendingPresetTtlMs: 600000,
   /** Operator-only test design isolation default for NEW requirements (`enforced` | `legacy`). */
   testDesignIsolation: 'enforced',
+  /** TODO 27 / OPT-09: persistent validation cache under .requirements/<id>/cache (default off). */
+  validationCache: false,
 }
 
 const SECTION_ROLE = 'requirement:role'
@@ -658,6 +660,23 @@ function toolDefinitions(config, host) {
       run: (args, call) => service.reviewInput(call.controlDir, call.service, args),
     }),
     tool({
+      toolName: 'req_review_query',
+      description:
+        '评审人只读受限查询（仅当前阶段评审人；仅当前阶段材料清单内文件/允许的上游交付件与 AGENTS.md）：按行范围读取或大小写不敏感子串搜索。不执行 shell、不写文件、不读全仓；越界/绝对路径/排除清单/后续阶段产物/符号链接逃逸一律拒绝（ERR-SEC-003）；结果有上限并截断；每次成功/拒绝均脱敏限长留痕（events review.query* 与 state.reviewQueries，最近 200 条）。不改变评审材料分页/哈希/隔离约束。',
+      parameters: params(
+        {
+          requirementId: requirementIdParam,
+          path: str('文件路径（仓库相对路径，或当前阶段材料中的交付件文件名如 dev-report.md）'),
+          startLine: { type: 'integer', description: '起始行（1 起，默认 1）' },
+          endLine: { type: 'integer', description: '结束行（默认 startLine+199，单次最多 400 行）' },
+          search: str('字面子串搜索（大小写不敏感；提供时忽略行范围）'),
+          maxMatches: { type: 'integer', description: '搜索最多匹配条数（默认 20，最多 50）' },
+        },
+        ['path'],
+      ),
+      run: (args, call) => service.reviewQuery(call.controlDir, call.service, args),
+    }),
+    tool({
       toolName: 'req_review_submit',
       description:
         '提交评审结论与结构化意见。评审人必须是当前阶段的必需评审人；批准前所有意见必须闭环，checklist 必须覆盖全部标准检查项，并且必须先用 req_review_input 取完全部评审材料。核心检查项禁止 NA；NA 的适用性由插件按结构化事实（ApplicabilityFacts）在锁内重算（忽略提交自报）；可 NA 项必须给 naReason 与引用结构化事实的 applicabilityBasis；批准要求所有 required 项 pass；v2 高风险零发现建议提供 counterEvidence 反证说明。',
@@ -668,6 +687,7 @@ function toolDefinitions(config, host) {
           decision: enumOf(['approved', 'changes_requested'], '评审结论'),
           summary: str('评审摘要'),
           feasibilityConfirmed: bool('澄清评审/简易评审批准时必须为 true'),
+          reReview: bool('评审后复审标记（TODO 60/I4；记录 reviewRoundKind=post-approval-full）'),
           checklist: arr(
             obj(
               {
@@ -836,6 +856,30 @@ function toolDefinitions(config, host) {
         flakyCause: enumOf(['environment', 'product', 'test-script'], 'flaky 进一步归因（test-instability 时产品/测试脚本）'),
       }),
       run: (args, call) => service.verify(call.controlDir, call.service, args),
+    }),
+    tool({
+      toolName: 'req_evidence_import',
+      description:
+        '导入外部会话产生的真实浏览器渲染 smoke 证据（仅主控 lead 可调用；不入 git、不改行为指纹、不使 build/unit/functional 证据失效）。按 open 的 EvidenceRefreshRequest（requestId=EVREQ-NNN）校验：请求存在且 open、协议版本一致（ERR-EVEXT-001）、当前行为指纹=请求指纹（ERR-EVEXT-002）、日志协议合格（smoke 需完整 HTTP/资源/浏览器行且按 state.smokeUiMode 校验 M4 HTML 重算/逐 UI 断言；smoke-browser 仅浏览器层）（ERR-EVEXT-003/005）、file 相对需求目录 external-inbox 且经路径安全校验与大小限制（ERR-EVEXT-004）。导入后写 Evidence{source:"external-refresh", external.trust:"human-attested"} 与请求 satisfied；拒绝时发 evidence.refresh.import.rejected 不写证据。',
+      parameters: params(
+        {
+          requirementId: requirementIdParam,
+          requestId: str('交接请求 ID（EVREQ-NNN，必须为 open 的 browser-render 请求）'),
+          kind: enumOf(['smoke', 'smoke-browser'], 'smoke=完整日志；smoke-browser=仅浏览器层补充'),
+          file: str('相对需求目录 external-inbox/ 的日志文件名（与 content 二选一）'),
+          content: str('可选：小文本内容（与 file 二选一）'),
+          operator: str('外部会话/执行人标识'),
+          environment: {
+            type: 'object',
+            description: '可选：外部环境摘要（platform/browser/browserVersion/host/environmentHash）',
+            additionalProperties: true,
+          },
+          durationMs: { type: 'integer', description: '可选：外部执行耗时毫秒' },
+          note: str('可选备注'),
+        },
+        ['requestId', 'kind'],
+      ),
+      run: (args, call) => service.evidenceImport(call.controlDir, call.service, args),
     }),
     tool({
       toolName: 'req_defect',

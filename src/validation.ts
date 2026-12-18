@@ -4139,6 +4139,43 @@ const RISK_KEYWORD_PATTERN =
   /未自动化|未自动验证|人工走查|无法测量|待人工确认|人工确认|人工验收|人工核验|无浏览器/;
 
 /**
+ * TODO 38 (E9): a line that *negates* a risk ("无需人工确认", "不存在未自动化项") is not a risk
+ * declaration and must not require a human acceptance. Lines that carry a structured escalation
+ * reference (`ESC-NNN` / `接受项键`) are always treated as risk rows (structured risk table wins).
+ */
+export function riskLineRequiresAcceptance(line: string): boolean {
+  if (!RISK_KEYWORD_PATTERN.test(line)) return false;
+  if (/\bESC-\d{3}\b|接受项键|升级ID/.test(line)) return true;
+  // Table headers / structural separator rows never declare risks.
+  if (/^\s*\|?\s*[-:|\s]+\|?\s*$/.test(line)) return false;
+  let text = line.replace(/\|/g, " ");
+  // Remove negated risk clauses; if a *real* risk keyword remains, the line still requires
+  // acceptance (e.g. "无需人工确认，但存在人工走查风险").
+  text = text
+    .replace(/(?:无需|不需要|无须)(?:任何)?(?:人工确认|人工验收|人工走查|人工核验|人工)/g, " ")
+    .replace(/不存在(?:任何)?(?:未自动化|人工走查|人工确认|未覆盖|未自动验证)/g, " ")
+    .replace(/不涉及(?:人工走查|人工确认|人工验收|人工核验)/g, " ")
+    .replace(/无(?:人工走查|未自动化|未自动验证|人工确认|人工验收|人工核验|无浏览器)/g, " ")
+    .replace(/(?:全部|均已|均为|皆已?)(?:自动|自动化|自动验证)/g, " ");
+  return RISK_KEYWORD_PATTERN.test(text);
+}
+
+/**
+ * TODO 38 (E9): lifecycle/session/async detection uses explicit design statements only; a line
+ * that negates them ("不涉及用户会话") must not force terminal-state guard test cases.
+ */
+export function lifecycleSourceLines(source: string): string[] {
+  return source
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((line) => line.trim().length > 0)
+    .filter(
+      (line) =>
+        !/(不涉及|不包含|无(连接|会话|异步|长连接|用户会话|断线|订阅)|不适用|非实时|没有(连接|会话|异步))/.test(line),
+    );
+}
+
+/**
  * Whether one resolved escalation explicitly accepts the given item/risk text.
  *
  * Compatibility wrapper around the unified matcher: derive keys from the text (explicit tokens or
@@ -4507,12 +4544,9 @@ function validateTestPlanInMode(
   }
   // IMP-0044: requirements with connection/session/async lifecycle need terminal-state guard TCs
   // covering late/duplicate/out-of-order events.
-  const lifecycleSource = [
-    clarificationMarkdown,
-    p1Markdown,
-    p2Markdown,
-    simpleDesignMarkdown ?? "",
-  ].join("\n");
+  const lifecycleSource = lifecycleSourceLines(
+    [clarificationMarkdown, p1Markdown, p2Markdown, simpleDesignMarkdown ?? ""].join("\n"),
+  ).join("\n");
   const hasLifecycle = /(断线|断连|重连|连接层|连接事件|长连接|连接状态|连接关闭事件|关闭事件|websocket|socket|TCP|订阅事件|异步生命周期|会话生命周期|用户会话|会话状态|会话超时)/i.test(
     lifecycleSource,
   );
@@ -5040,7 +5074,7 @@ function validateTestPlanInMode(
 
   // Risks that say "unautomated / manual walkthrough" must be accepted by a human escalation.
   for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
-    if (!RISK_KEYWORD_PATTERN.test(line)) continue;
+    if (!riskLineRequiresAcceptance(line)) continue;
     checkRiskEscalationLine(state, line, "测试计划", out);
   }
 
@@ -5463,7 +5497,7 @@ function validateTestReportInMode(
   // Any remaining risk line in the report (outside the uncovered table) must also point at an
   // accepted escalation; a risk sentence alone never passes the gate.
   for (const line of linesOutsideSections(markdown, ["未覆盖/未自动化条目"])) {
-    if (!RISK_KEYWORD_PATTERN.test(line)) continue;
+    if (!riskLineRequiresAcceptance(line)) continue;
     const lineTcs = extractIds(line, "TC");
     if (lineTcs.some((tc) => acceptedTcs.has(tc))) continue;
     checkRiskEscalationLine(state, line, "测试报告", out);

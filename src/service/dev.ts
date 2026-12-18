@@ -86,6 +86,11 @@ import {
 import type { DeferredBaselineRecord, DeferredBaselineTarget } from "../types.js";
 import { hotfixEntryBlockers } from "../hotfix.js";
 import { escalationAcceptsAnyKey } from "../escalation-match.js";
+import { captureRunState, buildCommandIntegrity } from "../evidence-integrity.js";
+import { parseContractResultLines } from "../contract-runtime.js";
+import { analyzeSmokeLog } from "../smoke.js";
+import { syncEvidenceRefreshRequests } from "../external-evidence.js";
+import type { Evidence } from "../types.js";
 import { isWorkflowV2 } from "../workflow-version.js";
 import {
   changeFingerprintMode,
@@ -246,6 +251,10 @@ interface ExecutedCommand {
   stderr: string;
   logText: string;
   candidatePath: string;
+  /** TODO 86/M5: before/after run state around the command. */
+  integrity?: import("../evidence-integrity.js").CommandIntegrity;
+  /** TODO 87/M6: parsed structured runtime contract results. */
+  contractResults?: NonNullable<Evidence["contractResults"]>;
 }
 
 function buildLogText(
@@ -288,16 +297,37 @@ async function executeCommandPlans(
   codeDir: string,
   plans: CommandPlan[],
   baseline: boolean,
+  runState?: Pick<RequirementState, "codeDir" | "baseCommit" | "changeClasses" | "changeFingerprintMode">,
 ): Promise<ExecutedCommand[]> {
   const cache = new Map<string, CommandResult>();
+  const integrityCache = new Map<string, ExecutedCommand["integrity"]>();
   const executed: ExecutedCommand[] = [];
   for (const plan of plans) {
     let result = cache.get(plan.command);
     if (!result) {
+      // TODO 86/M5: capture before/after run state around the actual command execution.
+      const before = runState ? captureRunState(runState) : undefined;
       result = await runShell(plan.command, codeDir);
+      const after = runState ? captureRunState(runState) : undefined;
+      if (runState && before && after) {
+        integrityCache.set(plan.command, buildCommandIntegrity(runState as RequirementState, before, after));
+      }
       cache.set(plan.command, result);
     }
-    const logText = buildLogText(plan, codeDir, baseline, result);
+    const integrity = integrityCache.get(plan.command);
+    let logText = buildLogText(plan, codeDir, baseline, result);
+    if (integrity) {
+      logText += [
+        "",
+        `beforeFingerprint: ${integrity.before.fingerprint}`,
+        `afterFingerprint: ${integrity.after.fingerprint}`,
+        `beforeHead: ${integrity.before.head}`,
+        `afterHead: ${integrity.after.head}`,
+        `stable: ${integrity.stable}`,
+        `workspaceMutation: ${integrity.mutation.classification}${integrity.mutation.files.length ? ` (${integrity.mutation.files.join(", ")})` : ""}`,
+      ].join("\n");
+    }
+    const contractResults = parseContractResultLines(`${result.stdout}\n${result.stderr}`);
     const candidatePath = requirementFile(
       controlDir,
       id,
@@ -312,6 +342,8 @@ async function executeCommandPlans(
       stderr: result.stderr,
       logText,
       candidatePath,
+      ...(integrity ? { integrity } : {}),
+      ...(contractResults.length > 0 ? { contractResults } : {}),
     });
   }
   return executed;
@@ -505,6 +537,47 @@ function finalizeEvidence(
       ...(gitContext.gitHead ? { gitHead: gitContext.gitHead } : {}),
       ...(gitContext.gitBranch ? { gitBranch: gitContext.gitBranch } : {}),
       ...(gitContext.dirty !== undefined ? { dirty: gitContext.dirty } : {}),
+      ...(item.integrity
+        ? {
+            beforeFingerprint: item.integrity.before.fingerprint,
+            afterFingerprint: item.integrity.after.fingerprint,
+            beforeHead: item.integrity.before.head,
+            afterHead: item.integrity.after.head,
+            beforeDirty: item.integrity.before.dirty,
+            afterDirty: item.integrity.after.dirty,
+            stable: item.integrity.stable,
+            workspaceMutation: item.integrity.mutation,
+          }
+        : {}),
+      ...(item.contractResults ? { contractResults: item.contractResults } : {}),
+      ...(item.plan.kind === "smoke"
+        ? (() => {
+            const analysis = analyzeSmokeLog(output);
+            return {
+              smoke: {
+                ...(analysis.pageUrl ? { pageUrl: analysis.pageUrl } : {}),
+                ...(analysis.htmlHash ? { htmlHash: analysis.htmlHash } : {}),
+                ...(analysis.htmlBytes !== undefined ? { htmlBytes: analysis.htmlBytes } : {}),
+                ...(analysis.assetsRecomputed ? { assetsRecomputed: analysis.assetsRecomputed } : {}),
+                ...(analysis.assetsAsserted ? { assetsAsserted: analysis.assetsAsserted } : {}),
+                ...(analysis.uiAssertions
+                  ? {
+                      uiAssertions: analysis.uiAssertions.map((entry) => ({
+                        id: entry.id,
+                        selector: entry.selector,
+                        visible: entry.visible,
+                        action: entry.action,
+                        state: entry.state,
+                        result: entry.result,
+                      })),
+                    }
+                  : {}),
+                ...(analysis.viewport ? { viewport: analysis.viewport } : {}),
+                ...(analysis.interactions ? { interactions: analysis.interactions } : {}),
+              },
+            };
+          })()
+        : {}),
       slot: slotOfEvidenceKind(item.plan.kind, item.plan.scope),
       ...(fp.behavior
         ? {
@@ -774,7 +847,10 @@ export async function startDevelopment(
   }));
 
   // Phase 2 (long, lock released): run the baseline commands.
-  const executed = await executeCommandPlans(controlDir, id, pre.codeDir, plans, true);
+  const executed = await executeCommandPlans(controlDir, id, pre.codeDir, plans, true, {
+    codeDir: pre.codeDir,
+    baseCommit: pre.baseCommit,
+  });
 
   // Phase 3 (short, lock re-acquired): re-validate and write evidence/triage.
   try {
@@ -1230,6 +1306,9 @@ export async function verify(
     );
     return {
       codeDir: state.codeDir,
+      baseCommit: state.baseCommit,
+      changeClasses: state.changeClasses,
+      changeFingerprintMode: state.changeFingerprintMode,
       plans,
       commandNames,
       configSnapshot,
@@ -1244,7 +1323,12 @@ export async function verify(
   });
 
   // Phase 2 (long, lock released): execute once per unique command.
-  const executed = await executeCommandPlans(controlDir, id, pre.codeDir, pre.plans, false);
+  const executed = await executeCommandPlans(controlDir, id, pre.codeDir, pre.plans, false, {
+    codeDir: pre.codeDir,
+    baseCommit: pre.baseCommit,
+    changeClasses: pre.changeClasses,
+    changeFingerprintMode: pre.changeFingerprintMode,
+  });
 
   // Phase 3 (short, lock re-acquired): re-check all write-time constraints and fingerprint.
   try {
@@ -1364,6 +1448,25 @@ export async function verify(
             revision: current.revision,
             detail: event.detail,
           });
+        }
+        // TODO 92: refresh external-render handoff requests after smoke verification (service-layer
+        // mutation only; canAdvance never writes state).
+        if (pre.plans.some((plan) => plan.kind === "smoke")) {
+          try {
+            const sync = syncEvidenceRefreshRequests(current);
+            for (const event of sync.events) {
+              appendEvent(controlDir, id, {
+                at: nowIso(),
+                actor: context.agent,
+                action: event.action,
+                stage: current.stage,
+                revision: current.revision,
+                detail: event.detail,
+              });
+            }
+          } catch {
+            // Handoff refresh is advisory; a failure must not discard recorded evidence.
+          }
         }
         const failed = results.filter((item) => item.exitCode !== 0);
         const structuredLines = results.flatMap((item) => {

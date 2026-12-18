@@ -64,6 +64,14 @@ import {
 } from "./evidence-gates.js";
 import { implementationInputBlockers } from "./design-revisions.js";
 import { formatEvidenceBlockers } from "./evidence-model.js";
+import { createGateContext, withContext } from "./gate-context.js";
+import { currentGateContext } from "./gate-context-holder.js";
+import { staleReviewBlockers } from "./review-staleness.js";
+import { unstableEvidenceBlockers } from "./evidence-integrity.js";
+import { contractRuntimeBlockers } from "./contract-runtime.js";
+import { contentReconciliationBlockers } from "./implementation-reconcile.js";
+import { buildImplementationMatrix, implementationMatrixBlockers } from "./implementation-matrix.js";
+import { validateDevReportFacts } from "./dev-facts.js";
 
 // `executionMode` lives in `util` so the validator can share it without importing `gates`.
 export { executionMode };
@@ -303,12 +311,24 @@ function reviewGate(
   }
 }
 
+function readArtifactForGate(state: RequirementState, kind: ArtifactKind): string | undefined {
+  const active = currentGateContext();
+  if (active) return active.readArtifact(kind);
+  return readArtifact(state.controlDir, state.id, kind);
+}
+
+function codeFingerprintForGate(state: RequirementState): string {
+  const active = currentGateContext();
+  if (active) return active.codeFingerprint();
+  return codeFingerprint(state.codeDir, state.baseCommit);
+}
+
 function requireArtifact(
   state: RequirementState,
   kind: ArtifactKind,
   out: AdvanceCheck,
 ): string | undefined {
-  const content = readArtifact(state.controlDir, state.id, kind);
+  const content = readArtifactForGate(state, kind);
   if (!content) {
     out.blockers.push(`缺少交付件：${kind}`);
     return undefined;
@@ -481,7 +501,27 @@ function deliverableAuditGate(state: RequirementState, out: AdvanceCheck): void 
   }
 }
 
-export function canAdvance(state: RequirementState): AdvanceCheck {
+export function canAdvance(
+  state: RequirementState,
+  options: { cache?: boolean } = {},
+): AdvanceCheck {
+  const ctx = createGateContext(state, { cache: options.cache });
+  return withContext(ctx, () => canAdvanceWithContext(state, ctx, options));
+}
+
+/**
+ * TODO 27 / OPT-09: evaluate the gate with a caller-provided single-call memo context. Results are
+ * identical to `canAdvance`.
+ */
+export function canAdvanceWithContext(
+  state: RequirementState,
+  _ctx?: ReturnType<typeof createGateContext>,
+  _options: { cache?: boolean } = {},
+): AdvanceCheck {
+  return canAdvanceInner(state);
+}
+
+function canAdvanceInner(state: RequirementState): AdvanceCheck {
   const out: AdvanceCheck = {
     ok: false,
     to: nextStage(state),
@@ -582,6 +622,23 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
   // UI/front-end deliveries need real-entry smoke evidence, and every design-declared delivery
   // file must exist in the code directory (or be explicitly accepted by a human escalation).
   for (const blocker of smokeEvidenceBlockers(state)) out.blockers.push(blocker);
+  // TODO 86/M5: evidence whose command mutated product/test source (or HEAD) is not valid.
+  out.blockers.push(...formatEvidenceBlockers(unstableEvidenceBlockers(state)));
+  // TODO 87/M6: testing/GA analysis require runtime contract evidence for every contract item.
+  if (state.stage === "testing" || state.stage === "ga_analysis") {
+    out.blockers.push(...formatEvidenceBlockers(contractRuntimeBlockers(state)));
+  }
+  // TODO 84/M2/M8: content-level design reconciliation and implementation matrix (enforced mode).
+  if (state.implementationMatrixMode === "enforced") {
+    const content = contentReconciliationBlockers(state);
+    out.blockers.push(...content.blockers);
+    try {
+      const matrix = buildImplementationMatrix(state);
+      out.blockers.push(...implementationMatrixBlockers(state, matrix));
+    } catch (error) {
+      out.blockers.push(`[ERR-IMPL-021] 无法生成实现矩阵：${(error as Error).message}`);
+    }
+  }
   // TODO 94: deferred baseline targets become mandatory once their command's target exists;
   // completed/expected/acceptedItems never waive them.
   if (
@@ -700,6 +757,14 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
     }
     case "development": {
       if (!state.developmentStartedAt) out.blockers.push("尚未调用 req_dev_start 开始开发。");
+      if (state.implementationMatrixMode === "enforced") {
+        const report = readArtifactForGate(state, "dev-report");
+        if (report !== undefined) {
+          const facts = validateDevReportFacts(report, state);
+          out.blockers.push(...facts.errors);
+          out.warnings.push(...facts.warnings);
+        }
+      }
       if (!state.baseCommit) out.blockers.push("缺少 base commit。");
       if (!state.baselineTriage) {
         out.blockers.push(
@@ -730,7 +795,7 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
       }
       if (state.baseCommit) {
         try {
-          const current = codeFingerprint(state.codeDir, state.baseCommit);
+          const current = codeFingerprintForGate(state);
           stageEvidenceCheck(state, "development", out, { currentFingerprint: current });
         } catch (error) {
           out.blockers.push(`无法计算代码指纹：${(error as Error).message}`);
@@ -760,6 +825,8 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
     }
     case "testing": {
       agentsGuideConsistency(state, out);
+      // TODO 60/I4: a prior code/test review approval must still match the current scope hash.
+      out.blockers.push(...formatEvidenceBlockers(staleReviewBlockers(state, "testing")));
       const content = requireArtifact(state, "test-report", out);
       if (content) {
         const check = validateArtifact("test-report", content, state);
@@ -776,7 +843,7 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
       }
       if (state.baseCommit) {
         try {
-          const current = codeFingerprint(state.codeDir, state.baseCommit);
+          const current = codeFingerprintForGate(state);
           stageEvidenceCheck(state, "testing", out, {
             currentFingerprint: current,
             includeSmoke: false,
@@ -797,6 +864,8 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
       break;
     }
     case "ga_analysis": {
+      // TODO 60/I4: re-check prior review approvals at GA analysis as well.
+      out.blockers.push(...formatEvidenceBlockers(staleReviewBlockers(state, "ga_analysis")));
       if (
         state.gaAnalysis.status !== "completed" &&
         state.gaAnalysis.status !== "failed_recorded"
@@ -814,7 +883,7 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
         out.warnings.push(...check.warnings);
       }
       try {
-        const current = codeFingerprint(state.codeDir, state.baseCommit);
+        const current = codeFingerprintForGate(state);
         stageEvidenceCheck(state, "ga_analysis", out, {
           currentFingerprint: current,
           includeSmoke: false,
