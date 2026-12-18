@@ -17,6 +17,8 @@ export const VERIFICATION_COMMAND_NAMES: VerificationCommandName[] = [
   "nfr",
   "smoke",
   "targeted",
+  "environment",
+  "mutation",
 ];
 
 /** Slots the development gate needs evidence for; `req_dev_start` refuses to run without them. */

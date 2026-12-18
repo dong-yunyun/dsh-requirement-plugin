@@ -308,6 +308,10 @@ export async function configureCommands(
     redetect?: boolean;
     probe?: boolean | "auto";
     baselineDeferred?: DeferredBaselineTarget[];
+    evidenceFormat?: string;
+    evidenceFormats?: Record<string, string>;
+    aggregates?: Record<string, { includes?: string[]; proof?: string }>;
+    nfrGuidance?: string;
   },
 ): Promise<string> {
   assertRole(context, [ROLE.lead]);
@@ -315,6 +319,46 @@ export async function configureCommands(
   const entry = loadState(controlDir, id);
   assertLeadSession(entry, context);
   const submitted = input.commands ?? {};
+  // OPT-07 / I3 / H6 configuration validation (fail closed with ERR-CFG-030).
+  const EVIDENCE_FORMATS = ["auto", "junit", "json", "tap", "pytest", "go-test-json", "none"];
+  if (input.evidenceFormat !== undefined && !EVIDENCE_FORMATS.includes(String(input.evidenceFormat))) {
+    throw new Error(`[ERR-CFG-030] 非法 evidenceFormat：${input.evidenceFormat}（允许：${EVIDENCE_FORMATS.join("、")}）。`);
+  }
+  if (input.evidenceFormats !== undefined) {
+    if (!input.evidenceFormats || typeof input.evidenceFormats !== "object") {
+      throw new Error("[ERR-CFG-030] evidenceFormats 必须是按槽位的格式映射对象。");
+    }
+    for (const [slot, format] of Object.entries(input.evidenceFormats)) {
+      if (!EVIDENCE_FORMATS.includes(String(format))) {
+        throw new Error(`[ERR-CFG-030] evidenceFormats.${slot} 非法格式：${String(format)}。`);
+      }
+    }
+  }
+  if (input.aggregates !== undefined) {
+    const aggregates = input.aggregates;
+    if (!aggregates || typeof aggregates !== "object") {
+      throw new Error("[ERR-CFG-030] aggregates 必须是对象（仅允许 functional 聚合 build/unit）。");
+    }
+    for (const [slot, entryValue] of Object.entries(aggregates)) {
+      if (slot !== "functional") {
+        throw new Error(`[ERR-CFG-030] aggregates 只允许声明 functional 包含 build/unit（不允许 ${slot}）。`);
+      }
+      const includes = entryValue?.includes;
+      if (
+        !Array.isArray(includes) ||
+        includes.length === 0 ||
+        includes.some((item) => item !== "build" && item !== "unit")
+      ) {
+        throw new Error("[ERR-CFG-030] aggregates.functional.includes 只允许 build/unit 且非空。");
+      }
+      if (entryValue?.proof !== "structured") {
+        throw new Error("[ERR-CFG-030] aggregates.functional.proof 必须为 structured（不能靠命令名推断聚合）。");
+      }
+    }
+  }
+  if (input.nfrGuidance !== undefined && input.nfrGuidance !== "full" && input.nfrGuidance !== "compact") {
+    throw new Error(`[ERR-CFG-030] 非法 nfrGuidance：${String(input.nfrGuidance)}（只允许 full/compact，且只影响展示详细度，不改变门禁）。`);
+  }
   let probeResults: CommandProbeResult[] = [];
   let warnings: string[] = [];
   // TODO 94: validate deferred declarations against the prospective command set BEFORE writing.
@@ -380,6 +424,21 @@ export async function configureCommands(
     { actor: context.agent, action: "config.commands" },
     (state) => {
       assertLeadSession(state, context);
+      if (input.evidenceFormat !== undefined) {
+        state.config.evidenceFormat = input.evidenceFormat as RequirementState["config"]["evidenceFormat"];
+      }
+      if (input.evidenceFormats !== undefined) {
+        state.config.evidenceFormats = {
+          ...(state.config.evidenceFormats ?? {}),
+          ...(input.evidenceFormats as Record<string, never>),
+        };
+      }
+      if (input.aggregates !== undefined) {
+        state.config.aggregates = input.aggregates as RequirementState["config"]["aggregates"];
+      }
+      if (input.nfrGuidance !== undefined) {
+        state.config.nfrGuidance = input.nfrGuidance as "full" | "compact";
+      }
       if (input.redetect) {
         state.config.commands = autoDetectCommands(state.codeDir);
         state.config.autoDetected = true;

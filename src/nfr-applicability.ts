@@ -33,6 +33,7 @@ import {
 } from "./util.js";
 import { readArtifact } from "./store.js";
 import { executionMode } from "./util.js";
+import { nfrRefsFor } from "./nfr-registry.js";
 
 export const NFR_PRIORITIES: NfrPriority[] = ["release-blocker", "required", "observational"];
 export const NFR_EVIDENCE_MODES: NfrEvidenceMode[] = ["automated", "review"];
@@ -928,6 +929,27 @@ export function nfrApplicabilityGateBlockers(state: RequirementState, stage: Sta
     );
   }
   return blockers;
+}
+
+/**
+ * NFR indicators that require an `nfr` evidence run: enforced mode → automated metrics with
+ * priority release-blocker/required (zero applicability → []); legacy → all applicable indicators.
+ * Single source consumed by stage-evidence, gates and the defect NFR rules.
+ */
+export function nfrEvidenceIndicatorsForState(state: RequirementState): string[] {
+  if (!nfrApplicabilityEnforced(state)) {
+    return nfrRefsFor(state).map((ref) => (ref.kind === "id" ? ref.id : ref.indicator));
+  }
+  const record = nfrApplicabilityRecordFor(state).record;
+  if (!record) return [];
+  const priorityByCategory = new Map(record.rows.map((row) => [row.category, row.priority]));
+  return record.metrics
+    .filter((row) => {
+      const priority = priorityByCategory.get(row.category);
+      return row.evidenceMode === "automated" && (priority === "release-blocker" || priority === "required");
+    })
+    .map((row) => row.nfrId || row.indicator)
+    .filter(Boolean);
 }
 
 /** Legacy warning is a real warning (not blocker); exposed so gates can put it in warnings. */

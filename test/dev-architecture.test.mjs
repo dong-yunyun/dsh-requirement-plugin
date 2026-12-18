@@ -305,7 +305,7 @@ test("the code-review checklist and brief add CR-11/CR-12/CR-13", () => {
       assert.ok(ids.includes(id), `${mode} mode must require ${id}`);
     }
   }
-  assert.match(STAGE_BRIEFS.code_review, /CR-01\.\.CR-18/);
+  assert.match(STAGE_BRIEFS.code_review, /CR-01\.\.CR-19/);
   assert.match(STAGE_BRIEFS.code_review, /dev-report §7/);
 });
 

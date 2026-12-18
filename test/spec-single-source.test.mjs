@@ -62,14 +62,14 @@ test("generated checklists, ranges and brief/persona range text match the spec",
   }
   assert.deepEqual(CHECKLISTS, expected);
   assert.equal(CHECKLIST_RANGES.CL, "CL-01..CL-18");
-  assert.equal(CHECKLIST_RANGES.TS, "TS-01..TS-25");
+  assert.equal(CHECKLIST_RANGES.TS, "TS-01..TS-34");
   // STAGE_BRIEFS and personas are expanded from the generated ranges at runtime.
   assert.ok(STAGE_BRIEFS.clarification_review.includes(`CL-01..CL-18`));
-  assert.ok(STAGE_BRIEFS.code_review.includes(`CR-01..CR-18`));
-  assert.ok(STAGE_BRIEFS.test_design.includes(`TS-01..TS-25`));
-  assert.ok(personaFor("req-tester").includes(`TS-01..TS-25`));
+  assert.ok(STAGE_BRIEFS.code_review.includes(`CR-01..CR-19`));
+  assert.ok(STAGE_BRIEFS.test_design.includes(`TS-01..TS-34`));
+  assert.ok(personaFor("req-tester").includes(`TS-01..TS-34`));
   assert.ok(personaFor("req-quality-reviewer").includes(`SM-01..SM-18`));
-  assert.ok(personaFor("req-code-reviewer").includes(`TR-01..TR-09`));
+  assert.ok(personaFor("req-code-reviewer").includes(`TR-01..TR-10`));
 });
 
 test("adding a checklist item in spec/ propagates to generated ranges and templates", () => {

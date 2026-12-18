@@ -12,6 +12,21 @@ import { validateSimpleDesign } from "../lib/validation.js";
 import { parseNfrRows } from "../lib/nfr-registry.js";
 import { testPlanCoverage, testPlanTraversal } from "./fixtures.mjs";
 
+export const DETERMINISM_SECTION_MD = `## 15. 执行环境与确定性
+
+| 项 | 值/要求 |
+|---|---|
+| 环境 | Node 22 本地执行 |
+| 依赖与版本 | package-lock.json 固定 |
+| 数据快照 | 测试内临时数据，每个用例独立生成 |
+| 随机种子 | 固定 seed=42 |
+| 时间/时区/时钟 | 使用固定时间注入（UTC） |
+| 并发/隔离 | 串行执行，独立临时目录，无共享端口 |
+| 独立重跑 | 每条 TC 可按单文件 node --test 单独运行 |
+| 清理 | 用例结束删除临时目录并断言无残留 |
+
+`;
+
 export function simplePlanFor(design, options = {}) {
   const registry = buildDesignRegistry({ mode: "simple", simpleDesignMarkdown: design });
   const entries = registry.entries.map((entry) => entry.id);
@@ -85,7 +100,7 @@ ${testPlanCoverage({
   contract,
   tc: firstTc,
   evidence: "EV-001",
-})}${testPlanTraversal(allTcRows.map((row) => row.split("|")[1].trim()))}`;
+})}${testPlanTraversal(allTcRows.map((row) => row.split("|")[1].trim()))}${DETERMINISM_SECTION_MD}`;
   return options.mutateLifecycleSection
     ? plan.replace(
         "不适用：无连接/会话/异步生命周期。",
@@ -220,7 +235,7 @@ ${testPlanCoverage({
   tc: tcIds[0],
   evidence: "EV-001",
 })}${testPlanTraversal(tcIds)}
-## 14. 冻结与变更
+${DETERMINISM_SECTION_MD}## 14. 冻结与变更
 
 本计划提交后即冻结；测试实现者不得修改；重新计划由主控调用 req_test_design(reopen_plan)。
 `;

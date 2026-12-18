@@ -319,13 +319,13 @@ test("templates/checklists/briefs/persona carry the H3 NFR and test-design-isola
   for (const id of ["TS-23", "TS-24", "TS-25"]) assert.ok(ids("test").includes(id), id);
   for (const id of ["TR-08", "TR-09"]) assert.ok(ids("test-code-review").includes(id), id);
   assert.ok(checklistForStage("clarification_review", "standard").some((item) => item.id === "CL-18"));
-  assert.match(STAGE_BRIEFS.test_design, /TS-23|TS-24|TS-25/);
+  assert.match(STAGE_BRIEFS.test_design, /TS-01\.\.TS-34/);
   assert.match(TEMPLATES["clarification"], /NFR 适用性审查表/);
   assert.match(TEMPLATES["simple-design"], /NFR 适用性审查表/);
   assert.match(TEMPLATES["test-plan"], /零适用/);
   assert.match(TEMPLATES["test-report"], /零适用/);
   const { personaFor } = await import("../roles.js");
-  assert.match(personaFor("req-tester"), /TS-01\.\.TS-25/);
+  assert.match(personaFor("req-tester"), /TS-01\.\.TS-34/);
   assert.match(personaFor("req-quality-reviewer"), /nfrApplicabilityChallenges|适用性挑战|NFR 适用性/);
   const spec = readFileSync(path.resolve(import.meta.dirname, "..", "docs", "SPEC.md"), "utf8");
   assert.match(spec, /NFR 适用性|适用性挑战|test-design-isolation|测试设计隔离/);

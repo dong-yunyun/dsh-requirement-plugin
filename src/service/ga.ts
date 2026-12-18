@@ -26,9 +26,24 @@ import {
 } from "../gates.js";
 import { branchAndCleanBlockers } from "../flow-gates.js";
 import {
+  codeFingerprint,
   diffStat,
   head,
 } from "../git.js";
+import {
+  buildEvidenceReuseRecords,
+  closeImplementationInput,
+} from "../design-revisions.js";
+import {
+  independentVerificationBlockers,
+  postReleaseBlockers,
+  postReleaseRequired,
+  stageEvidenceBlockers,
+} from "../evidence-gates.js";
+import { formatEvidenceBlockers, parseStrictOutcome } from "../evidence-model.js";
+import { validateArtifact } from "../validation.js";
+import { readText } from "../util.js";
+import { slotContextForState } from "../slot-matrix.js";
 import { syncRequirementDocs } from "../docsync.js";
 import { archiveRequirement } from "../archive.js";
 import { redactSecrets } from "../redact.js";
@@ -168,6 +183,11 @@ export async function changeAction(
     requirementIds?: string[];
     changeId?: string;
     note?: string;
+    evidenceReuse?: Array<{
+      evidenceIds: string[];
+      covers: Array<{ kind: "evidence-kind" | "TC" | "NFR" | "design-item" | "slot"; ref: string }>;
+      basis: string;
+    }>;
   },
 ): Promise<string> {
   assertRole(context, [ROLE.lead]);
@@ -224,6 +244,11 @@ export async function changeAction(
           }
         }
         clearTestFlowRecords(state);
+        // TODO 83/M7: a change request closes the current implementation input and starts a new
+        // implementation round; evidence stays in state as audit history but is bound to the old
+        // design revision (invalid until re-verified or explicitly reused at CR close).
+        closeImplementationInput(state, "change-request", context.agent, change.id);
+        state.developmentStartedAt = undefined;
         state.changes.push(change);
         // A simple-mode change reopens the merged design stage; the mode itself is preserved.
         const simple = state.mode === "simple";
@@ -272,6 +297,25 @@ export async function changeAction(
           `变更后的${simple ? "简易评审" : "澄清评审"}尚未完成：\n${review.blockers.map((item) => `- ${item}`).join("\n")}`,
         );
       }
+      // TODO 83/M1: explicit evidence reuse approved by the lead at CR close (covers every required
+      // item; old evidence is otherwise not eligible under the new design revision).
+      let reuseLine = "";
+      if (Array.isArray(input.evidenceReuse) && input.evidenceReuse.length > 0) {
+        const currentFp = state.baseCommit
+          ? codeFingerprint(state.codeDir, state.baseCommit)
+          : codeFingerprint(state.codeDir);
+        const built = buildEvidenceReuseRecords(state, input.evidenceReuse, context.agent, {
+          currentFingerprint: currentFp,
+          crId: change.id,
+        });
+        if (built.errors.length > 0) {
+          throw new Error(
+            `证据复用登记无效（ERR-EVID-041）：\n${built.errors.map((item) => `- [${item.code}] ${item.message}`).join("\n")}`,
+          );
+        }
+        state.evidenceReuse = [...(state.evidenceReuse ?? []), ...built.records];
+        reuseLine = `已登记证据复用：${built.records.map((record) => `${record.id}（${record.evidenceIds.join("、")}；覆盖 ${record.covers.map((cover) => `${cover.kind}:${cover.ref}`).join("、")}；依据：${record.basis}）`).join("；")}`;
+      }
       change.status = "closed";
       change.closedAt = nowIso();
       change.note = input.note ?? change.note;
@@ -292,6 +336,7 @@ export async function changeAction(
         : "";
       return [
         `变更请求 ${change.id} 已关闭。`,
+        ...(reuseLine ? [reuseLine] : []),
         ...(assessmentLine ? [assessmentLine] : []),
         ...(assessment?.reported?.value === "wording" && assessment.changeClass === "semantic"
           ? ["- [ERR-CLAR-066] 自报 wording 与结构化语义 diff 不一致，已自动升级为 semantic（不得降级）。"]
@@ -501,7 +546,17 @@ export async function escalateAction(
 export async function deliverGa(
   controlDir: string,
   context: { agent: string; sessionID: string },
-  input: { requirementId?: string; version?: string; notes?: string },
+  input: {
+    requirementId?: string;
+    version?: string;
+    notes?: string;
+    postRelease?: {
+      metrics?: string;
+      alertThresholds?: string;
+      observationWindow?: string;
+      rollbackConditions?: string;
+    };
+  },
 ): Promise<string> {
   assertRole(context, [ROLE.lead]);
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
@@ -544,7 +599,96 @@ export async function deliverGa(
       const clarification = readArtifact(state.controlDir, state.id, "clarification") ?? "";
       const simpleDesign = readArtifact(state.controlDir, state.id, "simple-design") ?? "";
       const testReport = readArtifact(state.controlDir, state.id, "test-report") ?? "";
-      const testConclusion = /PASS|通过/.test(testReport) ? "通过" : "见测试报告";
+      // Structured test conclusion (TODO 58/I1): never derive "通过" from a substring regex.
+      let testConclusion = "见测试报告";
+      if (testReport.trim()) {
+        const reportCheck = validateArtifact("test-report", testReport, state);
+        const finalVerdict = reportCheck.data?.finalVerdict as "pass" | "fail" | undefined;
+        if (finalVerdict === "pass") testConclusion = "通过";
+        else if (finalVerdict === "fail") testConclusion = "未通过（见测试报告）";
+        else {
+          const conclusionLine = /##\s*最终结论[\s\S]*?\n([^\n#]+)/.exec(testReport)?.[1]?.trim() ?? "";
+          const parsed = parseStrictOutcome(
+            conclusionLine.replace(/[*_`#]/g, ""),
+            "final-conclusion",
+          );
+          testConclusion = parsed === "pass" ? "通过" : parsed === "fail" ? "未通过（见测试报告）" : "见测试报告";
+        }
+      }
+      // TODO 57/59/83: GA is the final delivery gate; reuse the same evidence matrix + independent
+      // verification + post-release closure checks.
+      let slotCtx;
+      try {
+        slotCtx = slotContextForState(state);
+      } catch {
+        slotCtx = undefined;
+      }
+      let currentFp = state.codeFingerprint ?? "";
+      try {
+        currentFp = state.baseCommit
+          ? codeFingerprint(state.codeDir, state.baseCommit)
+          : codeFingerprint(state.codeDir);
+      } catch {
+        // non-git fixtures / legacy states: keep the recorded fingerprint (or empty → skipped)
+      }
+      // Full GA evidence matrix/independent verification apply to Evidence v2 requirements; legacy
+      // states keep their historical GA contract (their testing gate already required evidence).
+      const gaV2 = state.evidencePolicy?.mode === "v2";
+      const gaEvidenceBlockers = gaV2
+        ? stageEvidenceBlockers(state, "ga", {
+            currentFingerprint: currentFp,
+            ...(slotCtx ? { slotCtx } : {}),
+            includeSmoke: false,
+            reportMarkdown: testReport,
+            planMarkdown: readArtifact(state.controlDir, state.id, "test-plan") ?? undefined,
+          })
+        : [];
+      const independent = gaV2
+        ? independentVerificationBlockers(state, testReport, {
+            currentFingerprint: currentFp,
+            ...(slotCtx ? { slotCtx } : {}),
+          })
+        : [];
+      const gaBlockers = [
+        ...formatEvidenceBlockers(gaEvidenceBlockers),
+        ...formatEvidenceBlockers(independent),
+      ];
+      if (gaBlockers.length > 0) {
+        throw new Error(`GA 交付前证据校验未通过：\n${gaBlockers.map((item) => `- ${item}`).join("\n")}`);
+      }
+      const postRequired = postReleaseRequired(state);
+      const postReleaseSection = [
+        "## 上线后监控与回滚",
+        "",
+        ...(postRequired.required
+          ? [
+              `- 适用：高风险 release-blocker NFR（${postRequired.nfrIds.join("、")}）`,
+              `- 监控指标：${input.postRelease?.metrics?.trim() || "（缺失：请提供监控对象/指标名/采集位置/单位）"}`,
+              `- 告警阈值：${input.postRelease?.alertThresholds?.trim() || "（缺失：请提供告警阈值/触发条件）"}`,
+              `- 观察期：${input.postRelease?.observationWindow?.trim() || "（缺失：请提供观察时长/起止条件/样本要求）"}`,
+              `- 回滚条件：${input.postRelease?.rollbackConditions?.trim() || "（缺失：请提供回滚条件/步骤/责任人）"}`,
+            ]
+          : ["不适用：无 release-blocker 的可靠性/性能/兼容性 NFR。" ]),
+      ].join("\n");
+      if (postRequired.required) {
+        const acceptedAll = postRequired.nfrIds.every((id) =>
+          (state.escalations ?? []).some(
+            (escalation) =>
+              escalation.status === "resolved" &&
+              (escalation.acceptedItems ?? []).some(
+                (raw) => String(raw).trim().toLowerCase() === `post-release:${id}`.toLowerCase(),
+              ),
+          ),
+        );
+        if (!acceptedAll) {
+          const postReleaseChecks = postReleaseBlockers(state, postReleaseSection);
+          if (postReleaseChecks.length > 0) {
+            throw new Error(
+              `[ERR-NFR-057] 高风险 NFR 的 GA 上线后闭环缺失：\n${postReleaseChecks.map((item) => `- [${item.code}] ${item.message}`).join("\n")}\n请通过 req_ga(postRelease={metrics, alertThresholds, observationWindow, rollbackConditions}) 提供，或由真人 acceptedItems 精确接受 post-release:<NFR-ID>。`,
+            );
+          }
+        }
+      }
       // Simple mode has no clarification artifact: the merged design is the delivered feature spec.
       const featureSpec = simpleDesign || clarification;
       let commit = "";
@@ -627,6 +771,7 @@ export async function deliverGa(
         "",
         renderGaAnalysisSection(state),
         "",
+        ...(postRequired.required ? [postReleaseSection, ""] : []),
         "## 改进项摘要",
         improvementDigest(),
         "",

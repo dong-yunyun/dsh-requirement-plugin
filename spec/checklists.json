@@ -422,6 +422,12 @@
     "item": "构建与工具链原则（IMP-0045）：区分自研源码与可重建依赖/工具链缓存——源码与仓库根 build/ 构建脚本入库，有官方来源的依赖/工具链构建阶段下载、本地缓存可复用但不入库，缓存/工具链目录只留本地且被忽略规则覆盖（已入索引的用 git rm --cached 移出索引并保留本地缓存）；版本可复现——依赖锁文件入库、git 依赖固定 commit/tag、工具链固定版本文件（如 .nvmrc / rust-toolchain.toml）；构建脚本目录（build/）与缓存清理命令（如 build/<script> -Clean）真实存在且可执行、清理不删源码与锁文件；配置命令/生成脚本不硬编码具体 shell 路径（powershell.exe / cmd.exe / /bin/bash），跨平台入口用 Node 或 ComSpec/SHELL 探测；明确构建阶段网络边界与运行时是否依赖网络；忽略规则与构建/开发文档（README.md、AGENTS.md）已同步更新；dev-report §8 与仓库实际一致"
   },
   {
+    "group": "code-review",
+    "prefix": "CR",
+    "id": "CR-19",
+    "item": "oracle 强度与弱断言（I8，TODO 63）：产品代码内的测试/断言能区分正确与错误实现；禁止/标记 expect(true)、assert(true)、仅检查调用/文件存在/构造函数/truthy 等弱 oracle；关键状态/错误码/数据一致性有具体期望；高风险核心逻辑说明反例/变异思路；发现弱 oracle 须给 finding 或说明为何足够；不设统一覆盖率/变异硬阈值"
+  },
+  {
     "group": "test-code-review",
     "prefix": "TR",
     "id": "TR-01",
@@ -801,6 +807,60 @@
     "item": "NFR 结论与测试一致（H3）：测试计划/报告与 NFR 适用性结论一致——零适用写「零适用（经逐类挑战确认）」+确认记录哈希，不编造指标；适用指标有验证方案/结果（review 类以评审/结构测试证据覆盖，automated 类按适用优先级要求 nfr 证据）；记录绑定一致"
   },
   {
+    "group": "test",
+    "prefix": "TS",
+    "id": "TS-26",
+    "item": "NFR 证据与实测值（H1/H5，TODO 51/54）：每个适用 NFR 有当前指纹、非 baseline、exit=0、purpose=nfr、nfrId 精确匹配且带实测值摘要的证据；报告七列表（NFR-ID|实测值/分布|基线值/差值|阈值|环境摘要|证据ID|结论）与 EV 独立复算一致；自述 verdict/exit 0 不能覆盖超阈值；environmentHash/planHash 与原始样本可核；review/manual 须引用评审记录或真人 acceptedItems 精确接受；结论严格枚举（未通过/不通过/未达标不算通过）"
+  },
+  {
+    "group": "test",
+    "prefix": "TS",
+    "id": "TS-27",
+    "item": "NFR 测量方案与风险域（H4/H6，TODO 53/55）：计划 §3 按八列测量方案逐适用 NFR 填写（NFR-ID/场景/工作负载与数据/环境/测量口径/阈值与基线/执行映射/证据与判定）；release-blocker/required 完整，observational 可轻量；性能/容量/资源类含负载/环境/样本/聚合/预热，可靠性含故障注入/恢复目标/数据完整性，安全/隐私含反证/负面场景，易用性含人工走查与接受；执行映射绑定计划 TC-ID/槽位/证据模式；不新增固定槽位（environment 可选）"
+  },
+  {
+    "group": "test",
+    "prefix": "TS",
+    "id": "TS-28",
+    "item": "缺陷 affectedNfrIds 重验与同环境对比（H7，TODO 56）：缺陷受影响 NFR 由开发提出、测试确认/补全（无法判定扩为全部相关/适用 NFR；缩窄有依据且不删 release-blocker）；touchesExecutionPath 只触发性能/容量/资源域；受影响 NFR 有修复后有效 nfr 证据；性能/资源缺陷有同 environmentHash/planHash 的基线值与修复后值、回归预算，跨环境重测基线；保留全部尝试并分类，无 best-of-N/删除失败证据"
+  },
+  {
+    "group": "test",
+    "prefix": "TS",
+    "id": "TS-29",
+    "item": "独立验证与上线后闭环（H8，TODO 57）：release-blocker NFR 默认由测试角色独立复测（Evidence.runBy 记录执行者，不信任调用方自报）；仅汇总开发证据时报告「验证方式与范围裁剪」显式声明「仅证据汇总」、裁剪范围、授权 ESC acceptedItems（evidence-summary）与残余风险，不得写成独立验证通过；高风险可靠性/性能/兼容性 release-blocker NFR 的 GA 文档含上线后监控指标/告警阈值/观察期/回滚条件（低风险不强制；可被 post-release:<ID> 接受）"
+  },
+  {
+    "group": "test",
+    "prefix": "TS",
+    "id": "TS-30",
+    "item": "TC↔EV 证据有效性与严格结论（I1/I6，TODO 58/61）：每个计划/冻结 TC 最终为有效通过、有效失败并阻断或未执行且被精确接受；证据存在/非 baseline/exit=0/当前指纹/用途匹配/结构化或人工映射到该 TC（EV-999、借用 build EV、共享 EV 无映射均阻断）；报告用例结果、计划 vs 实际、结构化结果三方一致；最终结论与 NFR 结论严格枚举，否定词不判通过"
+  },
+  {
+    "group": "test",
+    "prefix": "TS",
+    "id": "TS-31",
+    "item": "统一阶段证据矩阵与评审后变更（I3/I4，TODO 59/60）：testing/GA 有当前指纹有效的 build、unit、functional（或显式 aggregates 配置 + 结构化 phases 证明聚合）、适用 smoke、有效 NFR 证据与缺陷回归证据；缺项给出下一步；评审批准后代码/测试变化按影响面重审或按低风险批次处置（断言删除/契约/共享状态须完整重审）；test-report 仅 release-blocker/高风险/带人工豁免按需独立评审"
+  },
+  {
+    "group": "test",
+    "prefix": "TS",
+    "id": "TS-32",
+    "item": "缺陷 red-green 链（I7，TODO 62）：blocker/major 或有自动复现条件的缺陷记录 preFixFingerprint + 复现 TC 失败证据（phase=pre-fix，exit≠0，绑定该缺陷）→ fix → 同一复现 TC 修复后通过（targeted + affectedTests）→ 必需全局验证；无法自动复现登记 redGreenException（原因/最小复现步骤/req-tester 确认；blocker 另需真人 acceptedItems defect:<id>:red-green-exception）；不得伪造/借用 pre-fix 证据；回归测试保留在长期测试集；关闭确认针对原根因"
+  },
+  {
+    "group": "test",
+    "prefix": "TS",
+    "id": "TS-33",
+    "item": "执行层确定性与归因（I9，TODO 64）：测试计划「执行环境与确定性」记录环境/依赖与版本/数据快照/随机种子/时间时区/并发隔离/独立重跑/清理；用例可独立重跑不依赖顺序；基线失败按 TC+失败签名记录，报告区分既有失败/新增失败/已修复失败并与结构化结果一致；flaky 重跑保留全部尝试并按 rerunCategory/flakyCause 归因（无原因/无限重试/quarantine 静默消除阻断）；关键/高风险用例默认测试角色独立执行，复用开发证据按「仅证据汇总」标记"
+  },
+  {
+    "group": "test",
+    "prefix": "TS",
+    "id": "TS-34",
+    "item": "oracle 强度与风险削减（I8，TODO 63，部分采纳）：关键断言能区分正确与错误实现（非 expect(true)/仅调用/仅文件存在/仅构造等弱 oracle）；弱 oracle 列 warning 由评审补充 finding；高风险核心逻辑按计划/评审可选小范围 mutation testing，存活变异转 finding 或接受残余风险，不设统一覆盖率/变异硬阈值；覆盖率仅辅助不替代需求覆盖；探索式/人工测试保留结构化记录并关联精确接受，不作为默认放行出口"
+  },
+  {
     "group": "test-code-review",
     "prefix": "TR",
     "id": "TR-08",
@@ -811,5 +871,11 @@
     "prefix": "TR",
     "id": "TR-09",
     "item": "TC 身份映射完整（TODO 48）：每个冻结 TC 至少映射一个测试（测试名/注释/describe 含 TC-ID），无孤儿 TC 引用、无一个测试条目映射多个 TC；映射与测试报告/结构化结果一致；测试未引用不存在的 TC"
+  },
+  {
+    "group": "test-code-review",
+    "prefix": "TR",
+    "id": "TR-10",
+    "item": "oracle 强度与弱断言（I8，TODO 63）：关键断言能区分正确与错误实现（正常+异常+边界断言；禁止/标记 expect(true)、assert(true)、仅检查调用/文件存在/构造函数/truthy 而无业务结果断言）；关键状态/错误码/数据一致性有具体期望；存在性/负向断言能区分实现缺失与实现存在但错误；高风险核心逻辑说明反例/变异思路；发现弱 oracle 须给 finding 或说明为何该断言足够；覆盖率/变异数据仅辅助，不得替代需求覆盖与断言质量"
   }
 ]

@@ -365,4 +365,44 @@
 | `ERR-NFR-016` | error | NFR | sampled 档案抽样/确认覆盖不足 | `[ERR-NFR-016] sampled 档案抽样/确认覆盖不足：{detail}` |
 | `ERR-NFR-017` | error | NFR | 成本评估报告缺失/未获独立评审与真人确认 | `[ERR-NFR-017] 成本评估报告缺失/未获独立评审与真人确认：{detail}` |
 | `ERR-CFG-020` | error | CFG | 配置值非法（testDesignIsolation/nfrApplicability 等） | `[ERR-CFG-020] 配置值非法：{detail}` |
+| `ERR-EVID-030` | error | EVID | 缺少满足阶段/用途的当前有效证据 | `[ERR-EVID-030] 缺少满足条件的有效证据：{detail}` |
+| `ERR-EVID-031` | error | EVID | 证据用途/kind 不匹配或借用 build/functional EV | `[ERR-EVID-031] 证据用途不匹配（借用 build/functional EV 不允许）：{detail}` |
+| `ERR-EVID-032` | error | EVID | 证据为 baseline/失败/旧指纹/dirty/最新尝试失败 | `[ERR-EVID-032] 证据为基线/失败/旧指纹/dirty/最新尝试失败：{detail}` |
+| `ERR-EVID-033` | error | EVID | functional 聚合 build/unit 证明无效 | `[ERR-EVID-033] functional 聚合 build/unit 缺少结构化 phases 证明：{detail}` |
+| `ERR-EVID-034` | error | EVID | red-green 修复前证据缺失/无效/未复现失败 | `[ERR-EVID-034] red-green 修复前证据缺失/无效：{detail}` |
+| `ERR-EVID-035` | error | EVID | red-green 修复后未命中同一复现 TC/测试被删除或绕过 | `[ERR-EVID-035] red-green 修复后未命中同一复现 TC/测试被绕过：{detail}` |
+| `ERR-EVID-036` | error | EVID | 执行上下文/runBy/dirty 来源信息缺失或与入口不符 | `[ERR-EVID-036] 执行上下文/runBy 来源缺失或不符：{detail}` |
+| `ERR-EVID-037` | error | EVID | 重跑尝试未分类/隐藏失败证据/丢弃尝试（禁止 best-of-N） | `[ERR-EVID-037] 重跑尝试未分类/丢弃失败证据：{detail}` |
+| `ERR-EVID-040` | error | EVID | 证据设计版本绑定缺失或旧设计版本未登记复用 | `[ERR-EVID-040] 证据设计版本绑定缺失或旧设计版本未登记复用：{detail}` |
+| `ERR-EVID-041` | error | EVID | 证据复用记录无效（不存在/失败/旧指纹/缺覆盖或依据） | `[ERR-EVID-041] 证据复用记录无效：{detail}` |
+| `ERR-EVID-052` | error | EVID | 证据实现输入不是当前开发轮次或实现输入已关闭 | `[ERR-EVID-052] 证据实现输入不是当前开发轮次：{detail}` |
+| `ERR-NFR-020` | error | NFR | 缺少适用 NFR 报告行或证据 ID | `[ERR-NFR-020] 缺少适用 NFR 结果行或证据 ID：{detail}` |
+| `ERR-NFR-021` | error | NFR | nfr 证据为 baseline/失败/旧指纹/非 nfr 用途 | `[ERR-NFR-021] nfr 证据为基线/失败/旧指纹/非 nfr 用途：{detail}` |
+| `ERR-NFR-022` | error | NFR | nfr 证据 nfrId 与报告行/适用集不一致 | `[ERR-NFR-022] nfr 证据 nfrId 与报告行/适用集不一致：{detail}` |
+| `ERR-NFR-023` | error | NFR | 缺实测值摘要/超阈值/独立复算失败 | `[ERR-NFR-023] 缺少实测值摘要或独立复算失败：{detail}` |
+| `ERR-NFR-024` | error | NFR | environmentHash/planHash 过旧或原始样本缺失/哈希不符 | `[ERR-NFR-024] environmentHash/planHash 过旧或原始样本校验失败：{detail}` |
+| `ERR-NFR-025` | error | NFR | 自述 verdict 与独立复算/报告摘要矛盾 | `[ERR-NFR-025] 自述 verdict/报告摘要与独立复算矛盾：{detail}` |
+| `ERR-NFR-026` | error | NFR | 报告 NFR 表头/行格式不符合当前模式 | `[ERR-NFR-026] 报告 NFR 表头/行格式不符合当前模式：{detail}` |
+| `ERR-NFR-027` | error | NFR | NFR 结论否定/缺失/非严格枚举 | `[ERR-NFR-027] NFR 结论否定/缺失/非严格枚举：{detail}` |
+| `ERR-NFR-028` | error | NFR | manual/review NFR 缺评审记录或真人精确接受 | `[ERR-NFR-028] manual/review NFR 缺评审记录或真人精确接受：{detail}` |
+| `ERR-NFR-029` | error | NFR | release-blocker/required 缺有效证据且无允许的真人接受 | `[ERR-NFR-029] release-blocker/required 缺有效证据且无允许的真人接受：{detail}` |
+| `ERR-NFR-040` | error | NFR | H4 测量方案必备字段缺失/占位/优先级裁剪不合规 | `[ERR-NFR-040] 测量方案必备字段缺失/占位：{detail}` |
+| `ERR-NFR-041` | error | NFR | 性能/容量/资源类缺负载/环境/样本/聚合/预热口径 | `[ERR-NFR-041] 性能/容量/资源类缺负载/环境/样本/聚合/预热口径：{detail}` |
+| `ERR-NFR-042` | error | NFR | 可靠性类缺故障注入/恢复目标/数据完整性判定 | `[ERR-NFR-042] 可靠性类缺故障注入/恢复目标/数据完整性：{detail}` |
+| `ERR-NFR-043` | error | NFR | 安全/隐私/合规类缺负面反证或人工合规接受 | `[ERR-NFR-043] 安全/隐私/合规类缺负面反证或人工接受：{detail}` |
+| `ERR-NFR-044` | error | NFR | 执行映射无效（TC/槽位/工具/证据模式） | `[ERR-NFR-044] NFR 执行映射无效：{detail}` |
+| `ERR-NFR-045` | error | NFR | NFR 测量 JSON 形态/schema 非法 | `[ERR-NFR-045] NFR 测量 JSON 非法：{detail}` |
+| `ERR-NFR-046` | error | NFR | threshold 操作符/单位/值与计划不一致或不支持 | `[ERR-NFR-046] 阈值与计划不一致或不支持：{detail}` |
+| `ERR-NFR-047` | error | NFR | 独立复算不达标（含 exit=0 但超阈值） | `[ERR-NFR-047] NFR 独立复算不达标：{detail}` |
+| `ERR-NFR-048` | error | NFR | sampleCount/aggregate 低于规则或原始样本校验失败 | `[ERR-NFR-048] 样本数/聚合口径不合规或原始样本校验失败：{detail}` |
+| `ERR-NFR-049` | error | NFR | 环境声明不完整/不可复现且未转 review/manual/接受 | `[ERR-NFR-049] NFR 环境声明不完整/不可复现：{detail}` |
+| `ERR-NFR-050` | error | NFR | 缺陷 affectedNfrIds 缺失/未由测试确认 | `[ERR-NFR-050] 缺陷 affectedNfrIds 缺失/未由测试确认：{detail}` |
+| `ERR-NFR-051` | error | NFR | 缺陷 affectedNfrIds 未知/不适用/无依据缩窄 | `[ERR-NFR-051] 缺陷 affectedNfrIds 未知/不适用/无依据缩窄：{detail}` |
+| `ERR-NFR-052` | error | NFR | 性能/资源缺陷缺同环境基线/修复后值或环境不可比 | `[ERR-NFR-052] 性能/资源缺陷缺同环境基线/修复后值：{detail}` |
+| `ERR-NFR-053` | error | NFR | 回归预算缺失/非法/超预算 | `[ERR-NFR-053] 回归预算缺失/超预算：{detail}` |
+| `ERR-NFR-054` | error | NFR | best-of-N/丢弃失败尝试/未分类重跑 | `[ERR-NFR-054] 禁止 best-of-N/丢弃失败尝试：{detail}` |
+| `ERR-NFR-055` | error | NFR | release-blocker NFR 仅开发自测且未标记仅证据汇总 | `[ERR-NFR-055] release-blocker NFR 缺测试独立复测且未标记仅证据汇总：{detail}` |
+| `ERR-NFR-056` | error | NFR | 仅证据汇总缺范围/授权/残余风险或声称独立验证通过 | `[ERR-NFR-056] 仅证据汇总缺范围/授权/残余风险或声称独立验证通过：{detail}` |
+| `ERR-NFR-057` | error | NFR | 高风险 NFR 缺 GA 上线后监控/告警/观察期/回滚 | `[ERR-NFR-057] 高风险 NFR 缺 GA 上线后监控/告警/观察期/回滚：{detail}` |
+| `ERR-IMPL-040` | error | IMPL | 实现输入/设计版本绑定不一致 | `[ERR-IMPL-040] 实现输入/设计版本绑定不一致：{detail}` |
 | `ERR-GEN-001` | error | GEN | 通用校验错误（迁移期未标注码的遗留错误） | `校验错误：{message}` |

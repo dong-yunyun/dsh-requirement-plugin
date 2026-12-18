@@ -48,11 +48,9 @@ export interface ScaffoldOptions {
   browser?: boolean;
 }
 
-export interface SmokeScaffoldOptions {
-  url?: string;
-  serverCommand?: string;
-  browser?: boolean;
-}
+export { smokeScaffoldContent, writeSmokeScaffold } from "./smoke-scaffold.js";
+export type { SmokeScaffoldOptions } from "./smoke-scaffold.js";
+import { smokeScaffoldContent } from "./smoke-scaffold.js";
 
 function cleanDirsFor(stack: ProjectStack): string[] {
   switch (stack) {
@@ -143,55 +141,7 @@ esac
 `;
 }
 
-export function smokeScaffoldContent(options: SmokeScaffoldOptions = {}): string {
-  const url = options.url ?? "http://127.0.0.1:3000/";
-  const server = options.serverCommand ?? "";
-  const browser = options.browser === true;
-  return `#!/usr/bin/env node
-// Generated smoke launcher (SMOKE_HTTP_OK / SMOKE_ASSET_OK / SMOKE_ASSETS_OK protocol).
-import { spawn, spawnSync } from "node:child_process";
-const URL_ = ${JSON.stringify(url)};
-const SERVER = ${JSON.stringify(server)};
-const BROWSER = ${JSON.stringify(browser)};
-let server;
-if (SERVER) server = spawn(SERVER, { stdio: "ignore", shell: true });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function fetchWithRetry(url, tries = 30) {
-  for (let i = 0; i < tries; i += 1) {
-    try { return await fetch(url); } catch { await sleep(300); }
-  }
-  throw new Error("unreachable: " + url);
-}
-try {
-  const page = await fetchWithRetry(URL_);
-  const html = await page.text();
-  console.log("SMOKE_HTTP_OK url=" + URL_ + " status=" + page.status + " mime=" + (page.headers.get("content-type") || "text/html"));
-  if (!page.ok) process.exitCode = 1;
-  const base = new URL(URL_);
-  const refs = [...html.matchAll(/(?:src|href)=["']([^"'#]+)["']/g)].map((m) => m[1]).filter((r) => /\\.(js|css|mjs|png|jpg|jpeg|svg|webp|woff2?)(\\?|$)/i.test(r));
-  let count = 0;
-  for (const ref of [...new Set(refs)]) {
-    const assetUrl = new URL(ref, base).toString();
-    const res = await fetch(assetUrl);
-    const buf = Buffer.from(await res.arrayBuffer());
-    console.log("SMOKE_ASSET_OK url=" + assetUrl + " status=" + res.status + " mime=" + (res.headers.get("content-type") || "application/octet-stream") + " bytes=" + buf.length);
-    count += 1;
-    if (!res.ok) process.exitCode = 1;
-  }
-  console.log("SMOKE_ASSETS_OK count=" + count);
-  if (BROWSER) {
-    const probe = spawnSync("node", ["-e", "process.exit(0)"], { stdio: "ignore" });
-    if (probe.status === 0 && process.env.CHROME_PATH) {
-      console.log("SMOKE_BROWSER_OK viewport=1280x800 interaction=load");
-    } else {
-      console.log("SMOKE_BROWSER_SKIPPED reason=no-browser");
-    }
-  }
-} finally {
-  if (server && !server.killed) server.kill();
-}
-`;
-}
+
 
 function agentsSkeleton(): string {
   const template = TEMPLATES["agents-guide"] ?? "# AGENTS.md\n";

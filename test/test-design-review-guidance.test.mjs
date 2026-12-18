@@ -27,8 +27,8 @@ test("checklists carry TR-08/TR-09 and TS-23/24/25 with frozen-plan/TDP/oracle/T
   assert.match(get("TS-24"), /冻结|TC-ID|SUP/);
   assert.match(get("TS-25"), /零适用|NFR 适用性/);
   // stage briefs include the new ranges (generated from spec).
-  assert.match(STAGE_BRIEFS.test_code_review, /TR-01\.\.TR-09/);
-  assert.match(STAGE_BRIEFS.testing, /TS-01\.\.TS-25/);
+  assert.match(STAGE_BRIEFS.test_code_review, /TR-01\.\.TR-10/);
+  assert.match(STAGE_BRIEFS.testing, /TS-01\.\.TS-34/);
 });
 
 test("briefs/persona: isolation assignment does not list local paths or 'see all material'; implementation brief honors frozen plan", async () => {
@@ -132,7 +132,7 @@ test("legacy requirements keep old briefing text (no isolation wording) and old 
   };
   const brief = service.briefText(legacy, "req-tester");
   assert.doesNotMatch(brief, /design-isolation assignment 期间|先调用 req_test_basis/);
-  assert.match(brief, /TS-01\.\.TS-25/);
+  assert.match(brief, /TS-01\.\.TS-34/);
   assert.doesNotMatch(brief, /可以先看全部材料/);
   // spec source has no '可以先看全部材料' instruction anywhere in the plugin sources.
   const common = readFileSync(path.resolve(import.meta.dirname, "..", "src", "service", "common.ts"), "utf8");

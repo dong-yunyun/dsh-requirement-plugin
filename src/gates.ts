@@ -56,7 +56,14 @@ import {
   nfrApplicabilityGateBlockers,
   nfrApplicabilityLegacyWarning,
   nfrApplicabilityRecordFor,
+  nfrEvidenceIndicatorsForState,
 } from "./nfr-applicability.js";
+import {
+  independentVerificationBlockers,
+  stageEvidenceBlockers,
+} from "./evidence-gates.js";
+import { implementationInputBlockers } from "./design-revisions.js";
+import { formatEvidenceBlockers } from "./evidence-model.js";
 
 // `executionMode` lives in `util` so the validator can share it without importing `gates`.
 export { executionMode };
@@ -371,6 +378,28 @@ function evidenceFingerprint(
   out.warnings.push(...result.warnings);
 }
 
+/** Stage evidence matrix gate wrapper (I3): all stages read the same matrix + selector. */
+function stageEvidenceCheck(
+  state: RequirementState,
+  stage: string,
+  out: AdvanceCheck,
+  extra: {
+    currentFingerprint?: string;
+    includeSmoke?: boolean;
+    reportMarkdown?: string;
+    planMarkdown?: string;
+  } = {},
+): void {
+  const slotCtx = slotContextForState(state);
+  const current = extra.currentFingerprint ?? slotCtx.codeFingerprint;
+  const blockers = stageEvidenceBlockers(state, stage, {
+    currentFingerprint: current,
+    slotCtx,
+    ...extra,
+  });
+  out.blockers.push(...formatEvidenceBlockers(blockers));
+}
+
 /**
  * Applicable NFR indicators of one requirement: the merged `simple-design` in simple mode, the
  * clarification artifact in standard mode. Testing uses these to require NFR evidence.
@@ -395,17 +424,7 @@ export function nfrIndicatorsFor(state: RequirementState): string[] {
  * priority release-blocker/required (zero applicability → []); legacy → all applicable indicators.
  */
 export function nfrEvidenceIndicatorsFor(state: RequirementState): string[] {
-  if (!nfrApplicabilityEnforced(state)) return nfrIndicatorsFor(state);
-  const record = nfrApplicabilityRecordFor(state).record;
-  if (!record) return [];
-  const priorityByCategory = new Map(record.rows.map((row) => [row.category, row.priority]));
-  return record.metrics
-    .filter((row) => {
-      const priority = priorityByCategory.get(row.category);
-      return row.evidenceMode === "automated" && (priority === "release-blocker" || priority === "required");
-    })
-    .map((row) => row.nfrId || row.indicator)
-    .filter(Boolean);
+  return nfrEvidenceIndicatorsForState(state);
 }
 
 /** Stages whose gate refuses process/result artifacts in git history or the index. */
@@ -549,6 +568,16 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
     const flow = branchAndCleanBlockers(state, { requireClean: true, requireHead: true });
     out.blockers.push(...flow.blockers);
     out.warnings.push(...flow.warnings);
+  }
+  // TODO 83/M7: implementation input & design revision binding (enforced); legacy only warns.
+  if (
+    ["development", "code_review", "test_code_review", "testing", "ga_analysis", "ga"].includes(
+      state.stage,
+    )
+  ) {
+    const inputCheck = implementationInputBlockers(state, [state.stage]);
+    out.blockers.push(...inputCheck.blockers);
+    out.warnings.push(...inputCheck.warnings);
   }
   // UI/front-end deliveries need real-entry smoke evidence, and every design-declared delivery
   // file must exist in the code directory (or be explicitly accepted by a human escalation).
@@ -702,9 +731,7 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
       if (state.baseCommit) {
         try {
           const current = codeFingerprint(state.codeDir, state.baseCommit);
-          evidenceFingerprint(state, ["build"], current, out);
-          evidenceFingerprint(state, ["unit"], current, out);
-          evidenceFingerprint(state, ["functional", "test"], current, out);
+          stageEvidenceCheck(state, "development", out, { currentFingerprint: current });
         } catch (error) {
           out.blockers.push(`无法计算代码指纹：${(error as Error).message}`);
         }
@@ -750,21 +777,18 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
       if (state.baseCommit) {
         try {
           const current = codeFingerprint(state.codeDir, state.baseCommit);
-          evidenceFingerprint(state, ["functional", "test"], current, out);
-          const nfr = nfrEvidenceIndicatorsFor(state);
-          if (nfr.length > 0) {
-            const report = content ?? "";
-            const nfrSection =
-              report.split(/^##\s+.*NFR.*$/m)[1]?.split(/^##\s+/m)[0] ?? report;
-            const evidenceIds = [...nfrSection.matchAll(/\bEV-\d{3}\b/g)].map((match) => match[0]);
-            if (evidenceIds.length === 0) {
-              out.blockers.push("存在 NFR 指标，但测试报告 NFR 验证结果没有引用证据 ID。");
-            }
-            for (const id of evidenceIds) {
-              if (!state.evidence.some((item) => item.id === id)) {
-                out.blockers.push(`NFR 证据不存在：${id}`);
-              }
-            }
+          stageEvidenceCheck(state, "testing", out, {
+            currentFingerprint: current,
+            includeSmoke: false,
+            reportMarkdown: content ?? undefined,
+            planMarkdown: readArtifact(state.controlDir, state.id, "test-plan") ?? undefined,
+          });
+          const report = content ?? "";
+          if (report.trim()) {
+            const independent = independentVerificationBlockers(state, report, {
+              currentFingerprint: current,
+            });
+            out.blockers.push(...formatEvidenceBlockers(independent));
           }
         } catch (error) {
           out.blockers.push(`无法计算代码指纹：${(error as Error).message}`);
@@ -788,6 +812,23 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
         const check = validateArtifact("test-report", report, state);
         out.blockers.push(...check.errors);
         out.warnings.push(...check.warnings);
+      }
+      try {
+        const current = codeFingerprint(state.codeDir, state.baseCommit);
+        stageEvidenceCheck(state, "ga_analysis", out, {
+          currentFingerprint: current,
+          includeSmoke: false,
+          reportMarkdown: report ?? undefined,
+          planMarkdown: readArtifact(state.controlDir, state.id, "test-plan") ?? undefined,
+        });
+        if (report?.trim()) {
+          const independent = independentVerificationBlockers(state, report, {
+            currentFingerprint: current,
+          });
+          out.blockers.push(...formatEvidenceBlockers(independent));
+        }
+      } catch (error) {
+        out.blockers.push(`无法计算代码指纹/证据（GA 分析）：${(error as Error).message}`);
       }
       break;
     }

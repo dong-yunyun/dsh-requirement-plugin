@@ -36,7 +36,7 @@ test("code-review CR-18 and test TS-22 are present in both execution modes and i
     assert.ok(ids.includes("CR-18"), `${mode} code_review must require CR-18`);
     assert.ok(ids.includes("CR-17"), `${mode} code_review keeps CR-17`);
   }
-  assert.match(STAGE_BRIEFS.code_review, /CR-01\.\.CR-18/);
+  assert.match(STAGE_BRIEFS.code_review, /CR-01\.\.CR-19/);
   assert.match(STAGE_BRIEFS.code_review, /CR-18/);
 
   const ts22 = CHECKLISTS.test.find((item) => item.id === "TS-22");
@@ -50,9 +50,9 @@ test("code-review CR-18 and test TS-22 are present in both execution modes and i
       assert.ok(ids.includes("TS-22"), `${mode} ${stage} must require TS-22`);
     }
   }
-  assert.match(STAGE_BRIEFS.test_design, /TS-01\.\.TS-25/);
+  assert.match(STAGE_BRIEFS.test_design, /TS-01\.\.TS-34/);
   assert.match(STAGE_BRIEFS.test_design, /TS-22/);
-  assert.match(STAGE_BRIEFS.testing, /TS-01\.\.TS-25/);
+  assert.match(STAGE_BRIEFS.testing, /TS-01\.\.TS-34/);
   assert.match(STAGE_BRIEFS.testing, /TS-22/);
   assert.match(STAGE_BRIEFS_SIMPLE.test_design, /TS-22/);
   assert.match(STAGE_BRIEFS_SIMPLE.development, /构建与工具链原则/);
@@ -77,7 +77,7 @@ test("developer/designer/tester personas and role briefs carry the build/toolcha
   }
 
   const tester = personaFor("req-tester");
-  for (const pattern of [/TS-01\.\.TS-25/, /TS-22/, /清理命令/, /重新构建/, /锁文件/, /缓存/, /网络/]) {
+  for (const pattern of [/TS-01\.\.TS-34/, /TS-22/, /清理命令/, /重新构建/, /锁文件/, /缓存/, /网络/]) {
     assert.match(tester, pattern);
   }
 

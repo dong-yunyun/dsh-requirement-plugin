@@ -587,6 +587,161 @@ export interface ApplicabilityFacts {
 
 export type VerifyScope = "targeted" | "global";
 
+/** Evidence purpose (Evidence v2): `kind` keeps the historical slot name; purpose is the semantic use. */
+export type EvidencePurpose =
+  | "build"
+  | "unit"
+  | "functional"
+  | "test"
+  | "lint"
+  | "nfr"
+  | "smoke"
+  | "targeted"
+  | "environment"
+  | "mutation";
+
+/** Run phase: `pre-fix` is red-green red-light evidence; `baseline`/`after` are defect NFR comparisons. */
+export type VerifyPhase = "pre-fix" | "baseline" | "after";
+export type ExecutionSource = "developer" | "tester" | "lead" | "human" | "unknown";
+export type RerunCategory = "environment" | "config" | "service-not-started" | "test-instability";
+export type EvidenceFormat = "auto" | "junit" | "json" | "tap" | "pytest" | "go-test-json" | "none";
+
+export interface ParsedCase {
+  id: string;
+  name: string;
+  status: "passed" | "failed" | "skipped";
+  durationMs?: number;
+  file?: string;
+  failureMessage?: string;
+}
+
+export interface ParsedEvidence {
+  format: "junit" | "json" | "tap" | "pytest" | "go-test-json";
+  total: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  cases: ParsedCase[];
+  truncated?: boolean;
+  reliable: boolean;
+  parseIssues: string[];
+  parsedAt: string;
+  phases?: Array<{ slot: string; status: "passed" | "failed" | "skipped"; suite?: string }>;
+}
+
+export type NfrAggregate = "mean" | "p95" | "p99" | "max" | "min" | "sum" | "ratio" | "count";
+
+export interface NfrThreshold {
+  operator: "<" | "<=" | ">" | ">=" | "==";
+  value: number;
+  unit: string;
+}
+
+/** NFR measurement summary stored on state; raw samples/report stay under the evidence directory. */
+export interface NfrMeasurementSummary {
+  schemaVersion: 1;
+  nfrId: string;
+  scenario: string;
+  metric: string;
+  value: number;
+  unit: string;
+  aggregate: NfrAggregate;
+  sampleCount: number;
+  threshold: NfrThreshold;
+  baselineValue?: number;
+  baselineEvidenceId?: string;
+  environmentHash: string;
+  planHash?: string;
+  selfVerdict?: "pass" | "fail";
+  computedVerdict?: "pass" | "fail";
+  rawPath?: string;
+  rawHash?: string;
+  failureCount?: number;
+}
+
+export interface EvidenceActor {
+  role?: Role | string;
+  agent?: string;
+  sessionID?: string;
+  source: ExecutionSource;
+}
+
+export interface EvidenceExecutionContext {
+  stage?: Stage;
+  commandSlot?: string;
+  source: "req_verify" | "baseline" | "imported";
+  sessionID?: string;
+  attempt?: number;
+  rerunReason?: string;
+}
+
+export interface EvidenceEnvironment {
+  os?: string;
+  arch?: string;
+  runtime?: string;
+  runtimeVersion?: string;
+  toolVersions?: Record<string, string>;
+  depsHash?: string;
+  scriptHash?: string;
+  loadParams?: Record<string, string | number>;
+  dataSnapshotHash?: string;
+  network?: "offline" | "restricted" | "online" | "unknown";
+  summary?: string;
+}
+
+export interface EvidenceReuseRecord {
+  id: string;
+  evidenceIds: string[];
+  fromDesignRevision?: string;
+  toDesignRevision: string;
+  covers: Array<{ kind: "evidence-kind" | "TC" | "NFR" | "design-item" | "slot"; ref: string }>;
+  basis: string;
+  recordedBy: string;
+  recordedAt: string;
+  crId?: string;
+}
+
+export interface DesignRevision {
+  id: string;
+  designHash: string;
+  packetVersion?: string;
+  inputHashes: { clarification?: string; p1?: string; p2?: string; simple?: string };
+  designGraphDigest?: string;
+  createdAt: string;
+  createdBy: string;
+  artifactVersions?: Partial<Record<ArtifactKind, number>>;
+  supersededAt?: string;
+  supersededBy?: string;
+}
+
+export interface ImplementationInput {
+  id: string;
+  designRevision?: string;
+  designHash?: string;
+  packetVersion?: string;
+  testPlanHash?: string;
+  baseCommit?: string;
+  branch?: string;
+  startedAt: string;
+  startedBy: string;
+  closedAt?: string;
+  closedBy?: string;
+  closeReason?: "change-request" | "review-rework" | "cancelled";
+  crId?: string;
+  legacy?: boolean;
+}
+
+export interface SmokeEvidenceSummary {
+  pageUrl?: string;
+  htmlHash?: string;
+  htmlBytes?: number;
+  assetsRecomputed?: string[];
+  assetsAsserted?: string[];
+  uiAssertions?: Array<{ id: string; selector: string; visible: boolean; action: string; state: string; result: "ok" | "fail" }>;
+  viewport?: { width: number; height: number };
+  interactions?: string[];
+}
+
 export interface Evidence {
   id: string;
   kind: string;
@@ -599,6 +754,44 @@ export interface Evidence {
   fingerprint: string;
   baseline: boolean;
   summary: string;
+  /** Evidence v2 semantic purpose; absent on legacy records (inferred from kind). */
+  purpose?: EvidencePurpose;
+  phase?: VerifyPhase;
+  suite?: string;
+  nfrIds?: string[];
+  domain?: string;
+  scenario?: string;
+  testCases?: string[];
+  runBy?: EvidenceActor;
+  execution?: EvidenceExecutionContext;
+  environment?: EvidenceEnvironment;
+  environmentHash?: string;
+  measurement?: NfrMeasurementSummary;
+  parsedSummary?: ParsedEvidence;
+  parsedPath?: string;
+  attempt?: number;
+  rerunReason?: string;
+  rerunCategory?: RerunCategory;
+  flaky?: boolean;
+  flakyCause?: "environment" | "product" | "test-script";
+  defectIds?: string[];
+  batchId?: string;
+  coveredDefects?: string[];
+  /** Design/implementation binding (TODO 83). */
+  designRevision?: string;
+  designHash?: string;
+  packetVersion?: string;
+  testPlanHash?: string;
+  implementationInputId?: string;
+  /** Before/after verification fingerprints (TODO 86 compatible). */
+  beforeFingerprint?: string;
+  afterFingerprint?: string;
+  beforeHead?: string;
+  afterHead?: string;
+  beforeDirty?: boolean;
+  afterDirty?: boolean;
+  stable?: boolean;
+  smoke?: SmokeEvidenceSummary;
   /** Layered regression scope; absent on legacy evidence (inferred from `kind`). */
   scope?: VerifyScope;
   /** Test paths/names passed to the targeted command (targeted scope only). */
@@ -658,6 +851,47 @@ export interface NfrIdLedger {
   entries: NfrIdLedgerEntry[];
 }
 
+export interface DefectNfrScope {
+  affectedNfrIds?: string[];
+  affectedNfrBasis?: string;
+  nfrImpactProposedBy?: Role;
+  nfrImpactProposedAt?: string;
+  nfrImpactConfirmedBy?: Role;
+  nfrImpactConfirmedAt?: string;
+  /** Performance/resource regression budget (proposed by developer, confirmed by tester). */
+  regressionBudget?: {
+    nfrId: string;
+    operator: "abs" | "ratio";
+    value: number;
+    basis: string;
+  };
+  /** Same-environment baseline evidence (phase=baseline) for performance/resource defects. */
+  nfrBaselineEvidenceId?: string;
+  nfrAfterEvidenceId?: string;
+  executionPathDerived?: boolean;
+  expanded?: boolean;
+}
+
+export interface RedGreenRecord {
+  preFixEvidenceId: string;
+  preFixFingerprint: string;
+  reproTcId: string;
+  reproTestFiles?: string[];
+  reproTestHash?: string;
+  failureSignature?: string;
+  recordedBy?: Role;
+  recordedAt?: string;
+}
+
+export interface RedGreenException {
+  reason: string;
+  minimalSteps: string;
+  confirmedBy: Role;
+  confirmedAt: string;
+  humanAcceptedEscalationId?: string;
+  residualRisk?: string;
+}
+
 export interface Defect {
   id: string;
   title: string;
@@ -667,6 +901,13 @@ export interface Defect {
   expected: string;
   actual: string;
   linkedCase?: string;
+  /** Affected NFR scope (TODO 56/H7). */
+  nfrScope?: DefectNfrScope;
+  affectedNfrIds?: string[];
+  affectedNfrBasis?: string;
+  /** Red-green evidence chain (TODO 62/I7). */
+  redGreen?: RedGreenRecord;
+  redGreenException?: RedGreenException;
   /**
    * Regression impact scope supplied on `req_defect(action="fix")`: `local` requires targeted
    * evidence first and then one global run; `global` requires one global run only. Absent on
@@ -786,7 +1027,9 @@ export type VerificationCommandName =
   | "lint"
   | "nfr"
   | "smoke"
-  | "targeted";
+  | "targeted"
+  | "environment"
+  | "mutation";
 
 export interface RequirementConfig {
   commands: Record<string, string>;
@@ -802,6 +1045,14 @@ export interface RequirementConfig {
    * mandatory (missing UserQuestions capability fails closed with ERR-CONF-004/007).
    */
   confirmations?: { requireHost?: boolean };
+  /** Structured test result format policy (OPT-07); default `auto`. */
+  evidenceFormat?: EvidenceFormat;
+  /** Per-slot format override (e.g. `{ functional: "junit" }`). */
+  evidenceFormats?: Record<string, EvidenceFormat>;
+  /** Aggregate proof: `functional` may include build/unit only when declared here AND proven by structured phases. */
+  aggregates?: Record<string, { includes: Array<"build" | "unit">; proof: "structured" }>;
+  /** Presentation detail of NFR risk-domain guidance only (`full` default); never relaxes gates. */
+  nfrGuidance?: "full" | "compact";
 }
 
 /** Baseline-deferred target declaration (TODO 94 §3.4). */
@@ -866,6 +1117,14 @@ export interface GaAnalysis {
   };
 }
 
+export interface BaselineCaseFailure {
+  name: string;
+  tcId?: string;
+  status: "failed" | "error" | "skipped" | "unknown";
+  signature: string;
+  failureMessage?: string;
+}
+
 /** One baseline command result together with its triage disposition (IMP-0027). */
 export interface BaselineFailure {
   name: string;
@@ -873,6 +1132,9 @@ export interface BaselineFailure {
   /** True when the operator explicitly annotated this failure as expected/config error. */
   expected: boolean;
   reason?: string;
+  /** Structured per-case failures from the baseline output (OPT-07 / TODO 64); absent on legacy states. */
+  cases?: BaselineCaseFailure[];
+  structured?: boolean;
 }
 
 /**
@@ -888,6 +1150,18 @@ export interface BaselineTriage {
   triagedAt?: string;
   /** Baseline-deferred commands (TODO 94); absent on legacy states. */
   deferred?: DeferredBaselineRecord[];
+  /** CR re-open round reused the recorded baseline instead of re-running it (M7). */
+  reusedFromRound?: string;
+}
+
+export interface VerificationSummary {
+  mode: "independent" | "evidence-summary";
+  scope: string[];
+  authorizationEscalationId?: string;
+  acceptedItems?: string[];
+  residualRisks: string[];
+  declaredAt?: string;
+  declaredBy?: Role;
 }
 
 // ------------------------------------------------------- test design isolation (TODO 44/46)
@@ -1224,6 +1498,16 @@ export interface RequirementState {
   nfrCostMetrics?: { events: number; lastEventAt?: string };
   gaAnalysis: GaAnalysis;
   autoDrive: AutoDriveState;
+  /** Evidence v2 policy (TODO 51/54/58/59): new requirements are `v2`; absent = legacy. */
+  evidencePolicy?: { mode: "legacy" | "v2"; effectiveAt?: string; authorizedBy?: string; escalationId?: string };
+  /** Design/implementation binding mode (TODO 83); new requirements are `enforced`. */
+  designConsistencyMode?: "legacy" | "enforced";
+  designRevisions?: DesignRevision[];
+  activeDesignRevision?: string;
+  implementationInputs?: ImplementationInput[];
+  activeImplementationInput?: string;
+  evidenceReuse?: EvidenceReuseRecord[];
+  verificationSummary?: VerificationSummary;
   history: Array<{
     at: string;
     from: Stage | "";

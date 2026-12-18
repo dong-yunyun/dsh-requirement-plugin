@@ -16,18 +16,13 @@
 没有缺陷时写“无”。
 
 ## 4. NFR 验证结果
-| NFR-ID | 指标 | 结果 | 证据 | 备注 |
-|---|---|---|---|---|
-| NFR-001 | 单次操作耗时 | 通过 | EV-001 | |
-| NFR-002 | 失败恢复 | 通过 | EV-001 | |
-| NFR-003 | 输入校验 | 通过 | EV-001 | |
-| NFR-004 | 插件边界 | 通过 | EV-001 | |
-| NFR-005 | 可注入依赖 | 通过 | EV-001 | |
-| NFR-006 | 阶段结果 | 通过 | EV-001 | |
-| NFR-007 | 运行环境 | 通过 | EV-001 | |
-| NFR-008 | 错误提示 | 通过 | EV-001 | |
+> H1/H5（TODO 51/54）：七列结果表。结论只接受严格枚举（通过/达标/pass 或 未通过/不通过/未达标/fail）；automated 行必须引用当前指纹、非 baseline、exit=0、purpose=nfr 且带实测值与阈值独立复算通过的 EV（EV 的 measurement/原始 JSON 为准；报告摘要与复算矛盾阻断）；review/manual 行引用评审记录（REVIEW:<stage>）或真人 acceptedItems 精确接受（nfr:<NFR-ID>:manual / nfr:<NFR-ID>:review），不得伪造 EV。零适用时写「零适用（经逐类挑战确认…）」不列行。
 
-> 零适用时写 `零适用（经逐类挑战确认；哈希 <sha256 前 12 位>；记录见 state.nfrApplicability）`，不得写「无」或编造指标；适用指标逐条写结果/证据（automated 引 EV；review 引评审记录/结构测试）。
+| NFR-ID | 实测值/分布 | 基线值/差值 | 阈值 | 环境摘要 | 证据ID | 结论 |
+|---|---|---|---|---|---|---|
+| NFR-001 | 183 ms (p95, n=30) | 175 ms（+8 ms） | <200ms | Node 22/Linux x64/4C8G | EV-012 | 通过 |
+
+> NFR 结论含「未通过/不通过/未达标」不得按通过放行（ERR-NFR-027）；超阈值/exit 0 但自述 pass 由插件独立复算阻断（ERR-NFR-023/047）。
 
 ## 5. 最终结论
 > 只接受严格枚举：`PASS` 或 `通过`（通过），`FAIL`/`不通过`/`未通过`/`失败`（不通过）。禁止否定词混写或子串判定；结论与结构化判定不一致会被拒绝（ERR-TEST-070）。
@@ -40,9 +35,11 @@ PASS
 ## 7. 计划 vs 实际执行
 > 逐条列出测试计划中的每个 TC 的计划与实际结果（通过/失败/未执行）、证据 ID；证据 ID 必须存在、非 baseline、exit=0、当前代码指纹且 kind ∈ functional/test/unit/targeted/smoke/nfr；结构化测试结果优先映射 TC，无结构化结果时必须在「证据映射/说明」写明测试名/断言与 TC 的对应（≥8 字符、非占位），否则 ERR-EVID-021；未执行项在「升级ID」列填写已解决的 ESC-xxx（需与 §8 对应），并在「接受项键」列写出被接受该 TC 的精确键（如 TC-001；与升级 acceptedItems 精确匹配，禁止子串）。所有计划 TC 都必须出现。
 
-| TC | 计划 | 实际结果 | 证据ID | 证据映射/说明 | 升级ID | 接受项键 |
-|---|---|---|---|---|---|---|
-| TC-001 | 通过 | 通过 | EV-001 | tests/subtract.test.js 断言 5-3 返回 2 | — | — |
+| TC | 计划 | 实际结果 | 证据ID | 证据映射/说明 | 升级ID | 接受项键 | 失败分类 |
+|---|---|---|---|---|---|---|---|
+| TC-001 | 通过 | 通过 | EV-001 | tests/subtract.test.js 断言 5-3 返回 2 | — | — | — |
+
+> I9（TODO 64）：`失败分类` 取值 `—（通过）/ 既有失败 / 新增失败 / 已修复失败 / 未执行`，须与基线结构化失败签名和当前结构化结果一致（ERR-TEST-041）。
 
 ## 8. 未覆盖/未自动化条目
 
@@ -56,13 +53,13 @@ PASS
 
 > 逐条列出缺陷的修复影响面与分层回归证据（TS-19）。局部修复（impactScope=local）必须先有通过的 targeted 证据（`req_verify(scope="targeted", targets=[...])`，目标覆盖 linkedCase 与 affectedTests），再有通过的一次全局证据（functional/test）；全局影响修复（impactScope=global）直接全局一次。同一修复轮次（fixedAt + 当前代码指纹）只允许一次全局验证；新修复或新指纹开启新一轮。
 
-| 缺陷 | 影响面（local/global） | 局部证据（targeted） | 全局证据（每轮一次） | 说明 |
-|---|---|---|---|---|
-| BUG-001 | global | — | EV-001 | 修复后全局回归一次通过 |
+| 缺陷 | 影响面（local/global） | affected NFR-ID（测试确认） | 局部证据（targeted） | 全局证据（每轮一次） | NFR 证据（基线/修复后/预算/环境） | red-green（复现TC/红灯EV/修复前指纹/绿灯EV/例外与确认） | 说明 |
+|---|---|---|---|---|---|---|---|
+| BUG-001 | global | NFR-001 | — | EV-001 | EV-009（baseline）/EV-010（after）；预算 abs 5ms；environmentHash 一致 | TC-003；EV-007（exit=1，pre-fix）；绿灯 EV-008 | 修复后全局回归一次通过 |
 
 没有缺陷时写“无”。
 
-> 触及执行路径的缺陷修复或需求存在 NFR 指标时，必须提供当前代码指纹下通过、修复后的 nfr 证据（EV-xxx），缺失则缺陷验证被拒绝（IMP-0038）。
+> 缺陷 NFR 重验（H7）：开发在 req_defect(fix) 提出 affectedNfrIds，测试在 req_defect(verify) 确认/补全（无法判定扩为全部相关/适用 NFR；缩窄须依据且不得删除 release-blocker）；touchesExecutionPath 只映射性能/容量/资源域 NFR。性能/资源缺陷需同环境基线值+修复后值+回归预算（environmentHash/planHash 一致），跨环境必须重测基线；重跑保留全部尝试并分类，禁止 best-of-N。red-green（I7）：blocker/major 在修复前由测试运行 req_verify(scope="targeted", targets=[TC-xxx], defectId=..., phase="pre-fix") 采集失败证据，修复后同一 TC 通过；无法自动复现须登记 redGreenException（原因/最小复现步骤/req-tester 确认；blocker 另需真人 acceptedItems defect:<id>:red-green-exception）；回归 TC 必须保留在长期测试集。
 
 ## 10. 进程清收与泄漏检查（IMP-0038）
 
@@ -89,3 +86,23 @@ PASS
 | 补充ID | 来源/触发原因 | 补充内容 | 关联设计条目/测试点 | 执行结果 | 证据 |
 |---|---|---|---|---|---|
 | SUP-001 | 执行中发现 REQ-001 边界未覆盖 | 输入 0 与 -0 返回 0 且符号保留 | TDP-003 / REQ-001 | 通过 | EV-005 |
+
+## 13. 验证方式与范围裁剪
+> H8（TODO 57）：独立验证为默认。release-blocker 级 NFR 默认由测试角色独立复测（req_tester 调用 req_verify，runBy.role=req-tester）。仅汇总开发证据时**必须**显式声明「验证方式：仅证据汇总」，列出裁剪范围（未独立复测的 TC/NFR/证据）、授权来源（resolved ESC acceptedItems 精确含 evidence-summary 或 evidence-summary:<NFR-ID>）与残余风险；不得写成「独立验证通过」，不得自动等同独立验证通过。
+
+验证方式：独立验证
+裁剪范围：无
+残余风险：无
+授权来源：无
+
+## 14. 重跑记录
+> OPT-07 / I9（TODO 25/64）：同指纹失败后重跑必须带 rerunReason 与 rerunCategory（environment/config/service-not-started/test-instability），只有 test-instability 记 flaky=true 并进一步归因 flakyCause（产品/测试脚本）；保留全部尝试并逐条列出，禁止 best-of-N/删除失败尝试/quarantine 静默消除；同一指纹重跑 >3 次需真人 acceptedItems 含 rerun:<槽位>:<指纹>。无重跑时写「无」。
+
+| 证据ID | 槽位/目标 | 尝试 | 重跑类别 | 原因 | 前次失败证据 | 归因/失败签名 |
+|---|---|---|---|---|---|---|
+|  |  |  |  |  |  |  |
+
+## 15. 辅助数据与探索式记录（可选）
+> 行/分支覆盖率与 mutation 结果仅作发现未测区域的辅助，不替代需求覆盖与断言质量，不设统一阈值；探索式/人工测试记录操作/观察/结论/接受并关联 ESC 精确接受。无则写「无」。
+
+无

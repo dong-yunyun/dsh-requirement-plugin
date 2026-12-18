@@ -106,6 +106,7 @@ import {
 } from "../test-basis.js";
 import { planIdsFromMarkdown } from "../test-points.js";
 import { invalidateNfrApplicability } from "../nfr-applicability.js";
+import { recordDesignRevision } from "../design-revisions.js";
 import {
   extractUserRegions,
   replaceFirstUserRegion,
@@ -1125,6 +1126,31 @@ export async function artifactAction(
             : {}),
         };
         appendArtifactRecord(current, record);
+        if (
+          input.kind === "clarification" ||
+          input.kind === "design-p1" ||
+          input.kind === "design-p2" ||
+          input.kind === "simple-design"
+        ) {
+          // TODO 83/M1: every design artifact submission records a new DesignRevision (content hash)
+          // inside the same state transaction; old evidence becomes bound to the previous revision.
+          const revision = recordDesignRevision(current, input.kind, context.agent);
+          if (revision) {
+            appendEvent(current.controlDir, current.id, {
+              at: nowIso(),
+              actor: context.agent,
+              action: "design.revision.recorded",
+              stage: current.stage,
+              revision: current.revision,
+              detail: {
+                designRevision: revision.id,
+                designHash: revision.designHash,
+                kind: input.kind,
+                artifactVersion: version,
+              },
+            });
+          }
+        }
         if (input.kind === "clarification" || input.kind === "simple-design") {
           if (
             current.nfrApplicability &&

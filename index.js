@@ -460,8 +460,37 @@ function toolDefinitions(config, host) {
           nfr: str('NFR 验证命令'),
           smoke: str('界面冒烟命令：启动真实服务后 GET 页面并断言 SMOKE_HTTP_OK、逐个断言页面引用的静态资源（SMOKE_ASSET_OK）与汇总（SMOKE_ASSETS_OK）、有浏览器时无头浏览器 1280x800 渲染并至少一次关键交互（SMOKE_BROWSER_OK viewport=1280x800 interaction=...）'),
           targeted: str('缺陷局部回归命令（受影响测试）：可含 {targets} 占位，req_verify(scope="targeted", targets=[...]) 时替换为测试路径/名称；autoDetect 识别 package.json 的 test:targeted / test:affected'),
+          environment: str('可选环境矩阵/上下文槽位命令（不替代 nfr 通过证据；计划声明 environment 槽位时才需要）'),
+          mutation: str('可选 mutation testing 命令（仅高风险核心逻辑按计划/评审选择性使用，不进入默认基线/不做统一阈值）'),
         }),
         redetect: bool('重新自动探测命令'),
+        evidenceFormat: enumOf(['auto', 'junit', 'json', 'tap', 'pytest', 'go-test-json', 'none'], '结构化测试结果格式（OPT-07；默认 auto）'),
+        evidenceFormats: obj(
+          {
+            build: enumOf(['auto', 'junit', 'json', 'tap', 'pytest', 'go-test-json', 'none']),
+            unit: enumOf(['auto', 'junit', 'json', 'tap', 'pytest', 'go-test-json', 'none']),
+            functional: enumOf(['auto', 'junit', 'json', 'tap', 'pytest', 'go-test-json', 'none']),
+            nfr: enumOf(['auto', 'junit', 'json', 'tap', 'pytest', 'go-test-json', 'none']),
+            smoke: enumOf(['auto', 'junit', 'json', 'tap', 'pytest', 'go-test-json', 'none']),
+            targeted: enumOf(['auto', 'junit', 'json', 'tap', 'pytest', 'go-test-json', 'none']),
+            environment: enumOf(['auto', 'junit', 'json', 'tap', 'pytest', 'go-test-json', 'none']),
+            mutation: enumOf(['auto', 'junit', 'json', 'tap', 'pytest', 'go-test-json', 'none']),
+          },
+          '按槽位覆盖结构化结果格式（例如 {functional:"junit"}）',
+        ),
+        aggregates: obj(
+          {
+            functional: obj(
+              {
+                includes: arr(str(), '聚合包含的槽位（仅 build/unit）'),
+                proof: enumOf(['structured'], '证明方式（固定 structured：须由 parsedSummary.phases 证明）'),
+              },
+              ['includes', 'proof'],
+            ),
+          },
+          '聚合声明：functional 聚合 build/unit 必须在配置中显式声明且由结构化 phases 证明，不能靠命令名推断',
+        ),
+        nfrGuidance: enumOf(['full', 'compact'], 'NFR 风险域指导展示详细度（仅影响模板/简报，不改变门禁）'),
         probe: bool('只读探针试运行（默认 false）：仅执行 --version/--help 等只读参数并带超时；failed 拒绝且不写 state；结果写入 state.commandProbes 并记 command.probe 事件'),
         baselineDeferred: arr(
           obj(
@@ -740,6 +769,26 @@ function toolDefinitions(config, host) {
           requirementIds: arr(str(), '受影响的基线需求 ID'),
           changeId: str('变更请求 ID'),
           note: str('说明'),
+          evidenceReuse: arr(
+            obj(
+              {
+                evidenceIds: arr(str(), '被复用的旧证据 ID 列表'),
+                covers: arr(
+                  obj(
+                    {
+                      kind: enumOf(['evidence-kind', 'TC', 'NFR', 'design-item', 'slot'], '覆盖项类型'),
+                      ref: str('覆盖项引用（如 functional/TC-001/NFR-001/slot:functional）'),
+                    },
+                    ['kind', 'ref'],
+                  ),
+                  '覆盖的用途/TC/NFR/条目',
+                ),
+                basis: str('复用依据（影响分析；非占位）'),
+              },
+              ['evidenceIds', 'covers', 'basis'],
+            ),
+            'CR 关闭时（仅主控）登记显式证据复用：设计语义变化后旧证据默认失效；复用须覆盖全部必需项并经主控批准',
+          ),
         },
         ['action'],
       ),
@@ -781,6 +830,10 @@ function toolDefinitions(config, host) {
         scope: enumOf(['targeted', 'global'], '检视/验证范围：targeted=受影响测试局部回归；global=全局验证（只接受 functional/test，其他命令传 global 会被拒绝且不计为全局证据）'),
         targets: arr(str(), 'scope="targeted" 的受影响测试路径/名称（须覆盖缺陷 linkedCase 与 affectedTests）；省略时若传 defectId 则取该缺陷 affectedTests'),
         defectId: str('关联缺陷 ID（可选，记录在证据中；局部回归目标可取自缺陷 affectedTests）'),
+        phase: enumOf(['pre-fix', 'baseline', 'after'], '运行阶段：pre-fix=red-green 红灯证据（修复前复现失败，需 scope=targeted 与 defectId）；baseline/after=缺陷 NFR 同环境对比证据'),
+        rerunReason: str('重跑原因（同指纹此前有失败证据时必填，≥4 字符）'),
+        rerunCategory: enumOf(['environment', 'config', 'service-not-started', 'test-instability'], '重跑分类（仅 test-instability 记 flaky=true）'),
+        flakyCause: enumOf(['environment', 'product', 'test-script'], 'flaky 进一步归因（test-instability 时产品/测试脚本）'),
       }),
       run: (args, call) => service.verify(call.controlDir, call.service, args),
     }),
@@ -806,7 +859,27 @@ function toolDefinitions(config, host) {
           affectedTests: arr(str(), '局部修复的受影响测试路径/名称清单（impactScope="local" 时必填）'),
           impactAnalysis: str('影响面分析说明'),
           touchesExecutionPath: bool(
-            '修复是否触及关键执行路径（性能/资源敏感）；为 true 或需求存在 NFR 指标时，缺陷验证前必须有当前指纹下通过、修复后的 nfr 证据',
+            '修复是否触及关键执行路径（性能/资源敏感）；为 true 时只触发性能/容量/资源域 NFR 重验，缺陷验证前须有当前指纹下通过、修复后的 nfr 证据',
+          ),
+          affectedNfrIds: arr(str(), '受影响 NFR-ID（NFR-xxx；fix 由开发提出、verify 由测试确认/补全；无法判定时扩为全部相关适用 NFR）'),
+          affectedNfrBasis: str('affectedNfrIds 推导依据（diff/模块/执行路径/影响面）'),
+          regressionBudget: obj(
+            {
+              nfrId: str('关联 NFR-ID'),
+              operator: enumOf(['abs', 'ratio'], '回归预算类型：abs 绝对增量 / ratio 相对回归百分比'),
+              value: num('回归预算数值'),
+              basis: str('预算依据'),
+            },
+            ['nfrId', 'operator', 'value', 'basis'],
+          ),
+          redGreenException: obj(
+            {
+              reason: str('无法自动复现原因（≥8 字符）'),
+              minimalSteps: str('最小复现步骤（≥8 字符）'),
+              confirmedBy: str('确认人（必须 req-tester）'),
+              residualRisk: str('残余风险'),
+            },
+            ['reason', 'minimalSteps'],
           ),
         },
         ['action'],
@@ -851,6 +924,15 @@ function toolDefinitions(config, host) {
         requirementId: requirementIdParam,
         version: str('版本'),
         notes: str('已知限制'),
+        postRelease: obj(
+          {
+            metrics: str('上线后监控指标（监控对象/指标名/采集位置/单位）'),
+            alertThresholds: str('告警阈值/触发条件'),
+            observationWindow: str('观察期（时长/起止条件/样本要求）'),
+            rollbackConditions: str('回滚条件/步骤/责任人'),
+          },
+          '高风险可靠性/性能/兼容性 release-blocker NFR 的上线后闭环（低风险不适用）',
+        ),
       }),
       run: (args, call) => service.deliverGa(call.controlDir, call.service, args),
     }),

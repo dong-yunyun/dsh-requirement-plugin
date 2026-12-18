@@ -113,6 +113,23 @@ import {
 } from "./nfr-applicability.js";
 import { testCaseEvidenceBlockers, validateSupplementCases } from "./test-evidence.js";
 import { isWorkflowV2 } from "./workflow-version.js";
+import { formatEvidenceBlockers, parseStrictOutcome } from "./evidence-model.js";
+import {
+  independentVerificationBlockers,
+  nfrEvidenceBlockers,
+  parseNfrReport,
+} from "./evidence-gates.js";
+import { nfrPlanMetricRows } from "./nfr-evidence.js";
+import { parseNfrPlan, planTcIds } from "./nfr-plan.js";
+import {
+  baselineCasesForSlot,
+  classifyFailure,
+  hasStructuredBaseline,
+  parseDeterminismSection,
+  parseReportFailureClasses,
+  quarantineBlockers,
+  rerunAuditBlockers,
+} from "./test-determinism.js";
 import {
   getSectionMode,
   matchSections,
@@ -4301,13 +4318,9 @@ function checkRiskEscalationLine(
 type ExecutionOutcome = "pass" | "fail" | "not_run" | "unknown";
 
 function executionOutcome(status: string): ExecutionOutcome {
-  const value = status.trim();
-  if (/^(通过|pass|passed|ok)$/i.test(value)) return "pass";
-  if (/^(失败|fail|failed)$/i.test(value)) return "fail";
-  if (/^(未执行|未运行|未覆盖|未自动化|not\s*run|not\s*executed|unexecuted|skipped?)$/i.test(value)) {
-    return "not_run";
-  }
-  return "unknown";
+  const parsed = parseStrictOutcome(status, "tc-result");
+  if (parsed === "not-run") return "not_run";
+  return parsed === "invalid" ? "unknown" : parsed;
 }
 
 /** Lines of a report outside the given level-2 sections. */
@@ -5080,6 +5093,51 @@ function validateTestPlanInMode(
     }
   }
 
+  // H4 (TODO 53): the 8-column measurement plan is validated when present; legacy old-column plans
+  // keep working with warnings (migration).
+  if (state && state.id && state.controlDir) {
+    const priorities: Record<string, string> = {};
+    const categories: Record<string, string> = {};
+    if (nfrApplicabilityEnforced(state)) {
+      const current = nfrApplicabilityRecordFor(state);
+      const record = current.record;
+      if (record) {
+        const priorityByCategory = new Map(record.rows.map((row) => [row.category, String(row.priority ?? "required")]));
+        for (const metric of record.metrics) {
+          if (!metric.nfrId) continue;
+          priorities[metric.nfrId] = priorityByCategory.get(metric.category) ?? "required";
+          categories[metric.nfrId] = metric.category;
+        }
+      }
+    }
+    const tcIds = planTcIds(markdown);
+    const parsedPlan = parseNfrPlan(markdown, nfrPlanMetricRows(state), {
+      priorities,
+      categories,
+      tcIds: tcIds.length > 0 ? tcIds : tcs,
+    });
+    const planErrors = formatEvidenceBlockers(parsedPlan.errors);
+    const planWarnings = formatEvidenceBlockers(parsedPlan.warnings);
+    if (parsedPlan.format === "v2") {
+      out.errors.push(...planErrors);
+      out.warnings.push(...planWarnings);
+    } else {
+      out.warnings.push(...planErrors, ...planWarnings);
+    }
+    // I9 (TODO 64): deterministic execution section for new requirements.
+    const determinism = parseDeterminismSection(markdown, {
+      enforced: state.evidencePolicy?.mode === "v2",
+    });
+    if (determinism.blockers.length > 0 || determinism.warnings.length > 0) {
+      const messages = [
+        ...formatEvidenceBlockers(determinism.blockers),
+        ...formatEvidenceBlockers(determinism.warnings),
+      ];
+      if (determinism.blockers.length > 0) out.errors.push(...messages);
+      else out.warnings.push(...messages);
+    }
+  }
+
   const difference = sectionText(markdown, [
     "与 P2 用例差异",
     "与P2用例差异",
@@ -5448,19 +5506,51 @@ function validateTestReportInMode(
         "测试报告#NFR验证结果",
       );
     }
-    if (!/(通过|达标|pass|passed)/i.test(nfrSection)) {
-      pushIssue(out, "ERR-TEST-045", undefined, "测试报告#NFR验证结果");
-    }
   } else if (nfrIndicators.length > 0) {
     for (const indicator of nfrIndicators) {
       if (!nfrSection.includes(indicator)) {
         pushIssue(out, "ERR-TEST-044", { indicator }, "测试报告#NFR验证结果");
       }
     }
-    if (!/(通过|达标|pass|passed)/i.test(nfrSection)) {
+  }
+  // H1/H5 (TODO 51/54): strict NFR conclusions (no substring pass; 未通过/不通过/未达标 are failures).
+  const nfrReport = parseNfrReport(markdown);
+  if (nfrReport.rows.length > 0) {
+    for (const row of nfrReport.rows) {
+      const outcome = parseStrictOutcome(row.conclusionCell, "nfr-conclusion");
+      if (outcome === "fail") {
+        pushIssue(
+          out,
+          "ERR-NFR-027",
+          { detail: `NFR ${row.nfrId ?? row.key} 结论为未通过/不达标（「${row.conclusionCell}」），不能放行。` },
+          "测试报告#NFR验证结果",
+        );
+      } else if (outcome === "invalid") {
+        pushIssue(
+          out,
+          "ERR-NFR-027",
+          { detail: `NFR ${row.nfrId ?? row.key} 结论「${row.conclusionCell}」必须为严格枚举（通过/达标/pass 或 未通过/不通过/未达标/fail）。` },
+          "测试报告#NFR验证结果",
+        );
+      }
+    }
+  } else {
+    if (/未通过|不通过|未达标|不达标/.test(nfrSection)) {
+      pushIssue(out, "ERR-NFR-027", { detail: "NFR 结论包含否定表述（未通过/不通过/未达标），不得按通过放行。" }, "测试报告#NFR验证结果");
+    } else if (!/(通过|达标|pass|passed)/i.test(nfrSection)) {
       pushIssue(out, "ERR-TEST-045", undefined, "测试报告#NFR验证结果");
     }
   }
+  const nfrGateNeeded =
+    state.evidencePolicy?.mode === "v2" ||
+    nfrReport.format === "v2" ||
+    state.nfrApplicabilityMode === "enforced";
+  const nfrGateBlockers = nfrGateNeeded
+    ? nfrEvidenceBlockers(state, markdown, state.codeFingerprint, {
+        planMarkdown: testPlanMarkdown,
+      })
+    : [];
+  out.errors.push(...formatEvidenceBlockers(nfrGateBlockers));
 
   const enforcedReport = testDesignIsolationEnforced(state);
   let finalVerdictData: { finalVerdict: "pass" | "fail"; verdicts: unknown[]; frozenTcIds: string[] } | undefined;
@@ -5516,8 +5606,21 @@ function validateTestReportInMode(
     });
     out.errors.push(...evidenceCheck.errors);
     out.warnings.push(...evidenceCheck.warnings);
+    const independentBlockers =
+      state.evidencePolicy?.mode === "v2"
+        ? independentVerificationBlockers(state, markdown, {
+            currentFingerprint: state.codeFingerprint,
+          })
+        : [];
+    out.errors.push(...formatEvidenceBlockers(independentBlockers));
+    const structuredVerdict: "pass" | "fail" =
+      evidenceCheck.finalVerdict === "pass" &&
+      nfrGateBlockers.length === 0 &&
+      independentBlockers.length === 0
+        ? "pass"
+        : "fail";
     finalVerdictData = {
-      finalVerdict: evidenceCheck.finalVerdict,
+      finalVerdict: structuredVerdict,
       verdicts: evidenceCheck.verdicts,
       frozenTcIds,
     };
@@ -5533,21 +5636,22 @@ function validateTestReportInMode(
       .split("\n")
       .map((line) => line.replace(/[\s*_`#]/g, "").replace(/[。.]$/, "").trim())
       .find(Boolean) ?? "";
-    let declared: "pass" | "fail" | "invalid" = "invalid";
-    if (/^(PASS|通过)$/i.test(conclusionSection)) declared = "pass";
-    else if (/^(FAIL|不通过|未通过|失败)$/i.test(conclusionSection)) declared = "fail";
+    const strictConclusion = parseStrictOutcome(conclusionSection, "final-conclusion");
+    const declared: "pass" | "fail" | "invalid" =
+      strictConclusion === "pass" ? "pass" : strictConclusion === "fail" ? "fail" : "invalid";
     if (declared === "invalid") {
       pushIssue(out, "ERR-TEST-070", { detail: `最终结论必须为严格枚举 PASS/通过 或 FAIL/不通过/未通过/失败（当前：「${conclusionSection}」）。` }, "测试报告#最终结论");
-    } else if (declared !== evidenceCheck.finalVerdict) {
-      pushIssue(out, "ERR-TEST-070", { detail: `报告最终结论 ${declared} 与结构化判定 ${evidenceCheck.finalVerdict} 不一致。` }, "测试报告#最终结论");
+    } else if (declared !== structuredVerdict) {
+      pushIssue(out, "ERR-TEST-070", { detail: `报告最终结论 ${declared} 与结构化判定 ${structuredVerdict} 不一致。` }, "测试报告#最终结论");
     }
-    if (evidenceCheck.finalVerdict !== "pass") {
-      out.errors.push("[ERR-TEST-070] 测试报告结构化判定未通过（存在未通过/未接受未执行/无效证据的冻结 TC，或有未关闭缺陷）。");
+    if (structuredVerdict !== "pass") {
+      out.errors.push("[ERR-TEST-070] 测试报告结构化判定未通过（存在未通过/未接受未执行/无效证据的冻结 TC、NFR 证据无效或有未关闭缺陷）。");
     }
   } else {
     const conclusion = sectionText(markdown, ["最终结论"]);
-    if (!/(PASS|通过)/i.test(conclusion)) {
-      pushIssue(out, "ERR-TEST-040", undefined, "测试报告#最终结论");
+    const strictConclusion = parseStrictOutcome(conclusion.trim(), "final-conclusion");
+    if (strictConclusion !== "pass") {
+      pushIssue(out, "ERR-TEST-040", { detail: "最终结论必须为严格枚举 PASS/通过（未通过/不通过/否定表述不得判为通过）。" }, "测试报告#最终结论");
     }
     const sup = validateSupplementCases(markdown, state, {
       enforced: false,
@@ -5582,6 +5686,56 @@ function validateTestReportInMode(
   }
   if (!/代码指纹/.test(markdown)) {
     pushIssue(out, "ERR-TEST-041", undefined, "测试报告#代码指纹");
+  }
+  // I9 (TODO 64): rerun/flaky audit, quarantine acceptance and baseline failure attribution.
+  const rerunAudit = rerunAuditBlockers(state, markdown);
+  out.errors.push(...formatEvidenceBlockers(rerunAudit.blockers));
+  out.errors.push(...formatEvidenceBlockers(quarantineBlockers(state, markdown)));
+  if (hasStructuredBaseline(state)) {
+    const baselineCases = (state.baselineTriage?.failures ?? []).flatMap((failure) => failure.cases ?? []);
+    const currentCases = state.evidence
+      .filter((ev) => !ev.baseline && ev.parsedSummary && ev.parsedSummary.reliable !== false)
+      .flatMap((ev) =>
+        (ev.parsedSummary?.cases ?? []).map((item) => ({
+          name: item.name || item.id,
+          status: item.status,
+          ...(item.failureMessage ? { failureMessage: item.failureMessage } : {}),
+        })),
+      );
+    const declaredClasses = parseReportFailureClasses(markdown);
+    for (const tcId of tcs) {
+      const res = resultOutcome.get(tcId);
+      const act = planActualOutcome.get(tcId);
+      const result: "pass" | "fail" | "not-run" | "invalid" =
+        res === "pass" && (act === undefined || act === "pass")
+          ? "pass"
+          : res === "fail" || act === "fail"
+            ? "fail"
+            : res === "not_run" || act === "not_run"
+              ? "not-run"
+              : "invalid";
+      const expected = classifyFailure({ tcId, result, baselineCases, currentCases });
+      const declared = (declaredClasses[tcId] ?? "").trim();
+      if (!declared) {
+        pushIssue(
+          out,
+          "ERR-TEST-041",
+          { detail: `测试报告缺少 TC ${tcId} 的「失败分类」列值（基线/当前结构化结果可判定应为 ${expected}）。` },
+          "测试报告#计划 vs 实际执行",
+        );
+        continue;
+      }
+      const normalizedDeclared = declared.replace(/^—$|^-$|^无$/, "—");
+      const acceptedNone = expected === "—" && /^(—|-|无|无失败|通过)$/.test(declared);
+      if (!acceptedNone && normalizedDeclared !== expected) {
+        pushIssue(
+          out,
+          "ERR-TEST-041",
+          { detail: `测试报告 TC ${tcId} 的失败分类「${declared}」与基线/当前结构化结果不一致（应为 ${expected}）。` },
+          "测试报告#计划 vs 实际执行",
+        );
+      }
+    }
   }
   return out;
 }

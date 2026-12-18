@@ -365,7 +365,7 @@
 
 ### 25. OPT-07 证据适配器、smoke 脚手架与 flaky 审计（P1，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 3A 组）。实现位置：`src/evidence-adapters.ts`、`src/smoke-scaffold.ts`、`scripts/scaffold-smoke.mjs`、`src/scaffold.ts`（复用 smokeScaffoldContent/writeSmokeScaffold）、`src/service/dev.ts`（解析写入 parsedSummary/parsedPath、重跑审计 planRerunFor、attempt/rerun/flaky 字段）、`src/config-check.ts`/`src/service/create.ts`（evidenceFormat/evidenceFormats、environment/mutation 槽位）、`src/validation.ts`（报告 §7/重跑记录校验）；测试：`test/evidence-v2.test.mjs`、`test/test-determinism.test.mjs`，旧 flaky 相关回归在 `test/` 既有夹具。剩余/注意：smoke 脚手架输出标准 SMOKE_* 协议 + htmlSha256（M4/92 逐元素扩展字段接口未实现，留待第 85 项）；`rerunCategory` 仅 test-instability 记 flaky，`flakyCause` 可选并在报告归因审计时要求；畸形结构化输出在门禁中按 `reliable=false` fail-closed 处理。
 - 问题/目标：证据只有退出码 + 日志，不解析 JUnit/JSON/TAP/go-test-json/pytest；smoke 只有协议没有可复用脚手架；失败后重跑可直接覆盖成"全绿"；设计 `src/evidence-adapters.ts` 将标准输出解析为 `{total,passed,failed,skipped,cases[]}`（`Evidence.parsedSummary`/`parsedPath`，`evidenceFormat(s)` 配置与自动识别），TC 与结构化结果按 `TC-NN` 名称映射并校验矛盾（`EVID-002`）；`src/smoke-scaffold.ts` 生成 `build/smoke.mjs`（启动服务/GET 页面/解析静态资源/可选 Playwright 1280x800+交互，输出既有 `SMOKE_*` 标记）；重跑必须传 `rerunReason`，记录 `{attempt, rerunReason, flaky}`，无原因重跑被拒（`EVID-003`），test-report §12 登记 flaky。
 - 设计：docs/2026-12-18-plugin-optimization-design.md#opt-07-证据采集适配器smoke-脚手架与-flaky-审计（§4.7 OPT-07 证据采集适配器、smoke 脚手架与 flaky 审计）
 - 验收要点：
@@ -726,7 +726,7 @@
 
 ### 51. NFR 证据门禁统一（P0，H1，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 3A 组；旧 4/5 列计划/报告兼容并告警）。实现位置：`src/evidence-model.ts`、`src/evidence-select.ts`、`src/nfr-measurement.ts`、`src/nfr-evidence.ts`（`nfrEvidenceBlockers`）、`src/validation.ts`（报告 §4 严格结论与统一门禁）、`src/gates.ts`（testing/ga_analysis/GA 复用）；测试：`test/nfr-plan-evidence.test.mjs`；复用 `src/evidence-select.ts` 统一选择器。剩余：legacy 4/5 列报告在 v2 需求上仍为 warning 迁移期兼容（未强制 error）；`nfrEvidenceBlockers` 的 environmentHash 重算依赖传入环境上下文/计划 tokens，插件未从依赖锁自动推导 depsHash。
 - 问题/目标：`src/validation.ts`（`validateTestReport` 的 NFR 章节校验，约 3199-3216）与 `src/gates.ts`（testing NFR 分支，约 486-504）只检查报告含指标文本、“通过/达标/pass”子串、EV 编号存在；未校验 EV 的 `kind === "nfr"`、`exitCode === 0`、`baseline === false`、当前代码指纹、`nfrId` 与测量配置。借用 build/functional EV、失败/旧指纹/baseline EV、错指标/超阈值都可能放行。gates 只查 EV 存在（接受 baseline/失败/旧指纹证据）；NFR 结论与最终结论用 `/PASS|通过/` 子串判定，会把“未通过/不达标”误判为通过。`defectNfrEvidenceBlocker` 的严格检查不能弥补 testing 出口缺口。
 - 修复要求：
   - 新增统一 `nfrEvidenceBlockers(state, report, currentFingerprint)`，testing、GA 与缺陷验证（`defectNfrEvidenceBlocker`）复用同一函数与同一证据选择器，不再各自判定。
@@ -753,7 +753,7 @@
 
 ### 53. NFR 测试计划测量方案（P1，H4，按优先级裁剪，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 3A 组：八列测量方案解析/字段/风险域/按优先级裁剪/执行映射 TC 校验/模板/检查项 TS-27 已实现）。实现位置：`src/nfr-plan.ts`、`src/nfr-domains.ts`、`src/validation.ts`（validateTestPlan 调用 parseNfrPlan）、`spec/templates/test-plan*.md` §3/§15-17、`spec/checklists.json`；测试：`test/nfr-plan-evidence.test.mjs`。剩余：旧 4/5 列计划在 v2 需求上按 legacy 兼容并 warning（未强制 error，避免破坏既有夹具）；`environment` 可选槽位已在 `req_config`/`VerificationCommandName` 注册但未自动探测/未在计划校验中强制配置检查。
 - 问题/目标：`src/constants.ts`（914-919、1014-1019）NFR 验证方案只有「指标 | 验证方法 | 工具/数据 | 通过标准」，无法判断一次计时是否可复现，未与 TC、命令槽位或证据模式绑定。
 - 修复要求：
   - 每个适用 NFR 的测试计划至少含：NFR-ID/场景；工作负载与数据（数据量、并发、输入分布、冷热缓存、持续时长）；环境（OS、运行时、硬件/资源限制、关键依赖、网络）；测量口径（单位、均值/p95/p99/最大值、warm-up、重复次数、采样方式）；阈值与基线（比较符、绝对阈值、允许相对回归幅度、基线证据）；执行映射（TC-ID、命令槽位、测量工具、预期证据类型）；证据与判定（原始输出位置、自动/评审/人工、失败与不可测量处理）。
@@ -765,7 +765,7 @@
 
 ### 54. NFR 实测值/结构化证据与独立复算（P1，H5，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 3A 组）。实现位置：`src/nfr-measurement.ts`（JSON 解析、独立复算、阈值/单位/聚合/样本/环境哈希/planHash、rawHash 与 2MiB 上限）、`src/service/dev.ts`（finalizeEvidence 解析 NFR JSON 写 `evidence/<EV>-nfr.json` 与 measurement 摘要）、`src/nfr-evidence.ts`（原始样本 hash 校验、min sample/ESC 接受）、`spec/templates/test-report.md` §4 七列；测试：`test/nfr-plan-evidence.test.mjs`。剩余：环境哈希的插件侧独立快照只记录进程 OS/运行时并支持对传入环境上下文重算比对，未自动采集依赖锁/工具链版本 hash；manual/review 证据按 `REVIEW:<stage>`/ESC 精确接受校验，未校验评审提交的具体 artifactHash。
 - 问题/目标：报告 NFR 行只有结论（`src/constants.ts:1123-1128`），Evidence（`src/types.ts:200-218`）只有退出码/日志；无法记录实测值与分布，只能靠日志关键词猜结论。
 - 修复要求：
   - 报告行改为 `NFR-ID | 实测值/分布 | 基线值/差值 | 阈值 | 环境摘要 | 证据ID | 结论`；增加零依赖 NFR JSON 结果格式（`nfrId/scenario/metric/value/unit/aggregate/sampleCount/threshold{operator,value,unit}/baselineValue/environmentHash/verdict`），由适配器解析而非日志关键词。
@@ -779,7 +779,7 @@
 
 ### 55. 按 NFR 风险域设计测试指导矩阵（P2，H6，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 3A 组：7 域 profile 覆盖 16 类、指导注入模板/计划规则/检查项/简报，不新增全员硬门禁）。实现位置：`src/nfr-domains.ts`、`src/nfr-plan.ts`（域强制字段）、`spec/templates/test-plan.md` §16、`spec/checklists.json`（TS-27）、`src/constants.ts`（brief 证据 v2 指引）；测试：`test/nfr-plan-evidence.test.mjs`。剩余：`nfrGuidance` 配置仅实现校验（full/compact），模板/简报展示详细度切换未单独分支（统一按 full 指引呈现）。
 - 问题/目标：所有 NFR 共用一种“跑命令”模型，设计/测试提示不足，未区分性能容量、可靠性、安全隐私、可维护性、可观测性、兼容部署、易用性等风险域。
 - 修复要求：
   - 以设计文档 H6 风险域矩阵为指导，注入 NFR 设计/测试简报、测试计划模板提示与评审检查说明：每个域写明设计时应补充内容与测试/证据重点（性能/容量/成本：容量包线、资源预算、降级点，绝对阈值+同环境基线，p95/p99、持续负载、数据放大、资源峰值；可靠性：故障模型、恢复目标、幂等/一致性，故障注入、超时重试断连、恢复时间、长稳、失败后数据正确；安全/隐私/合规：信任边界、权限矩阵、数据分类、留存/删除，越权与攻击反例、脱敏/审计、依赖配置检查、必要时人工合规签字；可维护性/可测试性：模块边界、依赖方向、可替换点，结构评审、静态检查、针对性架构测试，不硬造耗时类自动证据；可观测性/运维：关键事件、指标、告警、排障上下文，日志字段级别断言、告警触发、错误定位演练、监控缺失负例；兼容/部署/环境：支持矩阵、迁移/回滚、网络与缓存边界，OS/运行时矩阵、首次获取、缓存命中/失效、离线受限网络、缓存损坏与重建，承接 IMP-0048；易用性/可访问性：目标用户、关键任务、反馈与可达性标准，任务完成率/错误提示、键盘/读屏走查，未自动化须显式接受残余风险）。
@@ -790,7 +790,7 @@
 
 ### 56. 缺陷按 affectedNfrIds 重验与同环境性能对比（P1，H7，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 3A 组；legacy 状态保持原 nfr 证据合同）。实现位置：`src/types.ts`（DefectNfrScope/regressionBudget）、`src/service/dev.ts`（fix 提出/verify 测试确认与扩展/缩窄校验、defectNfrEvidenceBlockers 调用）、`src/nfr-evidence.ts`（affectedNfrIds 解析、同环境 baseline/after/预算、best-of-N 规则）、`index.js`（req_defect/req_verify schema）；测试：`test/defect-scope-redgreen.test.mjs`。剩余：性能/资源缺陷同环境对比仅在 `evidencePolicy.mode=v2` 强制（legacy 只要求有效 nfr 证据）；`touchesExecutionPath=true` 且零适用 NFR 时仍沿用“任意有效 nfr 证据”兜底（未强制额外风险确认项）。
 - 问题/目标：`src/service/dev.ts` 的 `defectRequiresNfrEvidence` 只要需求存在任一 NFR 指标就要求每个缺陷修复后跑 nfr（过宽）；F6 直接删兜底又过窄；`touchesExecutionPath` 被当作所有 NFR 的统一触发。
 - 修复要求：
   - 缺陷（`req_defect(fix)`）增加 `affectedNfrIds: NFR-xxx[]` 及推导依据；由开发提出、测试确认（`req_defect(verify)` 或测试确认动作），无法判定时扩为全部相关 NFR；`touchesExecutionPath` 只触发性能/资源指标，契约、权限、日志、兼容层变化分别映射对应 NFR-ID；零适用 NFR 的普通缺陷不触发 nfr，`touchesExecutionPath=true` 仍独立要求。
@@ -814,7 +814,7 @@
 
 ### 58. TC↔EV 证据有效性校验与严格结论枚举（P0，I1，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 3A 组）。实现位置：`src/test-evidence.ts`（strictOutcome 接入 `parseStrictOutcome` 语义：未通过/不通过/未达标=fail，`部分通过`=invalid；共享选择器校验 EV；manual/review 精确接受）、`src/validation.ts`（最终结论严格枚举、finalVerdict 合并 TC/NFR/独立验证、NFR 结论严格枚举）、`src/service/ga.ts`（GA 测试结论复用 validateArtifact finalVerdict 不再用子串）；`spec/templates/test-report.md` §4/§5/§7；测试：`test/tc-evidence-strict.test.mjs`、`test/nfr-plan-evidence.test.mjs`。剩余：报告「用例结果/计划 vs 实际/结构化结果」三方一致性中结构化结果仅对有 parsedSummary 的 EV 校验，无结构化时按人工映射说明（legacy/新需求一致）。
 - 问题/目标：`src/validation.ts`（3067-3084、3132-3137）对通过的 TC 只校验证据单元格匹配 `/EV-\d{3}/`，不检查 EV 是否存在、成功、对应当前代码、映射该 TC，`EV-999` 可放行；最终结论 `/PASS|通过/`（3218-3220）把“未通过/不通过”识别为通过。
 - 修复要求：
   - 新增统一 `testCaseEvidenceBlockers`（与 H1 的 `nfrEvidenceBlockers` 共用同一证据选择器与有效性判定，不重复实现）：每个计划/冻结 TC 的最终状态只能是「有效执行通过」「有效执行失败并阻断」「未执行且已按该 TC 接受风险」之一。
@@ -827,7 +827,7 @@
 
 ### 59. 统一阶段证据矩阵（P0，I3，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 3A 组：单一矩阵 `STAGE_EVIDENCE_MATRIX`/`stageEvidencePlan`/`stageEvidenceBlockers` 供 gates/testing/ga_analysis/GA 使用；testing/GA 要求当前 build/unit/functional、显式聚合证明、smoke/NFR/缺陷回归；修复 testing 只查 functional 的漏洞）。实现位置：`src/stage-evidence.ts`、`src/evidence-gates.ts`、`src/gates.ts`、`src/service/ga.ts`；测试：`test/stage-evidence-matrix.test.mjs`。剩余：OPT-09 校验缓存与 OPT-10 nextActions 模块尚未落地，尚未消费 stageEvidencePlan（接口已导出）；`evidenceFingerprint` 旧函数保留但 development/testing 已改走矩阵。
 - 问题/目标：`src/gates.ts`（438-447 对比 470-509）development 要求 build/unit/functional 当前指纹证据，testing 只要求 functional/test；缺陷修复发生在 testing 时旧 build/unit 证据不再有效，但出口不检查。
 - 修复要求：
   - 定义统一阶段证据矩阵（单一事实源，供门禁、OPT-09 缓存与 OPT-10 nextActions 共用）：testing/GA 至少要求当前指纹的 build、unit、functional，以及按需求适用的 smoke、NFR（按第 51 项有效证据）、缺陷 targeted/批次 global（第 14/15 项）；各阶段读取同一矩阵数据，不再各阶段散写。
@@ -865,7 +865,7 @@
 
 ### 62. 缺陷 red-green 链（P1，I7，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 3A 组：`req_verify(phase="pre-fix")` 采集失败证据、exit=0 拒绝、defect.redGreen 记录、blocker/major 修复前校验 red-green/redGreenException、修复后同 TC 通过+冻结计划保留校验）。实现位置：`src/service/dev.ts`、`src/types.ts`（RedGreenRecord/RedGreenException）、`index.js`（req_verify/req_defect schema）、`spec/templates/test-report.md` §9、`spec/checklists.json` TS-32；测试：`test/defect-scope-redgreen.test.mjs`。剩余：未做复现测试文件内容级 diff/断言删除或弱化检测（仅校验复现 TC 覆盖、pre-fix 失败、修复后通过、冻结计划包含该 TC）；red-green 强制仅在 workflowVersion=2 且有设计交付件时启用（手工/无设计旧状态按 legacy 流程）；「有自动复现条件」的 minor 缺陷不强制 red-green；测试角色「断言针对原根因」为评审/检查项人工确认，未自动判定。
 - 问题/目标：缺陷流程只要求修复后的 targeted/global 证据，没有强制证明复现用例在未修复代码上确实失败，新写一个永远通过的测试也能满足部分形式要求。
 - 修复要求：
   - blocker/major 或有自动复现条件的缺陷记录 red-green 链：`preFixFingerprint + 复现 TC 失败证据 → fix → 同 TC + affectedTests 通过 → 必需全局验证`（与第 12/14 项分层/批次衔接）。
@@ -878,7 +878,7 @@
 
 ### 63. oracle 强度与风险削减（P2，I8，部分采纳，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（按设计部分采纳，2026-12-18，第 3A 组：弱 oracle 启发式 warning/恒真 error、检查项 CR-19/TR-10/TS-34、可选 mutation 槽位（不进基线/无阈值）、探索式记录模板章节）。实现位置：`src/oracle-validate.ts`（WEAK_ORACLE_RULES/weakOracleSignals）、`spec/checklists.json`、`spec/templates/test-plan.md` §17、`spec/templates/test-report.md` §15、`src/config-check.ts`/`index.js`（mutation 槽位）；测试：`test/evidence-v2.test.mjs`（弱 oracle 相关单测见 `test/test-design-framework.test.mjs` 回归）与模板/清单断言。剩余：未内置 mutation testing 执行器/脚本钩子（仅可选命令槽位+计划/评审指引+人工记录）；覆盖率数据仅报告辅助章节，未做覆盖率采集/可核校验；探索式/人工记录为模板指引，未加结构化校验器。
 - 问题/目标：填满 M-01～M-10、H-01～H-22 与设计条目矩阵不等于测试有效；存在 `expect(true)`、只检查调用、只检查文件存在等弱 oracle；统一的覆盖率/变异硬阈值不是正确目标；探索式人工测试缺少结构化证据。
 - 修复要求（部分采纳）：
   - 评审清单增加“oracle 强度/弱断言”检查（代码评审/测试代码评审）：关键断言能否区分正确与错误实现，弱 oracle 列 warning 由评审补充。
@@ -891,7 +891,7 @@
 
 ### 64. 执行层确定性/隔离/归因与 Evidence runBy/environment（P1，I9，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 3A 组：执行环境与确定性 8 项校验、失败签名、基线 cases 结构化记录、报告失败分类（既有/新增/已修复）一致性校验、flaky/重跑保留全部尝试与分类/归因/上限/quarantine 审计、Evidence runBy/execution/environment/attempt 字段与服务端写入、关键 NFR 独立执行与仅证据汇总标记）。实现位置：`src/test-determinism.ts`、`src/service/dev.ts`（startDevelopment 基线 cases、verify runBy/attempt/flaky、finalizeEvidence）、`src/validation.ts`、`src/gates.ts`、`spec/templates/test-plan*.md` §15、`spec/templates/test-report.md` §7/§13/§14、`spec/checklists.json` TS-33；测试：`test/test-determinism.test.mjs`、`test/defect-scope-redgreen.test.mjs`。剩余：确定性节仅在 v2 新需求强制（legacy warning）；测试执行器不自动使用计划声明的种子/时区/数据快照（插件只校验声明与证据上下文）；独立执行规则对普通 TC 不强制、对 release-blocker NFR 由 H8 规则强制；quarantine 仅对结构化结果中名称含 quarantine/skip/跳过 且带 TC-ID 的 skipped 用例审计。
 - 问题/目标：测试计划未显式记录环境、依赖、数据快照、随机种子、时间/时区、并发条件与清理要求；基线失败只按命令名与 exit code 不按 TC；flaky 重跑未保留全部尝试分类；Evidence 无 runBy/执行上下文（含 Evidence schema 统一扩展）。
 - 修复要求：
   - 测试计划显式记录环境、依赖、数据快照、随机种子、时间/时区、并发条件与清理要求；每个用例可独立重跑，不依赖执行顺序与上一用例遗留状态（与第 45 项前置与数据/清理要求、既有 TS-20 进程清收衔接）。
@@ -1173,7 +1173,7 @@
 
 ### 83. Evidence 设计版本与实现输入冻结/CR 失效（P0，M1/M7，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 3A 组；旧 state/无设计交付件回退 legacy 指纹规则）。实现位置：`src/design-revisions.ts`（DesignRevision/ImplementationInput/evidenceBindingBlockers/buildEvidenceReuseRecords/implementationInputBlockers）、`src/service/clarify.ts`（设计件提交记录 DR）、`src/service/dev.ts`（req_dev_start 写 II、CR 重开复用基线、证据绑定字段）、`src/service/ga.ts`（changeAction open 关闭 II/清 developmentStartedAt、close 接收 evidenceReuse 并生成 REUSE 记录）、`src/gates.ts`/`src/service/ga.ts`（实现输入与绑定门禁）、`index.js`（req_change evidenceReuse schema）、`src/types.ts`；测试：`test/design-revision-binding.test.mjs`。剩余：证据复用需主控在 CR close 显式传入（无自动影响分析建议）；CR 打开后的旧证据由绑定检查自动失效但不物理删除（审计可见）；尚未把设计版本/II 显示在 dev-report/评审材料段落（字段已可读取，展示可后续补充）。
 - 问题/目标：Evidence 只有代码 fingerprint，无 designHash/packetVersion/testPlanHash；CR 的 `invalidateDownstream` 不清理 evidence/developmentStartedAt，只改设计不改代码时旧证据仍等于当前代码指纹即可复用；`startDevelopment` 不记录设计版本，热修/异常旧 state 无统一设计快照。
 - 修复要求：
   - `Evidence` 增加 `designRevision`（或 packetVersion）与必要 `testPlanHash`；设计语义变化使相关证据失效；若影响分析认定旧证据仍覆盖新设计，须显式登记复用依据与覆盖条目（结构化），不能默认"代码没变所以仍有效"。

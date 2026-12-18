@@ -44,6 +44,32 @@ import { probeConfiguredCommands } from "../command-probe.js";
 import type { CommandProbeResult } from "../types.js";
 import { nfrEvidenceIndicatorsFor } from "../gates.js";
 import { tcIdMatches } from "../test-tc-map.js";
+import {
+  currentDesignRevision,
+  designBindingForState,
+  hasDesignArtifacts,
+  recordImplementationInput,
+} from "../design-revisions.js";
+import { parseEvidenceText } from "../evidence-adapters.js";
+import {
+  parseNfrMeasurementResult,
+  summarizeNfrMeasurement,
+} from "../nfr-measurement.js";
+import {
+  applicableNfrRequirements,
+  defectAffectedNfrIds,
+  defectNfrEvidenceBlockers,
+  nfrPlanForState,
+} from "../nfr-evidence.js";
+import { riskDomainForCategory } from "../nfr-domains.js";
+import { evidenceActorFor } from "../evidence-model.js";
+import { baselineCasesFromParsed, failureSignature } from "../test-determinism.js";
+import type {
+  EvidenceActor,
+  ExecutionSource,
+  RerunCategory,
+  VerifyPhase,
+} from "../types.js";
 import { redactSecrets } from "../redact.js";
 import type { VerificationCommandName } from "../types.js";
 import {
@@ -204,6 +230,12 @@ interface CommandPlan {
   scope?: "targeted" | "global";
   targets?: string[];
   defectId?: string;
+  phase?: VerifyPhase;
+  attempt?: number;
+  rerunReason?: string;
+  rerunCategory?: RerunCategory;
+  flaky?: boolean;
+  flakyCause?: "environment" | "product" | "test-script";
 }
 
 interface ExecutedCommand {
@@ -229,6 +261,10 @@ function buildLogText(
     `scope: ${plan.scope ?? "(未标注)"}`,
     ...(plan.targeted ? [`targets: ${(plan.targets ?? []).join(" ")}`] : []),
     ...(plan.defectId ? [`defectId: ${plan.defectId}`] : []),
+    ...(plan.phase ? [`phase: ${plan.phase}`] : []),
+    ...(plan.attempt !== undefined ? [`attempt: ${plan.attempt}`] : []),
+    ...(plan.rerunReason ? [`rerunReason: ${plan.rerunReason}`] : []),
+    ...(plan.rerunCategory ? [`rerunCategory: ${plan.rerunCategory}`] : []),
     `exitCode: ${result.exitCode}`,
     `durationMs: ${result.durationMs}`,
     `baseline: ${baseline}`,
@@ -319,6 +355,12 @@ function verificationSnapshot(state: RequirementState, baseOverride?: string): s
       : codeFingerprint(state.codeDir);
 }
 
+interface FinalizeOptions {
+  phase?: VerifyPhase;
+  runBy?: EvidenceActor;
+  evidenceFormat?: string;
+}
+
 /** Phase 3 (inside the lock): attach executed command results as evidence records. */
 function finalizeEvidence(
   state: RequirementState,
@@ -326,9 +368,11 @@ function finalizeEvidence(
   fingerprint: string,
   baseline: boolean,
   fingerprints?: ChangeFingerprints,
+  options: FinalizeOptions = {},
 ): Array<{ id: string; name: string; exitCode: number; command: string }> {
   const fp = fingerprints ?? changeFingerprintsOf(state);
   const results: Array<{ id: string; name: string; exitCode: number; command: string }> = [];
+  const binding = designBindingForState(state);
   for (const item of executed) {
     const id = nextEvidenceId(state);
     const gitContext = gitContextOf(state);
@@ -343,6 +387,71 @@ function finalizeEvidence(
       else atomicWrite(finalPath, item.logText);
     } catch {
       atomicWrite(finalPath, item.logText);
+    }
+    const output = `${item.stdout}\n${item.stderr}`;
+    // OPT-07 structured test output (fail-closed reliability is decided by the gates).
+    const format =
+      state.config.evidenceFormats?.[item.plan.kind] ??
+      state.config.evidenceFormat ??
+      options.evidenceFormat ??
+      "auto";
+    const parsed = parseEvidenceText(output, format as never);
+    let parsedSummary;
+    let parsedPath: string | undefined;
+    if (parsed) {
+      const relative = `evidence/${id}-parsed.json`;
+      const target = requirementFile(state.controlDir, state.id, relative);
+      const cases = parsed.cases.length > 100
+        ? [...parsed.cases.slice(0, 50), ...parsed.cases.slice(-50)]
+        : parsed.cases;
+      const summary = { ...parsed, cases, ...(parsed.cases.length > 100 ? { truncated: true } : {}) };
+      atomicWrite(target, redactSecrets(JSON.stringify(parsed, null, 2)));
+      parsedSummary = summary;
+      parsedPath = relative;
+    }
+    // H5 NFR measurement JSON (raw samples stay under evidence/, state stores summary only).
+    const isNfr = item.plan.kind === "nfr" || item.plan.kind === "environment";
+    const nfrPayload: Record<string, unknown> = {};
+    if (isNfr && /"nfrId"\s*:/.test(output)) {
+      const measurementParse = parseNfrMeasurementResult(output);
+      if (measurementParse.result && measurementParse.errors.length === 0) {
+        const result = measurementParse.result;
+        const rawRelative = `evidence/${id}-nfr.json`;
+        const rawTarget = requirementFile(state.controlDir, state.id, rawRelative);
+        const rawText = redactSecrets(
+          JSON.stringify(
+            {
+              ...result,
+              ...(result.samples ? { samples: result.samples } : {}),
+            },
+            null,
+            2,
+          ),
+        );
+        atomicWrite(rawTarget, rawText);
+        const plan = nfrPlanForState(state);
+        const planRow = plan.byNfrId[result.nfrId];
+        const planHash = plan.planHashByNfrId[result.nfrId];
+        nfrPayload.measurement = summarizeNfrMeasurement(result, {
+          ...(planHash ? { planHash } : {}),
+          rawPath: rawRelative,
+          rawHash: sha256(rawText),
+        });
+        nfrPayload.nfrIds = [result.nfrId];
+        nfrPayload.scenario = result.scenario;
+        nfrPayload.environmentHash = result.environmentHash;
+        nfrPayload.environment = {
+          os: process.platform,
+          arch: process.arch,
+          runtime: "node",
+          runtimeVersion: process.version,
+          ...(result.scriptHash ? { scriptHash: result.scriptHash } : {}),
+          network: "unknown",
+          summary: result.tool ?? "nfr-measurement",
+        };
+        const domain = planRow?.riskDomain;
+        if (domain) nfrPayload.domain = domain;
+      }
     }
     state.evidence.push({
       id,
@@ -361,9 +470,38 @@ function finalizeEvidence(
         ),
         1200,
       ),
+      purpose: (["build", "unit", "functional", "test", "lint", "nfr", "smoke", "targeted", "environment", "mutation"].includes(item.plan.kind)
+        ? item.plan.kind
+        : item.plan.scope === "targeted"
+          ? "targeted"
+          : "functional") as never,
+      ...(options.phase ? { phase: options.phase } : {}),
       ...(item.plan.scope ? { scope: item.plan.scope } : {}),
       ...(item.plan.targeted ? { targets: [...new Set(item.plan.targets ?? [])] } : {}),
-      ...(item.plan.defectId ? { defectId: item.plan.defectId } : {}),
+      ...(item.plan.defectId
+        ? { defectId: item.plan.defectId, defectIds: [item.plan.defectId] }
+        : {}),
+      ...(options.runBy
+        ? {
+            runBy: options.runBy,
+            execution: {
+              stage: state.stage,
+              commandSlot: item.plan.kind,
+              source: baseline ? ("baseline" as const) : ("req_verify" as const),
+              ...(options.runBy.sessionID ? { sessionID: options.runBy.sessionID } : {}),
+              ...(item.plan.attempt !== undefined ? { attempt: item.plan.attempt } : {}),
+              ...(item.plan.rerunReason ? { rerunReason: item.plan.rerunReason } : {}),
+            },
+          }
+        : {}),
+      ...(parsedSummary ? { parsedSummary, parsedPath } : {}),
+      ...(item.plan.attempt !== undefined ? { attempt: item.plan.attempt } : {}),
+      ...(item.plan.rerunReason ? { rerunReason: item.plan.rerunReason } : {}),
+      ...(item.plan.rerunCategory ? { rerunCategory: item.plan.rerunCategory } : {}),
+      ...(item.plan.flaky !== undefined ? { flaky: item.plan.flaky } : {}),
+      ...(item.plan.flakyCause ? { flakyCause: item.plan.flakyCause } : {}),
+      ...binding,
+      ...nfrPayload,
       ...(gitContext.gitHead ? { gitHead: gitContext.gitHead } : {}),
       ...(gitContext.gitBranch ? { gitBranch: gitContext.gitBranch } : {}),
       ...(gitContext.dirty !== undefined ? { dirty: gitContext.dirty } : {}),
@@ -448,6 +586,27 @@ export async function startDevelopment(
     if (!isWorkingTreeClean(state.codeDir)) {
       throw new Error("工作区不干净。请先提交或清理未提交改动，再开始开发。");
     }
+    // TODO 83/M7: enforced requirements must start development against a current design revision
+    // (states without any design artifacts keep the legacy/manual fallback).
+    if (
+      state.designConsistencyMode === "enforced" &&
+      state.type !== "hotfix" &&
+      ["clarification", "design-p1", "design-p2", "simple-design"].some((kind) =>
+        Boolean(state.artifacts?.[kind as keyof typeof state.artifacts]),
+      )
+    ) {
+      const current = currentDesignRevision(state);
+      if (!current.revision) {
+        throw new Error(
+          "[ERR-DES-052] 缺少生效设计版本（DesignRevision）：请先提交设计交付件（clarification/design-p1/design-p2/simple-design），再调用 req_dev_start。",
+        );
+      }
+      if (!current.matches) {
+        throw new Error(
+          `[ERR-DES-052] 设计交付件已在磁盘上变化，与生效设计版本 ${current.revision.id} 的哈希不一致；禁止手改设计，请通过交付件提交/变更流程更新设计。`,
+        );
+      }
+    }
     // TODO 71: hotfix minimal entry package (hotfix-note + authorization) must exist before
     // development starts; rejected before any baseline command runs.
     if (state.type === "hotfix") {
@@ -524,6 +683,16 @@ export async function startDevelopment(
         );
       }
     }
+    // M7: a CR re-opened round reuses the recorded baseline instead of re-running baseline
+    // commands (the new implementation must not be treated as the baseline).
+    const reuseBaseline = Boolean(
+      state.baselineTriage?.completed &&
+        (state.implementationInputs ?? []).some((input) => Boolean(input.closedAt)),
+    );
+    if (reuseBaseline) {
+      commandNames.length = 0;
+      deferredPlan.length = 0;
+    }
     const configSnapshot = Object.fromEntries(
       commandNames.map((name) => [name, state.config.commands[name] ?? ""]),
     );
@@ -549,6 +718,7 @@ export async function startDevelopment(
       configWarnings: baselineWarnings,
       deferredPlan,
       declarations,
+      reuseBaseline,
     };
   });
   if (pre.kind === "already") return pre.text;
@@ -642,40 +812,64 @@ export async function startDevelopment(
         const currentFingerprint = state.baseCommit
           ? codeFingerprint(state.codeDir, state.baseCommit)
           : codeFingerprint(state.codeDir);
+        // M7: freeze the implementation input before evidence is recorded so baseline evidence is
+        // bound to the same design revision + implementation input as later rounds.
+        const implementationInput = recordImplementationInput(state, {
+          baseCommit: state.baseCommit ?? pre.baseCommit,
+          branch: state.branch,
+          startedBy: context.agent,
+        });
         const baseline = finalizeEvidence(
           state,
           executed,
           currentFingerprint,
           true,
           changeFingerprintsOf(state),
+          {
+            runBy: evidenceActorFor(context.agent, context.agent, context.sessionID),
+          },
         );
-        const failures = baseline
-          .filter((item) => item.exitCode !== 0)
-          .map((item) => {
-            const expected = pre.expectedFailures.includes(item.name);
-            return {
-              name: item.name,
-              exitCode: item.exitCode,
-              expected,
-              ...(expected
-                ? { reason: pre.reason || "主控标注为预期失败/配置错误" }
-                : {}),
-            };
-          });
-        const completed = failures.every((item) => item.expected);
         const now = nowIso();
         const deferredRecords: DeferredBaselineRecord[] = pre.deferredPlan.map((entry) =>
           makeDeferredRecord(entry.declaration, now),
         );
         state.config.baselineDeferred = pre.declarations;
-        state.baselineTriage = {
-          completed,
-          configOk: true,
-          failures,
-          ...(pre.reason ? { reason: pre.reason } : {}),
-          triagedAt: now,
-          ...(deferredRecords.length > 0 ? { deferred: deferredRecords } : {}),
-        };
+        let failures: NonNullable<RequirementState["baselineTriage"]>["failures"];
+        let completed: boolean;
+        if (pre.reuseBaseline && state.baselineTriage?.completed) {
+          failures = state.baselineTriage.failures ?? [];
+          completed = true;
+          state.baselineTriage.reusedFromRound = implementationInput.id;
+          state.baselineTriage.triagedAt = state.baselineTriage.triagedAt ?? now;
+          if (!state.baselineTriage.configOk) state.baselineTriage.configOk = true;
+        } else {
+          failures = baseline
+            .filter((item) => item.exitCode !== 0)
+            .map((item) => {
+              const expected = pre.expectedFailures.includes(item.name);
+              const evidenceRecord = state.evidence.find((entry) => entry.id === item.id);
+              const parsed = evidenceRecord?.parsedSummary;
+              const cases = baselineCasesFromParsed(parsed);
+              return {
+                name: item.name,
+                exitCode: item.exitCode,
+                expected,
+                ...(expected
+                  ? { reason: pre.reason || "主控标注为预期失败/配置错误" }
+                  : {}),
+                ...(parsed ? { cases, structured: parsed.reliable !== false } : {}),
+              };
+            });
+          completed = failures.every((item) => item.expected);
+          state.baselineTriage = {
+            completed,
+            configOk: true,
+            failures,
+            ...(pre.reason ? { reason: pre.reason } : {}),
+            triagedAt: now,
+            ...(deferredRecords.length > 0 ? { deferred: deferredRecords } : {}),
+          };
+        }
         for (const entry of pre.deferredPlan) {
           appendEvent(controlDir, id, {
             at: now,
@@ -802,6 +996,51 @@ function fingerprintOf(state: RequirementState): string {
     : codeFingerprint(state.codeDir);
 }
 
+const RERUN_CATEGORIES: RerunCategory[] = [
+  "environment",
+  "config",
+  "service-not-started",
+  "test-instability",
+];
+
+export interface RerunPlan {
+  attempt: number;
+  flaky: boolean;
+  requiresReason: boolean;
+  priorEvidenceIds: string[];
+  priorFailureIds: string[];
+}
+
+/**
+ * OPT-07 rerun audit: count prior runs of the same slot/targets on the same fingerprint and require
+ * a reason + category when a prior run failed (no silent "green after rerun").
+ */
+export function planRerunFor(
+  state: Pick<RequirementState, "evidence">,
+  plan: { kind: string; scope?: "targeted" | "global"; targets?: string[] },
+  fingerprint: string,
+): RerunPlan {
+  const keyTargets = [...new Set(plan.targets ?? [])].map((item) => normalizeTarget(item)).sort().join("|");
+  const sameTargets = (ev: { targets?: string[] }) =>
+    [...new Set(ev.targets ?? [])].map((item) => normalizeTarget(item)).sort().join("|") === keyTargets;
+  const prior = (state.evidence ?? []).filter(
+    (ev) =>
+      !ev.baseline &&
+      ev.kind === plan.kind &&
+      (ev.scope ?? undefined) === (plan.scope ?? undefined) &&
+      (plan.kind === "targeted" ? sameTargets(ev) : true) &&
+      ev.fingerprint === fingerprint,
+  );
+  const priorFailureIds = prior.filter((ev) => ev.exitCode !== 0).map((ev) => ev.id);
+  return {
+    attempt: prior.length + 1,
+    flaky: false,
+    requiresReason: priorFailureIds.length > 0,
+    priorEvidenceIds: prior.map((ev) => ev.id),
+    priorFailureIds,
+  };
+}
+
 export async function verify(
   controlDir: string,
   context: { agent: string; sessionID: string },
@@ -811,11 +1050,16 @@ export async function verify(
     scope?: "targeted" | "global";
     targets?: string[];
     defectId?: string;
+    phase?: VerifyPhase;
+    rerunReason?: string;
+    rerunCategory?: RerunCategory;
+    flakyCause?: "environment" | "product" | "test-script";
   },
 ): Promise<string> {
   assertRole(context, [ROLE.developer, ROLE.tester]);
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
   const names = input.names ?? [];
+  const phase: VerifyPhase | undefined = input.phase;
 
   // Phase 1 (short, lock held): validate every precondition and plan the commands.
   const pre = await withStateLock(controlDir, id, () => {
@@ -846,6 +1090,27 @@ export async function verify(
     if (input.defectId && !state.defects.some((defect) => defect.id === input.defectId)) {
       throw new Error(`缺陷不存在：${input.defectId}`);
     }
+    if (phase !== undefined && !["pre-fix", "baseline", "after"].includes(phase)) {
+      throw new Error(`非法 phase：${String(phase)}（只允许 pre-fix / baseline / after）。`);
+    }
+    if (phase === "pre-fix" && !targetedRequested) {
+      throw new Error("[ERR-EVID-034] phase=pre-fix 必须配合 scope=\"targeted\" 运行复现用例（并传 defectId）。");
+    }
+    if (phase === "pre-fix" && !input.defectId) {
+      throw new Error("[ERR-EVID-034] phase=pre-fix 需要缺陷 ID（defectId→缺陷）以关联 red-green 红灯证据。");
+    }
+    if ((phase === "baseline" || phase === "after") && !input.defectId) {
+      throw new Error("[ERR-NFR-052] phase=baseline/after 需要 defectId（缺陷同环境 NFR 对比证据必须绑定缺陷）。");
+    }
+    if (input.rerunReason !== undefined && input.rerunReason.trim().length < 4) {
+      throw new Error("[ERR-EVID-003] rerunReason 至少 4 个字符（说明为何重跑）。");
+    }
+    if (input.rerunCategory !== undefined && !RERUN_CATEGORIES.includes(input.rerunCategory)) {
+      throw new Error(`[ERR-EVID-003] 非法 rerunCategory：${input.rerunCategory}（只允许 environment/config/service-not-started/test-instability）。`);
+    }
+    if (input.flakyCause !== undefined && !["environment", "product", "test-script"].includes(input.flakyCause)) {
+      throw new Error(`[ERR-TEST-042] 非法 flakyCause：${input.flakyCause}（只允许 environment/product/test-script）。`);
+    }
     const snapshotFp = verificationSnapshot(state);
     const currentCodeFp = fingerprintOf(state);
     let plans: CommandPlan[];
@@ -868,6 +1133,14 @@ export async function verify(
         throw new Error(
           "scope=targeted 需要非空的 targets（受影响测试路径/名称），或传 defectId 且该缺陷已登记 affectedTests。",
         );
+      }
+      if (phase === "pre-fix") {
+        const hasTcTarget = targets.some((target) => /^TC-\d{3}$/i.test(target.trim()));
+        if (!defect?.linkedCase && !hasTcTarget) {
+          throw new Error(
+            "[ERR-EVID-034] pre-fix 复现证据必须明确复现 TC：请在缺陷登记 linkedCase（TC-ID）或在 targets 中传入 TC-ID。",
+          );
+        }
       }
       const command = applyTargets(state.config.commands.targeted, targets, state.codeDir);
       assertSafeSynthesizedCommand(command, state.codeDir);
@@ -920,6 +1193,38 @@ export async function verify(
       });
       commandNames = names;
     }
+    const rerunReason = input.rerunReason?.trim();
+    const rerunCategory = input.rerunCategory;
+    if ((rerunReason && !rerunCategory) || (rerunCategory && !rerunReason)) {
+      throw new Error("[ERR-EVID-003] 重跑必须同时提供 rerunReason 与 rerunCategory。");
+    }
+    const acceptedItemsAll: string[] = [];
+    for (const escalation of state.escalations ?? []) {
+      if (escalation.status !== "resolved") continue;
+      acceptedItemsAll.push(...(escalation.acceptedItems ?? []), ...(escalation.acceptedItemKeys ?? []));
+    }
+    for (const plan of plans) {
+      const decision = planRerunFor(state, plan, currentCodeFp);
+      if (decision.requiresReason && (!rerunReason || !rerunCategory)) {
+        throw new Error(
+          `[ERR-EVID-003] 同一指纹下该槽位此前已有失败证据（${decision.priorFailureIds.join("、")}）：重跑必须提供 rerunReason（≥4 字符）与 rerunCategory（environment/config/service-not-started/test-instability）；请先声明原因再重跑。`,
+        );
+      }
+      if (decision.attempt > 3) {
+        const key = `rerun:${plan.kind}:${currentCodeFp}`;
+        if (!acceptedItemsAll.some((item) => String(item).trim().toLowerCase() === key.toLowerCase())) {
+          throw new Error(
+            `[ERR-TEST-042] 槽位 ${plan.kind} 同一指纹已重跑 ${decision.attempt - 1} 次（>3）仍未通过：需真人 acceptedItems 精确包含 ${key} 才能继续重试（禁止无限重试）。`,
+          );
+        }
+      }
+      plan.attempt = decision.attempt;
+      if (rerunReason) plan.rerunReason = rerunReason;
+      if (rerunCategory) plan.rerunCategory = rerunCategory;
+      plan.flaky = rerunCategory === "test-instability";
+      if (input.flakyCause) plan.flakyCause = input.flakyCause;
+      if (phase) plan.phase = phase;
+    }
     const configSnapshot = Object.fromEntries(
       commandNames.map((name) => [name, state.config.commands[name] ?? ""]),
     );
@@ -954,6 +1259,14 @@ export async function verify(
           scope: input.scope ?? null,
           targets: input.targets ?? null,
           defectId: input.defectId ?? null,
+          phase: input.phase ?? null,
+          plans: pre.plans.map((plan) => ({
+            kind: plan.kind,
+            attempt: plan.attempt ?? null,
+            flaky: plan.flaky ?? false,
+            rerunReason: plan.rerunReason ?? null,
+            rerunCategory: plan.rerunCategory ?? null,
+          })),
         },
       },
       (current) => {
@@ -986,13 +1299,60 @@ export async function verify(
             throw new Error(preflight);
           }
         }
+        if (pre.plans.some((plan) => plan.phase === "pre-fix") && executed.every((item) => item.exitCode === 0)) {
+          discardCandidates(executed);
+          throw new Error(
+            "[ERR-EVID-034] pre-fix 复现命令 exit=0：测试未在未修复代码上失败，不能作为 red-green 红灯证据（禁止伪造 pre-fix 证据）。",
+          );
+        }
         const results = finalizeEvidence(
           current,
           executed,
           currentFp,
           false,
           changeFingerprintsOf(current),
+          {
+            phase,
+            runBy: evidenceActorFor(context.agent, context.agent, context.sessionID),
+          },
         );
+        if (phase === "pre-fix" && pre.defectId) {
+          const defect = current.defects.find((entry) => entry.id === pre.defectId);
+          const evidenceId = results.find((item) => item.exitCode !== 0)?.id ?? results[0]?.id;
+          const evidenceRecord = current.evidence.find((item) => item.id === evidenceId);
+          if (defect && evidenceRecord) {
+            const tcFromTargets = (evidenceRecord.targets ?? []).find((target) => /^TC-\d{3}$/i.test(target.trim()));
+            const failedCases = (evidenceRecord.parsedSummary?.cases ?? []).filter((item) => item.status === "failed");
+            const tcFromCases = failedCases
+              .map((item) => /\bTC-\d{3}\b/.exec(`${item.id} ${item.name} ${item.file ?? ""}`)?.[0])
+              .find(Boolean);
+            const reproTcId = defect.linkedCase || tcFromCases || tcFromTargets?.trim().toUpperCase() || "";
+            const failedCase = failedCases.find((item) =>
+              [item.id, item.name, item.file].some((value) => typeof value === "string" && tcIdMatches(value, reproTcId)),
+            ) ?? failedCases[0];
+            defect.redGreen = {
+              preFixEvidenceId: evidenceRecord.id,
+              preFixFingerprint: evidenceRecord.fingerprint,
+              reproTcId,
+              ...(failedCase?.file ? { reproTestFiles: [failedCase.file] } : {}),
+              failureSignature: failureSignature({
+                name: failedCase?.name ?? reproTcId,
+                failureMessage: failedCase?.failureMessage ?? evidenceRecord.summary,
+              }),
+              recordedBy: context.agent as Role,
+              recordedAt: nowIso(),
+            };
+          }
+        }
+        if ((phase === "baseline" || phase === "after") && pre.defectId) {
+          const defect = current.defects.find((entry) => entry.id === pre.defectId);
+          const evidenceId = results[0]?.id;
+          if (defect && evidenceId) {
+            defect.nfrScope = defect.nfrScope ?? {};
+            if (phase === "baseline") defect.nfrScope.nfrBaselineEvidenceId = evidenceId;
+            else defect.nfrScope.nfrAfterEvidenceId = evidenceId;
+          }
+        }
         // TODO 94: promote deferred baseline targets once their evidence is current and passing.
         const deferredEvents = syncDeferredBaseline(current, nowIso());
         for (const event of deferredEvents) {
@@ -1006,6 +1366,14 @@ export async function verify(
           });
         }
         const failed = results.filter((item) => item.exitCode !== 0);
+        const structuredLines = results.flatMap((item) => {
+          const ev = current.evidence.find((entry) => entry.id === item.id);
+          const parsed = ev?.parsedSummary;
+          if (!parsed) return [];
+          return [
+            `- 结构化结果：${item.id} passed ${parsed.passed} / failed ${parsed.failed} / skipped ${parsed.skipped}（format=${parsed.format}${parsed.reliable ? "" : "，reliable=false"}）`,
+          ];
+        });
         if (pre.targetedRequested) {
           return [
             `已执行 ${results.length} 个局部回归命令（目标：${pre.targets.join("、")}）。`,
@@ -1013,6 +1381,7 @@ export async function verify(
               (item) =>
                 `- ${item.id} ${item.name}: exit=${item.exitCode} command=${item.command}`,
             ),
+            ...structuredLines,
             failed.length
               ? `失败 ${failed.length} 个，请修复后重新执行局部回归。`
               : "局部回归命令全部通过。",
@@ -1024,6 +1393,7 @@ export async function verify(
             (item) =>
               `- ${item.id} ${item.name}: exit=${item.exitCode} command=${item.command}`,
           ),
+          ...structuredLines,
           failed.length
             ? `失败 ${failed.length} 个，请修复后重新执行。`
             : "全部命令通过。",
@@ -1326,10 +1696,51 @@ export function globalVerifyPreflightBlocker(
 /** Whether verifying this defect requires a post-fix NFR evidence (IMP-0038). */
 export function defectRequiresNfrEvidence(
   state: RequirementState,
-  defect: Pick<Defect, "touchesExecutionPath">,
+  defect: Pick<Defect, "touchesExecutionPath" | "nfrScope" | "affectedNfrIds">,
 ): boolean {
   if (defect.touchesExecutionPath === true) return true;
+  const explicit = defect.nfrScope?.affectedNfrIds ?? defect.affectedNfrIds;
+  if (Array.isArray(explicit)) return explicit.length > 0;
   return nfrEvidenceIndicatorsFor(state).length > 0;
+}
+
+function acceptedRawItems(state: RequirementState): string[] {
+  const out: string[] = [];
+  for (const escalation of state.escalations ?? []) {
+    if (escalation.status !== "resolved") continue;
+    for (const item of [...(escalation.acceptedItems ?? []), ...(escalation.acceptedItemKeys ?? [])]) {
+      const text = String(item ?? "").trim();
+      if (text) out.push(text);
+    }
+  }
+  return out;
+}
+
+function normalizeNfrScopeIds(state: RequirementState, ids: string[]): { ids: string[]; unknown: string[] } {
+  const applicable = applicableNfrRequirements(state);
+  const refs = new Map<string, string>();
+  for (const req of applicable.requirements) {
+    if (req.nfrId) refs.set(req.nfrId.toUpperCase(), req.nfrId);
+    refs.set(req.indicator.trim().toLowerCase(), req.nfrId ?? req.indicator);
+    refs.set(req.ref.toUpperCase(), req.nfrId ?? req.ref);
+  }
+  const normalized: string[] = [];
+  const unknown: string[] = [];
+  for (const raw of ids) {
+    const key = String(raw ?? "").trim();
+    if (!key) continue;
+    const found = refs.get(key.toUpperCase()) ?? refs.get(key.toLowerCase());
+    if (!found) unknown.push(key);
+    else if (!normalized.includes(found)) normalized.push(found);
+  }
+  return { ids: normalized, unknown };
+}
+
+function deriveExecutionPathNfrIds(state: RequirementState): string[] {
+  const applicable = applicableNfrRequirements(state);
+  return applicable.requirements
+    .filter((req) => riskDomainForCategory(req.category).id === "perf-capacity-cost")
+    .map((req) => req.nfrId || req.indicator);
 }
 
 /**
@@ -1386,6 +1797,20 @@ export async function defectAction(
     affectedTests?: string[];
     impactAnalysis?: string;
     touchesExecutionPath?: boolean;
+    affectedNfrIds?: string[];
+    affectedNfrBasis?: string;
+    regressionBudget?: {
+      nfrId: string;
+      operator: "abs" | "ratio";
+      value: number;
+      basis: string;
+    };
+    redGreenException?: {
+      reason: string;
+      minimalSteps: string;
+      confirmedBy?: string;
+      residualRisk?: string;
+    };
   },
 ): Promise<string> {
   const id = resolveRequirementId(controlDir, input.requirementId, context.sessionID);
@@ -1519,6 +1944,146 @@ export async function defectAction(
         } else if (input.impactAnalysis && /(执行路径|关键路径|性能|热路径)/.test(input.impactAnalysis)) {
           defect.touchesExecutionPath = true;
         }
+        // H7: affected NFR scope proposed by the developer (tester confirms on verify).
+        if (input.affectedNfrIds !== undefined) {
+          if (!Array.isArray(input.affectedNfrIds)) {
+            throw new Error("affectedNfrIds 必须是 NFR-ID 字符串数组。");
+          }
+          const normalized = normalizeNfrScopeIds(state, input.affectedNfrIds);
+          if (normalized.unknown.length > 0) {
+            throw new Error(
+              `[ERR-NFR-051] 缺陷 ${defect.id} 的 affectedNfrIds 含未知/不适用 NFR：${normalized.unknown.join("、")}。`,
+            );
+          }
+          defect.affectedNfrIds = normalized.ids;
+          defect.nfrScope = {
+            ...(defect.nfrScope ?? {}),
+            affectedNfrIds: normalized.ids,
+            ...(input.affectedNfrBasis ? { affectedNfrBasis: input.affectedNfrBasis.trim() } : {}),
+            nfrImpactProposedBy: context.agent as Role,
+            nfrImpactProposedAt: nowIso(),
+          };
+        } else if (defect.touchesExecutionPath === true) {
+          const derived = deriveExecutionPathNfrIds(state);
+          defect.nfrScope = {
+            ...(defect.nfrScope ?? {}),
+            affectedNfrIds: derived,
+            affectedNfrBasis:
+              input.affectedNfrBasis?.trim() ||
+              "由 touchesExecutionPath 映射到性能/容量/成本域 NFR",
+            nfrImpactProposedBy: context.agent as Role,
+            nfrImpactProposedAt: nowIso(),
+            executionPathDerived: true,
+          };
+          defect.affectedNfrIds = derived;
+        }
+        if (input.regressionBudget !== undefined) {
+          const budget = input.regressionBudget;
+          if (
+            !budget ||
+            typeof budget !== "object" ||
+            !["abs", "ratio"].includes(budget.operator) ||
+            typeof budget.value !== "number" ||
+            !Number.isFinite(budget.value) ||
+            budget.value <= 0 ||
+            typeof budget.basis !== "string" ||
+            budget.basis.trim().length < 4
+          ) {
+            throw new Error(
+              `[ERR-NFR-053] 缺陷 ${defect.id} 的 regressionBudget 非法（需 {nfrId, operator: abs|ratio, value>0, basis}）。`,
+            );
+          }
+          const normalized = normalizeNfrScopeIds(state, [budget.nfrId]);
+          if (normalized.unknown.length > 0) {
+            throw new Error(`[ERR-NFR-053] 缺陷 ${defect.id} 的 regressionBudget.nfrId 未知/不适用：${budget.nfrId}。`);
+          }
+          const scopeIds = defect.nfrScope?.affectedNfrIds ?? [];
+          if (scopeIds.length > 0 && !scopeIds.includes(normalized.ids[0])) {
+            throw new Error(
+              `[ERR-NFR-053] 缺陷 ${defect.id} 的 regressionBudget.nfrId=${normalized.ids[0]} 不在 affectedNfrIds 内。`,
+            );
+          }
+          defect.nfrScope = {
+            ...(defect.nfrScope ?? {}),
+            regressionBudget: {
+              nfrId: normalized.ids[0],
+              operator: budget.operator,
+              value: budget.value,
+              basis: budget.basis.trim(),
+            },
+          };
+        }
+        // I7: blocker/major defects on workflow v2 (with a real design flow) need a red-green chain
+        // or an explicit exception; manual/artifact-less fixtures keep the legacy flow.
+        if (
+          isWorkflowV2(state) &&
+          hasDesignArtifacts(state) &&
+          (defect.severity === "blocker" || defect.severity === "major")
+        ) {
+          const redGreen = defect.redGreen;
+          let validChain = false;
+          if (redGreen) {
+            const pre = state.evidence.find((entry) => entry.id === redGreen.preFixEvidenceId);
+            const linked =
+              pre && (pre.defectId === defect.id || (pre.defectIds ?? []).includes(defect.id));
+            const sameTc = !defect.linkedCase || redGreen.reproTcId === defect.linkedCase;
+            validChain = Boolean(
+              pre &&
+                linked &&
+                pre.phase === "pre-fix" &&
+                pre.exitCode !== 0 &&
+                pre.fingerprint === redGreen.preFixFingerprint &&
+                redGreen.reproTcId &&
+                sameTc,
+            );
+            if (pre && !validChain) {
+              throw new Error(
+                `[ERR-EVID-034] 缺陷 ${defect.id} 的 red-green 红灯证据无效（需 phase=pre-fix、exit≠0、指纹=preFixFingerprint、绑定该缺陷且复现 TC 与 linkedCase 一致）。`,
+              );
+            }
+          }
+          if (!validChain) {
+            let exception = defect.redGreenException;
+            if (input.redGreenException) {
+              const candidate = input.redGreenException;
+              const reason = String(candidate.reason ?? "").trim();
+              const steps = String(candidate.minimalSteps ?? "").trim();
+              const confirmedBy = String(candidate.confirmedBy ?? "req-tester").trim();
+              if (reason.length < 8 || steps.length < 8) {
+                throw new Error(
+                  `[ERR-EVID-034] 缺陷 ${defect.id} 的 redGreenException 需要具体 reason（≥8 字符）与 minimalSteps（≥8 字符）。`,
+                );
+              }
+              if (confirmedBy !== "req-tester") {
+                throw new Error(`[ERR-EVID-034] redGreenException 必须由测试角色（req-tester）确认。`);
+              }
+              exception = {
+                reason,
+                minimalSteps: steps,
+                confirmedBy: "req-tester",
+                confirmedAt: nowIso(),
+                ...(candidate.residualRisk ? { residualRisk: candidate.residualRisk.trim() } : {}),
+              };
+              defect.redGreenException = exception;
+            }
+            if (exception) {
+              if (defect.severity === "blocker") {
+                const accepted = acceptedRawItems(state).some(
+                  (item) => item.toLowerCase() === `defect:${defect.id}:red-green-exception`.toLowerCase(),
+                );
+                if (!accepted) {
+                  throw new Error(
+                    `[ERR-EVID-034] blocker 缺陷 ${defect.id} 无法自动复现：需真人 resolved ESC acceptedItems 精确包含 defect:${defect.id}:red-green-exception。`,
+                  );
+                }
+              }
+            } else {
+              throw new Error(
+                `[ERR-EVID-034] 缺陷 ${defect.id}（${defect.severity}）缺少 red-green 链：请先由测试在修复前运行 req_verify(scope="targeted", targets=[${defect.linkedCase ?? "TC-xxx"}], defectId="${defect.id}", phase="pre-fix") 采集红灯证据，或提交 redGreenException（reason/minimalSteps/req-tester 确认）。`,
+              );
+            }
+          }
+        }
         defect.status = "fixed";
         defect.fixedBy = context.agent;
         defect.fixNote = input.note?.trim();
@@ -1556,14 +2121,124 @@ export async function defectAction(
           slotCtx,
         );
         if (blocker) throw new Error(blocker);
-        const nfrBlocker = defectNfrEvidenceBlocker(
-          defect,
-          state.evidence,
-          current,
-          defectRequiresNfrEvidence(state, defect),
-          slotCtx,
-        );
-        if (nfrBlocker) throw new Error(nfrBlocker);
+        // H7: test role confirms (or expands) the affected NFR scope before NFR evidence is checked.
+        const applicable = applicableNfrRequirements(state);
+        const proposed = defect.nfrScope?.affectedNfrIds ?? defect.affectedNfrIds;
+        let confirmedIds: string[];
+        let confirmedBasis = input.affectedNfrBasis?.trim();
+        if (input.affectedNfrIds !== undefined) {
+          if (!Array.isArray(input.affectedNfrIds)) {
+            throw new Error("affectedNfrIds 必须是 NFR-ID 字符串数组。");
+          }
+          const normalized = normalizeNfrScopeIds(state, input.affectedNfrIds);
+          if (normalized.unknown.length > 0) {
+            throw new Error(
+              `[ERR-NFR-051] 缺陷 ${defect.id} 的 affectedNfrIds 含未知/不适用 NFR：${normalized.unknown.join("、")}。`,
+            );
+          }
+          if (proposed && proposed.length > 0) {
+            const lost = proposed.filter((id) => !normalized.ids.includes(id));
+            const lostReleaseBlocker = lost.filter((id) => {
+              const req = applicable.requirements.find((item) => (item.nfrId || item.indicator) === id);
+              return req?.priority === "release-blocker";
+            });
+            if (lostReleaseBlocker.length > 0) {
+              throw new Error(
+                `[ERR-NFR-051] 缺陷 ${defect.id} 测试确认不能删除 release-blocker 触发（${lostReleaseBlocker.join("、")}）。`,
+              );
+            }
+            if (lost.length > 0 && !confirmedBasis) {
+              throw new Error(
+                `[ERR-NFR-051] 缺陷 ${defect.id} 缩窄 affectedNfrIds（移除 ${lost.join("、")}）必须提供 affectedNfrBasis 依据。`,
+              );
+            }
+          }
+          confirmedIds = normalized.ids;
+        } else if (proposed) {
+          confirmedIds = proposed;
+        } else {
+          const scope = defectAffectedNfrIds(state, defect);
+          confirmedIds = scope.ids;
+          if (scope.expanded) confirmedBasis = confirmedBasis || "无法判定：扩展为全部相关/适用 NFR";
+        }
+        if (!confirmedBasis && defect.nfrScope?.affectedNfrBasis) {
+          confirmedBasis = defect.nfrScope.affectedNfrBasis;
+        }
+        defect.affectedNfrIds = confirmedIds;
+        defect.nfrScope = {
+          ...(defect.nfrScope ?? {}),
+          affectedNfrIds: confirmedIds,
+          ...(confirmedBasis ? { affectedNfrBasis: confirmedBasis } : {}),
+          nfrImpactConfirmedBy: context.agent as Role,
+          nfrImpactConfirmedAt: nowIso(),
+        };
+        const nfrBlockers = defectNfrEvidenceBlockers(state, defect, current, { slotCtx });
+        if (nfrBlockers.length > 0) {
+          throw new Error(nfrBlockers.map((item) => `[${item.code}] ${item.message}`).join("\n"));
+        }
+        // I7: red-green chain verification (workflow v2 with a real design flow).
+        if (isWorkflowV2(state) && hasDesignArtifacts(state)) {
+          const chain = defect.redGreen;
+          if (chain) {
+            const pre = state.evidence.find((entry) => entry.id === chain.preFixEvidenceId);
+            if (
+              !pre ||
+              pre.phase !== "pre-fix" ||
+              pre.exitCode === 0 ||
+              pre.fingerprint !== chain.preFixFingerprint ||
+              (pre.defectId !== defect.id && !(pre.defectIds ?? []).includes(defect.id))
+            ) {
+              throw new Error(
+                `[ERR-EVID-034] 缺陷 ${defect.id} 的 red-green 红灯证据无效（不存在/非 pre-fix/exit=0/指纹不符/未绑定本缺陷）。`,
+              );
+            }
+            const tcId = chain.reproTcId;
+            const mapsTcPass = (ev: (typeof state.evidence)[number]) =>
+              (ev.testCases ?? []).includes(tcId) ||
+              (ev.parsedSummary?.cases ?? []).some(
+                (item) =>
+                  [item.id, item.name, item.file].some(
+                    (value) => typeof value === "string" && tcIdMatches(value, tcId),
+                  ) && item.status === "passed",
+              );
+            const green = state.evidence.filter(
+              (ev) =>
+                !ev.baseline &&
+                ev.exitCode === 0 &&
+                evidenceScope(ev) === "targeted" &&
+                (!defect.fixedAt || ev.at >= defect.fixedAt) &&
+                evidenceSlotFresh(ev, "targeted", current, slotCtx) &&
+                (targetCovers(ev.targets ?? [], tcId) || mapsTcPass(ev)),
+            );
+            if (green.length === 0) {
+              throw new Error(
+                `[ERR-EVID-035] 缺陷 ${defect.id} red-green 链缺少修复后同一复现 TC ${tcId} 的通过证据（targeted、当前指纹、覆盖该 TC）。`,
+              );
+            }
+            if (state.testPlanFrozenTcIds?.length && !state.testPlanFrozenTcIds.includes(tcId)) {
+              throw new Error(
+                `[ERR-EVID-035] 缺陷 ${defect.id} 的复现 TC ${tcId} 不在冻结测试计划中：回归测试必须保留在长期测试集。`,
+              );
+            }
+          } else if (defect.redGreenException) {
+            const exception = defect.redGreenException;
+            if (!exception.reason?.trim() || !exception.minimalSteps?.trim() || exception.confirmedBy !== "req-tester") {
+              throw new Error(`[ERR-EVID-034] 缺陷 ${defect.id} 的 redGreenException 不完整（reason/minimalSteps/req-tester 确认）。`);
+            }
+            if (
+              defect.severity === "blocker" &&
+              !acceptedRawItems(state).some(
+                (item) => item.toLowerCase() === `defect:${defect.id}:red-green-exception`.toLowerCase(),
+              )
+            ) {
+              throw new Error(
+                `[ERR-EVID-034] blocker 缺陷 ${defect.id} 的无法复现例外缺少真人 acceptedItems defect:${defect.id}:red-green-exception。`,
+              );
+            }
+          } else if (defect.severity === "blocker" || defect.severity === "major") {
+            throw new Error(`[ERR-EVID-034] 缺陷 ${defect.id} 缺少 red-green 链或无法复现例外。`);
+          }
+        }
         defect.status = "verified";
         defect.verifiedBy = context.agent;
         defect.verifiedAt = nowIso();

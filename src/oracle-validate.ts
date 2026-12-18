@@ -39,6 +39,29 @@ function normalize(text: string): string {
     .trim();
 }
 
+/**
+ * Weak-oracle heuristics (TODO 63 / I8, partial adoption): warning-level only. `expect(true)` /
+ * `assert(true)` are flagged as constant-true assertions; call-only / existence-only / truthy-only
+ * checks without a business expectation are surfaced for human TR-10/CR-19 review.
+ */
+export const WEAK_ORACLE_RULES: Array<{ id: string; label: string; pattern: RegExp }> = [
+  { id: "constant-true", label: "恒真断言 expect(true)/assert(true)", pattern: /\b(?:expect|assert)\s*\(\s*true\s*\)/i },
+  { id: "call-only", label: "只检查被调用（toHaveBeenCalled / toBeCalled）无结果断言", pattern: /toHaveBeenCalled|toBeCalled\b|spyOn\([^)]*\)\s*;?\s*(?:expect\([^)]*\)\.)?toHaveBeenCalled/i },
+  { id: "truthy-only", label: "只检查 truthy/defined（toBeTruthy/toBeDefined）", pattern: /\.(?:toBeTruthy|toBeDefined)\s*\(/i },
+  { id: "exists-only", label: "只检查文件存在（existsSync/access）无内容断言", pattern: /\b(?:existsSync|fs\.existsSync|access)\s*\(/i },
+  { id: "constructor-only", label: "只检查构造/类型（toBeInstanceOf/typeof）", pattern: /\.toBeInstanceOf\s*\(|\btypeof\s+[^=!]+\s*===?\s*["']object["']/i },
+  { id: "no-assert", label: "只执行断言占位（assert.ok(true)）", pattern: /\bassert\.(?:ok|equal)\s*\(\s*true\s*(?:,\s*true)?\s*\)/i },
+];
+
+export function weakOracleSignals(text: string): string[] {
+  const value = String(text ?? "");
+  const signals: string[] = [];
+  for (const rule of WEAK_ORACLE_RULES) {
+    if (rule.pattern.test(value)) signals.push(`${rule.id}（${rule.label}）`);
+  }
+  return signals;
+}
+
 export function isPlaceholderOracle(text: string): boolean {
   const normalized = normalize(text).toLowerCase();
   if (!normalized) return true;
@@ -102,6 +125,14 @@ export function validateOracle(
   }
   if (/(调用了|called)/i.test(raw) && !/(返回|输出|显示|渲染|写入|抛出|包含|等于|大于|小于|状态)/.test(raw)) {
     warnings.push(`${label} 仅断言调用，强度偏弱，需评审确认。`);
+  }
+  // TODO 63 / I8: heuristic weak-oracle signals (warning only; TR-10/CR-19 human review backs it up).
+  for (const signal of weakOracleSignals(raw)) {
+    if (/constant-true|no-assert/.test(signal)) {
+      errors.push(`[ERR-TEST-064] ${label} 使用恒真断言（${signal}）：必须断言可观察业务结果。`);
+    } else {
+      warnings.push(`${label} 弱 oracle 信号：${signal}；请补充业务结果断言或说明为何足够（TR-10/CR-19）。`);
+    }
   }
   return { ok: errors.length === 0, errors, warnings };
 }

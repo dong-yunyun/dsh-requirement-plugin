@@ -381,6 +381,8 @@ export function createRequirementState(input: {
     changeFingerprintMode: "slots",
     testDesignIsolation: "enforced",
     nfrApplicabilityMode: "enforced",
+    evidencePolicy: { mode: "v2", effectiveAt: nowIso() },
+    designConsistencyMode: "enforced",
     testDesignAssignments: [],
     testBasisDeliveries: [],
     testPlanReopens: [],

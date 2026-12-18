@@ -803,7 +803,7 @@ test('the testing gate enforces NFR evidence from the merged simple design', () 
 
   const check = canAdvance(state)
   assert.ok(
-    check.blockers.some((item) => item.includes('存在 NFR 指标')),
+    check.blockers.some((item) => item.includes('ERR-NFR-') && /NFR|nfr/.test(item)),
     `expected the simple design's NFR indicators to drive the evidence check, got: ${check.blockers.join(' | ')}`,
   )
 })

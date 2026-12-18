@@ -913,7 +913,7 @@ ${buildToolchainFixture("## 8. 构建与工具链")}
 
   const testVerifyText = await service.verify(project, tester, {
     requirementId: id,
-    names: ["functional", "nfr"],
+    names: ["build", "unit", "functional", "nfr"],
   });
   assert.match(testVerifyText, /全部命令通过/);
   state = loadState(project, id);
@@ -1235,6 +1235,11 @@ test("defect verify: a fix is only verified after a post-fix regression run", as
     action: "fix",
     defectId,
     note: "补充类型校验",
+    redGreenException: {
+      reason: "该 fixture 直接跳到 testing 阶段，无法在未修复代码上自动复现红灯",
+      minimalSteps: "调用 subtract('a', 1) 观察返回 NaN 而非抛出 TypeError",
+      confirmedBy: "req-tester",
+    },
   });
   assert.match(fixed, /已标记修复/);
 
