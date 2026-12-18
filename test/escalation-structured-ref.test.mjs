@@ -180,6 +180,8 @@ test("parseEscalationRef / splitEscalationRefs read structured and compact refer
 
 const DESIGN = TEMPLATES["simple-design"];
 const NFR_INDICATORS = validateSimpleDesign(DESIGN).data?.nfrIndicators ?? [];
+const NFR_ROWS = validateSimpleDesign(DESIGN).data?.nfrRows ?? [];
+const NFR_HAS_IDS = NFR_ROWS.some((row) => row.nfrId);
 const PLAN = simplePlanFor(DESIGN);
 
 function report({
@@ -188,7 +190,14 @@ function report({
   uncovered = "无。",
   summary = "执行独立功能用例与 NFR 验证。",
 } = {}) {
-  const nfrRows = NFR_INDICATORS.map((indicator) => `| ${indicator} | 通过 | EV-001 | |`).join("\n");
+  const nfrRows = NFR_HAS_IDS
+    ? NFR_ROWS.filter((row) => row.applicable)
+        .map((row) => `| ${row.nfrId} | ${row.indicator} | 通过 | EV-001 | |`)
+        .join("\n")
+    : NFR_INDICATORS.map((indicator) => `| ${indicator} | 通过 | EV-001 | |`).join("\n");
+  const nfrHeader = NFR_HAS_IDS
+    ? "| NFR-ID | 指标 | 结果 | 证据 | 备注 |\n|---|---|---|---|---|"
+    : "| 指标 | 结果 | 证据 | 备注 |\n|---|---|---|---|";
   return `# 测试报告
 
 ## 1. 执行摘要
@@ -207,8 +216,7 @@ ${resultRows}
 
 ## 4. NFR 验证结果
 
-| 指标 | 结果 | 证据 | 备注 |
-|---|---|---|---|
+${nfrHeader}
 ${nfrRows || "| 无 | 不适用 | — | — |"}
 
 ## 5. 最终结论

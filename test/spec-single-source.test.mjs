@@ -54,7 +54,11 @@ test("generated checklists, ranges and brief/persona range text match the spec",
   const expected = {};
   for (const row of spec.checklists) {
     if (!expected[row.group]) expected[row.group] = [];
-    expected[row.group].push({ id: row.id, item: row.item });
+    const entry = { id: row.id, item: row.item };
+    for (const flag of ["required", "naAllowed", "naFactKey", "counterProof"]) {
+      if (row[flag] !== undefined) entry[flag] = row[flag];
+    }
+    expected[row.group].push(entry);
   }
   assert.deepEqual(CHECKLISTS, expected);
   assert.equal(CHECKLIST_RANGES.CL, "CL-01..CL-16");

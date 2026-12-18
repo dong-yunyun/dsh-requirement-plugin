@@ -2,6 +2,14 @@
 export interface ChecklistItem {
   id: string;
   item: string;
+  /** Required for approval (default true). */
+  required?: boolean;
+  /** NA is allowed only when structured ApplicabilityFacts prove it is not applicable. */
+  naAllowed?: boolean;
+  /** Applicability fact key bound to this item (J1); no key = never NA. */
+  naFactKey?: string;
+  /** High-risk item: zero-finding approval needs counter-evidence. */
+  counterProof?: boolean;
 }
 
 export const CHECKLISTS: Record<string, ChecklistItem[]> = {
@@ -28,7 +36,7 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "CL-06",
-      "item": "NFR 分析表覆盖标准类别（至少 8 类），适用项有目标/测量方法，不适用项有理由"
+      "item": "NFR 分析表覆盖标准类别（至少 8 类），每个适用指标有唯一 NFR-ID（NFR-NNN）、目标值与测量方法，不适用项有理由"
     },
     {
       "id": "CL-07",
@@ -64,7 +72,10 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "CL-15",
-      "item": "界面类需求已在澄清件声明「界面类需求：是/否」，并给出低保真界面示意图/页面流向图（可验证图代码块）与界面元素清单（元素ID | 区域 | 必需元素 | 状态 | 操作路径 | 目标视口）；非界面类需求不受此限"
+      "item": "界面类需求已在澄清件声明「界面类需求：是/否」，并给出低保真界面示意图/页面流向图（可验证图代码块）与界面元素清单（元素ID | 区域 | 必需元素 | 状态 | 操作路径 | 目标视口）；非界面类需求不受此限",
+      "required": false,
+      "naAllowed": true,
+      "naFactKey": "uiRequirement"
     },
     {
       "id": "CL-16",
@@ -86,7 +97,10 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "P1-04",
-      "item": "每个适用 NFR 指标有 DFX 设计响应与验证方式"
+      "item": "每个适用 NFR-ID 有 DFX 设计响应与验证方式（按 NFR-ID 追踪，不靠指标全文/关键词堆砌）",
+      "required": false,
+      "naAllowed": true,
+      "naFactKey": "nfr.applicability"
     },
     {
       "id": "P1-05",
@@ -94,11 +108,15 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "P1-06",
-      "item": "可靠性设计覆盖故障模式、重试、超时、幂等、降级、一致性"
+      "item": "可靠性设计覆盖故障模式、重试、超时、幂等、降级、一致性",
+      "required": false,
+      "naAllowed": true,
+      "naFactKey": "availability.reliability"
     },
     {
       "id": "P1-07",
-      "item": "测试点可执行、可判定，追踪矩阵与正文一致"
+      "item": "测试点可执行、可判定，追踪矩阵与正文一致",
+      "counterProof": true
     },
     {
       "id": "P1-08",
@@ -118,7 +136,10 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "P1-12",
-      "item": "界面类需求已给出详细线框图/布局图（区域位置与层级、固定尺寸或栅格、最小视口、滚动策略、颜色/字体规范、状态样式）与交互流程状态矩阵（状态 | 触发 | 界面表现 | 操作 | 下一状态，每状态可判定）；非界面类需求不受此限"
+      "item": "界面类需求已给出详细线框图/布局图（区域位置与层级、固定尺寸或栅格、最小视口、滚动策略、颜色/字体规范、状态样式）与交互流程状态矩阵（状态 | 触发 | 界面表现 | 操作 | 下一状态，每状态可判定）；非界面类需求不受此限",
+      "required": false,
+      "naAllowed": true,
+      "naFactKey": "uiRequirement"
     },
     {
       "id": "P1-13",
@@ -136,7 +157,8 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "P2-03",
-      "item": "详细流程设计包含主流程、异常、边界、调用/数据流"
+      "item": "详细流程设计包含主流程、异常、边界、调用/数据流",
+      "counterProof": true
     },
     {
       "id": "P2-04",
@@ -144,7 +166,10 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "P2-05",
-      "item": "NFR/DFX 实现细化覆盖每个适用指标"
+      "item": "NFR/DFX 实现细化按 NFR-ID 覆盖每个适用指标并关联 MOD/文件路径或接口/配置",
+      "required": false,
+      "naAllowed": true,
+      "naFactKey": "nfr.applicability"
     },
     {
       "id": "P2-06",
@@ -172,7 +197,10 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "P2-12",
-      "item": "界面类需求已为每个区域/元素/状态分配稳定 ID（UI-NNN），给出 DOM选择器/CSS/文件/接口字段/帧字段映射表（覆盖澄清件界面元素清单全部 UI-NNN），并列出交付文件清单（文件路径 | 职责 | 对应元素/区域）；非界面类需求不受此限"
+      "item": "界面类需求已为每个区域/元素/状态分配稳定 ID（UI-NNN），给出 DOM选择器/CSS/文件/接口字段/帧字段映射表（覆盖澄清件界面元素清单全部 UI-NNN），并列出交付文件清单（文件路径 | 职责 | 对应元素/区域）；非界面类需求不受此限",
+      "required": false,
+      "naAllowed": true,
+      "naFactKey": "uiRequirement"
     },
     {
       "id": "P2-13",
@@ -186,7 +214,8 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "CR-02",
-      "item": "正常、异常、边界、并发、幂等场景覆盖"
+      "item": "正常、异常、边界、并发、幂等场景覆盖",
+      "counterProof": true
     },
     {
       "id": "CR-03",
@@ -234,15 +263,20 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "CR-14",
-      "item": "契约接线：设计声明的每个接口字段/帧字段/界面元素都实现并断言了生产端→传输帧→消费端链路；仅测构造函数/纯函数不算覆盖，未接线即阻断"
+      "item": "契约接线：设计声明的每个接口字段/帧字段/界面元素都实现并断言了生产端→传输帧→消费端链路；仅测构造函数/纯函数不算覆盖，未接线即阻断",
+      "counterProof": true
     },
     {
       "id": "CR-15",
-      "item": "界面冒烟证据：界面类需求或含前端/静态资源变更的交付有当前代码指纹下通过的 smoke 证据（日志含 SMOKE_HTTP_OK、SMOKE_ASSETS_OK 与逐资源 SMOKE_ASSET_OK 断言；有浏览器时含 SMOKE_BROWSER_OK viewport=1280x800 interaction=...；无浏览器时已由真人 acceptedItems 接受 smoke:browser）；仅静态源码断言不算"
+      "item": "界面冒烟证据：界面类需求或含前端/静态资源变更的交付有当前代码指纹下通过的 smoke 证据（日志含 SMOKE_HTTP_OK、SMOKE_ASSETS_OK 与逐资源 SMOKE_ASSET_OK 断言；有浏览器时含 SMOKE_BROWSER_OK viewport=1280x800 interaction=...；无浏览器时已由真人 acceptedItems 接受 smoke:browser）；仅静态源码断言不算",
+      "required": false,
+      "naAllowed": true,
+      "naFactKey": "uiOrFrontendAsset"
     },
     {
       "id": "CR-16",
-      "item": "设计—实现文件清单一致：设计声明的必需交付文件（MOD 路径、界面元素映射文件、交付文件清单）均实际存在于代码目录且非空，缺失项已由真人升级接受（file:<path>）或经变更流程改写设计；界面元素/接口条目均已映射到实现文件与测试"
+      "item": "设计—实现文件清单一致：设计声明的必需交付文件（MOD 路径、界面元素映射文件、交付文件清单）均实际存在于代码目录且非空，缺失项已由真人升级接受（file:<path>）或经变更流程改写设计；界面元素/接口条目均已映射到实现文件与测试",
+      "counterProof": true
     },
     {
       "id": "CR-17",
@@ -276,7 +310,8 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "TR-06",
-      "item": "测试覆盖全部契约接线项（IF/字段/帧字段/界面元素的生产端→传输帧→消费端）与设计条目覆盖矩阵的全部设计条目，并含存在性/负向用例"
+      "item": "测试覆盖全部契约接线项（IF/字段/帧字段/界面元素的生产端→传输帧→消费端）与设计条目覆盖矩阵的全部设计条目，并含存在性/负向用例",
+      "counterProof": true
     },
     {
       "id": "TR-07",
@@ -298,7 +333,10 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "SM-04",
-      "item": "NFR ≥4 类，每类有目标值/测量方法/设计措施，不适用项给出理由"
+      "item": "NFR ≥4 类，每类有 NFR-ID（NFR-NNN）、目标值/测量方法/设计措施，不适用项给出理由",
+      "required": false,
+      "naAllowed": true,
+      "naFactKey": "nfr.applicability"
     },
     {
       "id": "SM-05",
@@ -330,7 +368,10 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "SM-12",
-      "item": "界面类需求已在简易设计声明「界面类需求：是/否」，并给出界面示意图与元素清单（UI-NNN）、布局与状态矩阵、界面元素映射表（DOM/CSS/文件/字段）与交付文件清单；非界面类需求不受此限"
+      "item": "界面类需求已在简易设计声明「界面类需求：是/否」，并给出界面示意图与元素清单（UI-NNN）、布局与状态矩阵、界面元素映射表（DOM/CSS/文件/字段）与交付文件清单；非界面类需求不受此限",
+      "required": false,
+      "naAllowed": true,
+      "naFactKey": "uiRequirement"
     },
     {
       "id": "SM-13",
@@ -412,7 +453,10 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "TS-18",
-      "item": "界面类交付真实入口冒烟证据：当前代码指纹下通过的 smoke 证据（SMOKE_HTTP_OK / SMOKE_ASSETS_OK / 逐资源 SMOKE_ASSET_OK；有浏览器时 SMOKE_BROWSER_OK 1280x800 + 关键交互；无浏览器时真人 acceptedItems 接受 smoke:browser）；仅源码静态断言不算，缺失/失败阻断"
+      "item": "界面类交付真实入口冒烟证据：当前代码指纹下通过的 smoke 证据（SMOKE_HTTP_OK / SMOKE_ASSETS_OK / 逐资源 SMOKE_ASSET_OK；有浏览器时 SMOKE_BROWSER_OK 1280x800 + 关键交互；无浏览器时真人 acceptedItems 接受 smoke:browser）；仅源码静态断言不算，缺失/失败阻断",
+      "required": false,
+      "naAllowed": true,
+      "naFactKey": "uiOrFrontendAsset"
     },
     {
       "id": "TS-19",
@@ -424,7 +468,10 @@ export const CHECKLISTS: Record<string, ChecklistItem[]> = {
     },
     {
       "id": "TS-21",
-      "item": "异步生命周期与终态守卫：含连接/会话/异步生命周期的需求，设计含终态入口守卫与状态迁移表，测试计划/报告有迟到/重复/乱序事件（连接关闭、异步回调、超时定时器）对应 TC，且真实连接层冒烟纳入回归（IMP-0044）"
+      "item": "异步生命周期与终态守卫：含连接/会话/异步生命周期的需求，设计含终态入口守卫与状态迁移表，测试计划/报告有迟到/重复/乱序事件（连接关闭、异步回调、超时定时器）对应 TC，且真实连接层冒烟纳入回归（IMP-0044）",
+      "required": false,
+      "naAllowed": true,
+      "naFactKey": "asyncLifecycle"
     },
     {
       "id": "TS-22",

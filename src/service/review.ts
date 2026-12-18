@@ -45,6 +45,19 @@ import {
 } from "./common.js";
 import { assertReviewInput } from "./review-input.js";
 import { validateArtifact } from "../validation.js";
+import { parseNfrRows, nfrCurrentEntries, syncNfrIdLedger } from "../nfr-registry.js";
+import {
+  assertFactsBoundToCurrentArtifacts,
+  checklistItemApplicability,
+  deriveApplicabilityFacts,
+} from "../applicability-facts.js";
+import {
+  factValueFor,
+  isVerifiableEvidence,
+  validateNaReason,
+} from "../review-evidence.js";
+import { isWorkflowV2 } from "../workflow-version.js";
+import type { ApplicabilityFacts } from "../types.js";
 
 const VALID_CATEGORIES = new Set<FindingCategory>([
   "completeness",
@@ -102,7 +115,14 @@ export type SubmittedChecklistItem = {
   item?: string;
   result: ChecklistResult;
   evidence: string;
+  naReason?: string;
+  applicabilityBasis?: string;
 };
+
+export interface ChecklistContext {
+  mode: "legacy" | "v2";
+  facts?: ApplicabilityFacts;
+}
 
 /**
  * A checklist evidence cell must point at something verifiable: a section marker (`#`, `§n`), a
@@ -123,6 +143,7 @@ const VERIFIABLE_EVIDENCE =
 export function normalizeChecklist(
   requiredChecklist: ChecklistItem[],
   submittedChecklist: SubmittedChecklistItem[],
+  ctx: ChecklistContext = { mode: "legacy" },
 ): ReviewChecklistItem[] {
   if (submittedChecklist.length === 0) {
     throw new Error(
@@ -144,17 +165,80 @@ export function normalizeChecklist(
       throw new Error(`检查项 ${required.id} 的结果必须是 pass/fail/na。`);
     }
     const evidence = entry.evidence?.trim() ?? "";
-    if (evidence.length < 8 || !VERIFIABLE_EVIDENCE.test(evidence)) {
+    const verification = isVerifiableEvidence(evidence, { mode: ctx.mode });
+    if (!verification.ok) {
+      if (ctx.mode === "legacy") {
+        throw new Error(
+          `检查项 ${required.id} 缺少可核查证据；请引用文件、章节、行号或指纹，例如 clarification.md#功能原型。`,
+        );
+      }
       throw new Error(
-        `检查项 ${required.id} 缺少可核查证据；请引用文件、章节、行号或指纹，例如 clarification.md#功能原型。`,
+        `[ERR-REV-053] 检查项 ${required.id} 缺少可核查证据（${verification.reason}）；请引用文件、章节、行号、实体 ID 或指纹。`,
       );
+    }
+    const isConditional = required.required === false;
+    let verdict: "required" | "naAllowed" = "required";
+    if (ctx.mode === "v2") {
+      if (!ctx.facts) {
+        throw new Error(
+          "[ERR-REV-055] 缺少结构化适用性事实（ApplicabilityFacts），不能校验 NA/required。",
+        );
+      }
+      verdict = checklistItemApplicability(required.id, ctx.facts);
+    }
+    const effectiveRequired = isConditional ? verdict === "required" : true;
+    let extra: Partial<ReviewChecklistItem> = {};
+    if (entry.result === "na") {
+      if (required.naAllowed !== true || !required.naFactKey) {
+        throw new Error(
+          `[ERR-REV-050] 检查项 ${required.id} 为核心项，不允许 NA：${required.item}`,
+        );
+      }
+      if (ctx.mode === "v2" && verdict === "required") {
+        throw new Error(
+          `[ERR-REV-056] 按当前结构化事实，检查项 ${required.id} 为必需，不允许 NA：${required.item}`,
+        );
+      }
+      const factValue = ctx.facts
+        ? factValueFor(ctx.facts, required.naFactKey)
+        : "legacy";
+      if (ctx.mode === "v2") {
+        const naCheck = validateNaReason(entry.naReason, entry.applicabilityBasis, {
+          naFactKey: required.naFactKey,
+          factValue,
+          factsDigest: ctx.facts!.factsDigest,
+        });
+        if (!naCheck.ok) {
+          const code = /不一致/.test(naCheck.reason ?? "") ? "ERR-REV-057" : "ERR-REV-051";
+          throw new Error(
+            `[${code}] 检查项 ${required.id} 的 NA 不合格：${naCheck.reason}`,
+          );
+        }
+      } else {
+        const reason = String(entry.naReason ?? "").trim();
+        const basis = String(entry.applicabilityBasis ?? "").trim();
+        if (reason.length < 10 || basis.length < 8) {
+          throw new Error(
+            `[ERR-REV-051] 检查项 ${required.id} 填 NA 但缺少具体理由（≥10 字符）或适用性依据（≥8 字符）。`,
+          );
+        }
+      }
+      extra = {
+        naReason: String(entry.naReason ?? "").trim(),
+        applicabilityBasis: String(entry.applicabilityBasis ?? "").trim(),
+        naFactKey: required.naFactKey,
+        factValue,
+        ...(ctx.facts ? { factsDigest: ctx.facts.factsDigest } : {}),
+      };
     }
     return {
       id: required.id,
       item: required.item,
       result: entry.result as "pass" | "fail" | "na",
       evidence,
-    };
+      required: effectiveRequired,
+      ...extra,
+    } as ReviewChecklistItem;
   });
 }
 
@@ -172,7 +256,11 @@ export async function reviewSubmit(
       item?: string;
       result: "pass" | "fail" | "na";
       evidence: string;
+      naReason?: string;
+      applicabilityBasis?: string;
     }>;
+    counterEvidence?: string;
+    factsDigest?: string;
     findings?: Array<{
       severity: Severity;
       category: FindingCategory;
@@ -251,12 +339,44 @@ export async function reviewSubmit(
       if (requiredChecklist.length === 0) {
         throw new Error(`评审阶段 ${input.stage} 未配置检查清单。`);
       }
-      const normalizedChecklist = normalizeChecklist(requiredChecklist, input.checklist ?? []);
+      // J1: applicability is recomputed inside the lock from the current state/structured
+      // artifacts; submitted NA reasons or claimed facts are never trusted.
+      const checklistMode = isWorkflowV2(current) ? "v2" : "legacy";
+      const facts = deriveApplicabilityFacts(current);
+      if (checklistMode === "v2") {
+        assertFactsBoundToCurrentArtifacts(facts, current);
+        if (input.factsDigest && input.factsDigest !== facts.factsDigest) {
+          throw new Error(
+            "[ERR-REV-057] 提交的 factsDigest 与插件基于当前交付件重算的结构化事实不一致；请重新取材料。",
+          );
+        }
+      }
+      const normalizedChecklist = normalizeChecklist(
+        requiredChecklist,
+        input.checklist ?? [],
+        { mode: checklistMode, facts },
+      );
+      const counterWarning =
+        checklistMode === "v2" &&
+        input.decision === "approved" &&
+        (input.findings ?? []).length === 0 &&
+        requiredChecklist.some((item) => item.counterProof === true) &&
+        !String(input.counterEvidence ?? "").trim()
+          ? "警告：高风险检查项在零发现批准时缺少反证说明（counterEvidence）；建议补充具体反证依据。"
+          : undefined;
       if (input.decision === "approved") {
         const failed = normalizedChecklist.filter((item) => item.result === "fail");
         if (failed.length > 0) {
           throw new Error(
             `检查清单存在 fail 项，不能批准：${failed.map((item) => item.id).join("、")}。请提交 changes_requested。`,
+          );
+        }
+        const requiredNotPass = normalizedChecklist.filter(
+          (item) => item.required === true && item.result !== "pass",
+        );
+        if (requiredNotPass.length > 0) {
+          throw new Error(
+            `[ERR-REV-052] 批准时以下 required 检查项未 pass：${requiredNotPass.map((item) => item.id).join("、")}。请提交 changes_requested 或补齐后再批准。`,
           );
         }
       } else {
@@ -412,9 +532,26 @@ export async function reviewSubmit(
           : {}),
         checklist: normalizedChecklist,
         inputDigest: delivery.digest,
+        factsDigest: facts.factsDigest,
+        ...(input.counterEvidence?.trim()
+          ? { counterEvidence: input.counterEvidence.trim() }
+          : {}),
       });
       review.status = computeReviewStatus(review, currentHash);
       review.updatedAt = nowIso();
+      if (
+        input.decision === "approved" &&
+        (input.stage === "clarification_review" || input.stage === "simple_review")
+      ) {
+        // TODO 52: approval is the second sync point for the NFR-ID ledger (retires IDs removed
+        // under an open CR); validation already rejected any unapproved deletion.
+        const nfrKind = input.stage === "simple_review" ? "simple-design" : "clarification";
+        const content = readArtifact(current.controlDir, current.id, nfrKind) ?? "";
+        const nfrTable = parseNfrRows(content, nfrKind);
+        if (nfrTable.hasIdColumn) {
+          syncNfrIdLedger(current, nfrCurrentEntries(nfrTable.rows));
+        }
+      }
       if (input.stage === "clarification_review" && input.feasibilityConfirmed === true) {
         current.feasibility.confirmedByReviewer = true;
       }
@@ -433,6 +570,10 @@ export async function reviewSubmit(
         `- 本轮意见：${createdFindingIds.length ? createdFindingIds.join("、") : "无"}`,
         `- 本轮非阻塞观察：${createdObservationIds.length ? createdObservationIds.join("、") : "无"}`,
         `- 当前状态：${review.status}`,
+        ...(checklistMode === "legacy"
+          ? ["- 警告：旧需求（workflowVersion=1/legacy）无结构化适用性事实，J1 按旧兼容规则 + warning 运行。"]
+          : []),
+        ...(counterWarning ? [`- ${counterWarning}`] : []),
         docLine,
         review.status === "approved"
           ? "下一步：主控调用 req_advance。"

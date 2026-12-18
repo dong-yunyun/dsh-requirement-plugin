@@ -15,7 +15,8 @@
 import path from "node:path";
 import type { RequirementState, Stage } from "./types.js";
 import { buildDesignRegistry } from "./design-registry.js";
-import { changedFiles, codeFingerprint, isGitRepo } from "./git.js";
+import { changedFiles, isGitRepo } from "./git.js";
+import { evidenceFreshForSlot, slotContextForState } from "./slot-matrix.js";
 import { readArtifact, requirementDir } from "./store.js";
 import { executionMode } from "./util.js";
 import { isUiRequirement } from "./ui-design.js";
@@ -232,8 +233,10 @@ export function smokeEvidenceIssues(state: RequirementState): ValidationIssue[] 
   }
   if (state.baseCommit) {
     try {
-      const current = codeFingerprint(state.codeDir, state.baseCommit);
-      if (latest.fingerprint !== current) {
+      // TODO 91: smoke slot depends on the behavior fingerprint only; a doc/test change must not
+      // invalidate it. Legacy requirements/evidence fall back to the code fingerprint comparison.
+      const ctx = slotContextForState(state);
+      if (!evidenceFreshForSlot(latest, "smoke", ctx).fresh) {
         add("ERR-SMOKE-032", { base, id: latest.id });
       }
     } catch (error) {

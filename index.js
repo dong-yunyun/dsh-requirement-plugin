@@ -428,15 +428,20 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_artifact',
       description:
-        '校验并提交本阶段交付件。kind 由当前阶段决定，只有该阶段作者角色能提交。dryRun=true 只校验不写入。',
+        '校验并提交本阶段交付件。kind 由当前阶段决定，只有该阶段作者角色能提交。dryRun=true 只校验不写入。content 与 data 至少提供其一：只传 content 时保持 Markdown 校验（可带 ```json req-artifact 结构块，需与正文完整语义一致）；只传 data 时由插件按 kind 单向渲染 Markdown+结构块并写生成标记；两者同传时按完整语义模型深比对（不一致 ERR-ART-007）。',
       parameters: params(
         {
           requirementId: requirementIdParam,
           kind: enumOf(ARTIFACT_KINDS, '交付件种类'),
-          content: str('Markdown 交付件全文'),
+          content: str('Markdown 交付件全文（可选；与 data 至少一个）'),
+          data: {
+            type: 'object',
+            description: '结构化 payload（可选；提供后由插件按 kind 渲染为 Markdown 与结构块）',
+            additionalProperties: true,
+          },
           dryRun: bool('只校验，不写入'),
         },
-        ['kind', 'content'],
+        ['kind'],
       ),
       run: (args, call) => service.artifactAction(call.controlDir, call.service, args),
     }),
@@ -460,7 +465,7 @@ function toolDefinitions(config) {
     tool({
       toolName: 'req_review_submit',
       description:
-        '提交评审结论与结构化意见。评审人必须是当前阶段的必需评审人；批准前所有意见必须闭环，checklist 必须覆盖全部标准检查项，并且必须先用 req_review_input 取完全部评审材料。',
+        '提交评审结论与结构化意见。评审人必须是当前阶段的必需评审人；批准前所有意见必须闭环，checklist 必须覆盖全部标准检查项，并且必须先用 req_review_input 取完全部评审材料。核心检查项禁止 NA；NA 的适用性由插件按结构化事实（ApplicabilityFacts）在锁内重算（忽略提交自报）；可 NA 项必须给 naReason 与引用结构化事实的 applicabilityBasis；批准要求所有 required 项 pass；v2 高风险零发现建议提供 counterEvidence 反证说明。',
       parameters: params(
         {
           requirementId: requirementIdParam,
@@ -474,12 +479,16 @@ function toolDefinitions(config) {
                 id: str('检查项 ID，例如 CL-02'),
                 item: str('检查项文本，可省略（插件补全标准文本）'),
                 result: enumOf(['pass', 'fail', 'na']),
-                evidence: str('可核查证据：文件/章节/行号/指纹'),
+                evidence: str('可核查证据：文件/章节/行号/实体 ID/指纹'),
+                naReason: str('结果为 na 时的具体理由（≥10 字符，非占位；仅当结构化事实允许 NA 时有效）'),
+                applicabilityBasis: str('适用性依据（引用结构化事实，例如 facts:uiRequirement=no 或 factsDigest 前缀）'),
               },
               ['id', 'result', 'evidence'],
             ),
             '结构化检查清单',
           ),
+          counterEvidence: str('v2 批准且零发现时对高风险项的反证说明（建议）'),
+          factsDigest: str('评审人取材料时的事实摘要（可选；与重算不一致会被拒绝）'),
           findings: arr(
             obj(
               {

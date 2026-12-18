@@ -279,7 +279,10 @@
 
 ### 19. OPT-01 结构化交付件与渲染（P0，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 2A-1 组：结构化块/解析/渲染/完整语义深比较/`req_artifact` data+content/生成标记与格式开关已完成；规则单点化 `artifact-rules/*.ts` 抽取未完成，结构化路径仍复用旧 Markdown 校验规则并对 payload↔正文做完整语义一致性校验）
+- 实现位置：`src/artifact-schema.ts`（payload 类型/必需字段/形状校验）、`src/artifact-parse.ts`（围栏块解析 `ERR-ART-001..005`、序列化、生成标记 `ERR-ART-009`、稳定语义哈希/深比较）、`src/artifact-legacy-parse.ts`（正文→payload 适配与语义规范化）、`src/artifact-render.ts`（clarification/simple-design/design-p1/design-p2/test-plan/test-report/dev-report/agents-guide/feasibility/hotfix/ga 渲染）、`src/artifact-consistency.ts`（完整语义模型深比较 `ERR-ART-006`、生成标记校验、`artifactFormat`/`artifactLegacyWarning` 策略 `ERR-ART-008/010`）、`src/artifact-format.ts`；`src/validation.ts` `validateArtifact` 结构化双轨入口；`src/service/clarify.ts` `data`/`content`/同传深比较 `ERR-ART-007` + `ArtifactRecord.format/schemaVersion/generated`；`src/design-registry.ts` 优先从结构块 payload 派生；`index.js` `req_artifact` schema 增加 `data`、`content` 可选。模板已给出 `data` 用法文档但未在模板正文放 fenced 示例块（避免既有模板校验测试误解析占位块）。
+- 测试：`test/artifact-structured.test.mjs`（解析错误码、各 kind 渲染后旧校验通过且 `parseArtifactMarkdown` 语义 diff 为空、完整语义深比较含 acceptance/assertion/producer、生成标记手改 `ERR-ART-009`、`artifactFormat/artifactLegacyWarning`、`req_artifact` data-only/同传/不一致/缺失 `ERR-ART-007`、设计注册表优先 payload）。
+- 剩余：`artifact-rules/*.ts` 把机器校验规则从 `validation.ts` 抽成对模型的纯函数并迁移 `MIGRATED_RULE_DOMAINS`；结构化 payload 的 `buildToolchain`/`design-p1 ui` 等少数展示性字段未做正文↔payload 深比较；`artifactFormat` 目前从 `state.config` 读取，尚未接入插件级配置项。
 - 问题/目标：交付件校验只靠 Markdown 表格/正则解析（`src/validation.ts` 约 3400 行），排版一错机器就误判，且模板/校验/注册表各写一遍；改为「人读 Markdown + 机读 `req-artifact` 围栏结构块（`schemaVersion`/`kind`/`payload`）」双轨，为 clarification/design-p1/design-p2/simple-design/test-plan/test-report/dev-report/agents-guide 等定义 payload schema，新增 `src/artifact-schema.ts`、解析器、`renderArtifact(kind,data)` 与 `req_artifact` 的可选 `data` 参数；校验器优先读结构模型，无结构块的旧交付件回退现有 Markdown 解析，行为不变。
 - 设计：docs/2026-12-18-plugin-optimization-design.md#opt-01-结构化交付件与渲染（§4.1 OPT-01 结构化交付件与渲染）
 - 验收要点：
@@ -735,7 +738,10 @@
 
 ### 52. NFR-ID 注册表与追踪主键（P0，H2，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 2A-1 组；H3 零适用记录联动待第 50 项落地）
+- 实现位置：`src/design-registry.ts`（新增 `NFR` kind、从澄清 §7 / 简易 §6 NFR 指标表抽取 `NFR-NNN` 条目与 `nfr` 元数据、counts.NFR）；`src/nfr-registry.ts`（NFR 表解析/引用/台账 `syncNfrIdLedger`/`nfrLedgerIssues`：ID 不复用、指标文字润色保留别名、删除/类别变更须 CR、retired 复用报错）；`src/validation.ts`（v2 要求 NFR-ID 列 `ERR-NFR-031`，ID 缺失/非法/重复 `ERR-NFR-030`，同类重名 `ERR-NFR-032`，台账 `ERR-NFR-033/034`，P1 DFX 按 NFR-ID 响应（缺响应/只堆关键词 `ERR-NFR-034`、未知 ID `ERR-NFR-035`），P2 NFR/DFX 实现按 ID 关联 MOD/文件/接口/配置，test-plan §3 与 test-report §4 按 NFR-ID 追踪，legacy 旧表按指标文本兼容 + warning）；`src/service/clarify.ts` / `src/service/review.ts` 在锁内同步台账；`src/service/common.ts` 追踪矩阵按 NFR-ID；`src/gates.ts` NFR 指标仍取适用文本（H1/51 待落地）；`spec/templates/*.md`、`src/constants.ts` 设计/测试模板 NFR-ID 列、`spec/checklists.json` CL-06/P1-04/P2-05/SM-04 文字同步。
+- 测试：`test/nfr-registry.test.mjs`（注册表 NFR 条目、v2 缺列/重复/非法/重名、legacy 兼容 warning、P1 DFX 关键词堆砌/未知 ID、P2/计划/报告按 ID 追踪、台账改名不断链/无 CR 删除阻断/CR 允许并 retire/retired 复用/类别变更）。
+- 剩余：H3 适用性记录/零适用接口（第 50 项）未落地，`ApplicabilityFacts.nfr.confirmed` 恒 false，`P1-04/P2-05/SM-04` 在 H3 落地前保持 required；NFR-ID 一次性迁移脚本 `scripts/migrate-nfr-ids.mjs` 未提供（旧表可继续 legacy + warning）。
 - 问题/目标：NFR 未进入 `src/design-registry.ts`，`src/validation.ts`（1333-1390、1683-1694、2912-2917）与 `src/service/common.ts`（865-879）的澄清/DFX/实现/测试/追踪矩阵都按 `indicator` 全文 `includes` 判断：同名指标互相混淆、改名断链、说明文字提到“响应时间”也被当作设计响应；P1 强制七个 DFX 关键词（`src/validation.ts:1683-1687`）易堆词过门禁。
 - 修复要求：
   - 设计注册表新增 NFR 条目（`NFR-NNN`，不复用；人类可读指标名可润色；删除指标须走 CR 而非删一行）；追踪链 `NFR-001 → P1 设计响应 → P2 MOD/IF/配置 → test-plan 测量场景 → TC/测量命令 → EV + 原始结果` 全程按 NFR-ID 校验。
@@ -910,7 +916,10 @@
 
 ### 65. 评审清单核心项禁止 NA 与证据可核查性（P0，J1/J11，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 2A-1 组：结构化事实来源 + J1 门禁/证据/NA 主体已实现；高风险零发现的反证说明目前仅 warning 不阻断，评审材料正文未单独展示 facts 摘要）
+- 实现位置：`src/applicability-facts.ts`（`deriveApplicabilityFacts` 仅来自结构化 payload/设计注册表/状态结构化字段/显式声明，`checklistItemApplicability` 按 `naFactKey` fail-closed 返回 required/naAllowed，`assertFactsBoundToCurrentArtifacts` 校验 factsDigest 与交付件哈希绑定，v2 缺结构化来源 `missingStructured` → `ERR-REV-055`）；`src/types.ts`（`ApplicabilityFacts`、`ReviewChecklistItem.required/naReason/applicabilityBasis/naFactKey/factValue/factsDigest`、`ReviewSubmission.counterEvidence/factsDigest`）；`spec/checklists.json` + `scripts/spec-compile.mjs` + `src/generated/checklists.ts`（`required/naAllowed/naFactKey/counterProof` 元数据，CL-15/P1-12/P2-12/SM-12=uiRequirement、P1-04/P2-05/SM-04=nfr.applicability、P1-06=availability.reliability、CR-15/TS-18=uiOrFrontendAsset、TS-21=asyncLifecycle、P1-07/P2-03/CR-02/CR-14/CR-16/TR-06=counterProof）；`src/review-evidence.ts`（`isVerifiableEvidence` legacy/v2 严格引用、`validateNaReason` 理由+事实引用+自报值比对、`factValueFor`）；`src/service/review.ts`（锁内重算 facts、`normalizeChecklist` 核心 NA `ERR-REV-050`、NA 理由/依据 `ERR-REV-051`、自报不一致 `ERR-REV-057`、事实不允许 NA `ERR-REV-056`、证据 `ERR-REV-053`、批准 required 未 pass `ERR-REV-052`、factsDigest 过期 `ERR-REV-057`、legacy warning）；`src/gates.ts` `reviewGate` 复查已存批准与当前事实；`index.js` `req_review_submit` schema 增加 `naReason/applicabilityBasis/counterEvidence/factsDigest`。
+- 测试：`test/applicability-facts.test.mjs`（非 UI 无契约允许 NA、H3/未知事实 required、新增 UI/前端资产自动变 required、v2 事实缺失 fail-closed、legacy-markdown 明确标记、核心 NA 拒绝、条件项 NA 需理由+事实依据、自报事实不一致拒绝、占位证据拒绝、legacy 证据错误文案兼容、reviewGate 对已存批准/当前事实复查）。
+- 剩余：`counterEvidence` 目前仅存字段并给出 warning，未按设计阻断已批准零发现（为兼容既有 400+ 测试未强制）；评审材料/状态中未单独渲染 factsDigest/NA 事实摘要；`reviewGate` 对历史 legacy 批准的严格校验仅 v2 启用。
 - 问题/目标：`src/service/review.ts` 的 `normalizeChecklist` 对全部检查项接受 `pass/fail/na`，批准只排除 `fail`，没有 `required`/`naAllowed`/`naReason`；CL/P1/P2/SM/CR/TR 的每一项（范围、契约、证据、构建、测试覆盖等核心项）都可填 NA 后批准。检查项证据校验 `/[#：:\/.]|md/i` 的 `|md` 分支过宽（"recommend" 也算可核查证据）；零发现时无高风险反证说明。与 A5.1 同源但影响更重。**2026-12-18 最新评审修订：适用性判定必须先改为结构化事实来源**——由插件确定性计算 `ApplicabilityFacts`（来源为 OPT-01 结构化交付件 payload / 设计注册表 / 状态结构化字段 / 协议声明；禁止从 Markdown 关键词或评审人自由文本推导），`ChecklistItem` 的 `required`/`naAllowed`/`naFactKey` 由事实派生；不信任提交自报；事实来源未落地前不单独上线 J1。
 - 修复要求：
   - **前置：结构化事实来源（`ApplicabilityFacts`）**：新增 `src/applicability-facts.ts`（或等效模块），由插件确定性计算 `ApplicabilityFacts`（如 `hasUi`/`hasFrontendAssets`/`hasContract`/`hasFieldsOrFrames`/`hasExternalInterface`/`hasPersistentState`/`hasConcurrency`/`hasNfrApplicable`/`hasRiskIndicators` 等，按需扩展）；来源仅限 OPT-01 结构化交付件 payload / 设计注册表 / 状态结构化字段 / 协议声明；**禁止从 Markdown 关键词或评审人自由文本推导**；事实缺失/过期/来源冲突时按策略 fail-closed 或显式告警/阻断；legacy 旧 state 无结构化事实显式 warning，新需求不得静默 legacy；实施顺序：结构化事实来源 → `ApplicabilityFacts` → J1 门禁（事实来源未落地前不单独上线 J1）。
@@ -1266,7 +1275,10 @@
 
 ### 91. 行为/非行为变更指纹拆分与重验槽位（P1，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 2A-1 组：分类规则/三指纹/槽位矩阵/验证证据记录/开发、测试、smoke、缺陷回归门禁按槽位判定已完成；统一阶段证据矩阵与评审材料/事件中的槽位展示待第 59 项）
+- 实现位置：`src/change-class.ts`（位置/文件名单一分类 behavior/test/doc/artifact；未知/删除/符号链接保守 behavior，重命名取更高类；`runtimePaths` 操作者配置与真人 `change-class:behavior:<path>` 仅升级，`change-class:doc:<path>` 拒绝并记 `ERR-CHG-003`；`CHANGE_CLASS_VERSION`/`changeClassRulesDigest`）；`src/change-fingerprint.ts`（`collectChangeRecords` 合并 base..HEAD 改动与工作区 dirty/untracked，`computeChangeFingerprints` 生成 behavior/test/doc 指纹 + rulesDigest/classifierVersion，保留 `codeFingerprint` 旧公式）；`src/slot-matrix.ts`（`SLOT_DEPENDENCIES` 单一矩阵、`evidenceFreshForSlot`、`slotEvidenceBlockers`、`slotContextForState`、legacy/旧格式证据回退 codeFingerprint）；`src/types.ts`（`Evidence.fingerprints/slot/changeClassVersion`、`RequirementState.changeFingerprintMode/changeClasses`）；`src/store.ts` 新需求 `changeFingerprintMode:"slots"`；`src/service/dev.ts`（`req_verify`/基线记录槽位指纹；两阶段快照按 behavior+test；缺陷分层回归/NFR 证据按槽位比较）；`src/gates.ts`（development/testing `evidenceFingerprint` 改槽位判定；`ERR-CHG-003` 拦截）；`src/smoke.ts` smoke 槽位←behavior；`src/flow-gates.ts` slots 模式下 HEAD 仅记录不再阻断；`src/service/ga.ts` `req_escalate` 拒绝 `change-class:doc:*`。
+- 测试：`test/change-class.test.mjs`（分类规则/artifact 排除/运行时 md 归行为/未知保守/删除·符号链接·重命名保守、runtimePaths 与人工升级、doc 降级拒绝、三指纹 doc/test/source 变化语义、槽位依赖与规则摘要变化 `ERR-CHG-001`、legacy 兼容与旧格式回退、`canAdvance` 文档提交不失效、测试源码只失效 unit/functional、smoke 槽位）。
+- 剩余：统一阶段必需槽位矩阵（第 59 项/I3：testing/GA 要求 build+unit+functional 等）未落地，testing 仍只按现有 functional/test 检查；评审材料/事件中未输出槽位/变化类别/变化文件摘要；`rulesDigest` 变化按证据需复核（`ERR-CHG-001`）实施，尚未写 `change.classify` 审计事件；NFR 阶段证据门禁仍以 EV 存在性校验（第 51 项/统一选择器待落地）。
 - 问题/目标：`codeFingerprint`（`src/git.ts:304-312`）只排除 `docs/`、缓存与过程产物，`README.md`/`AGENTS.md`/根 Markdown/构建脚本/锁文件/测试都进入同一指纹；`gates.ts:218-240/438-447/486-509`、`smoke.ts:235-242`、缺陷回归均无差别要求证据指纹等于当前 `codeFingerprint`。于是格式类返工（改 AGENTS.md/README/说明文档）使 build/unit/functional/smoke/nfr 全部旧证据失效并触发全量重跑；`req_verify` 只记录一个总指纹（`dev.ts:92-159`）。目标是行为/测试/文档指纹拆分 + 槽位证据矩阵，使纯文档/格式修正不再触发行为重验，同时对源码/构建配置/测试/设计版本保持原有力度的失效。
 - 修复要求：
   - 单一分类规则 `src/change-class.ts`（扩展 `deliverables.ts`，按位置/文件名，不按作者声明）：第一方产品源码/运行时资源（含 `src/**` 下的 `.md/.json/模板`）/构建脚本/构建与依赖配置/锁文件/工具链固定文件 → `behavior`；测试源码/夹具/快照/测试配置 → `test`；README/AGENTS/CHANGELOG/`docs/**`（非过程镜像）/`guides/**`/`.github/**`/忽略规则等 → `doc`；禁止入库产物 → `artifact`（不入指纹）；未知/歧义保守归 `behavior`；符号链接/删除/重命名（取更高级别）保守处理；`docs/REQ-*` 镜像与 `.requirements` 不入指纹；不可由 AI 声明降级（需求级 `change-class:doc:*` 拒绝并记 `ERR-CHG-003`；仅操作者配置 `runtimePaths` 或人工升级 `change-class:behavior:<path>` 可把运行资源归行为）。

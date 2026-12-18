@@ -41,6 +41,18 @@ import {
 import { nfrIndicatorsFor } from "../gates.js";
 import { redactSecrets } from "../redact.js";
 import type { VerificationCommandName } from "../types.js";
+import {
+  computeChangeFingerprints,
+  type ChangeFingerprints,
+} from "../change-fingerprint.js";
+import {
+  changeFingerprintMode,
+  slotContextForState,
+  slotDependencies,
+  slotOfEvidenceKind,
+  stateChangeClassOptions,
+  type SlotContext,
+} from "../slot-matrix.js";
 
 interface CommandResult {
   exitCode: number;
@@ -214,13 +226,53 @@ async function executeCommandPlans(
   return executed;
 }
 
+/** Current behavior/test/doc fingerprints (best effort; empty strings when git is unavailable). */
+function changeFingerprintsOf(state: RequirementState): ChangeFingerprints {
+  try {
+    return computeChangeFingerprints(
+      state.codeDir,
+      state.baseCommit,
+      stateChangeClassOptions(state),
+    );
+  } catch {
+    return { behavior: "", test: "", doc: "", rulesDigest: "", classifierVersion: "" };
+  }
+}
+
+/**
+ * Two-phase command snapshot: in `slots` mode only behavior+test matter (a doc-only change
+ * during the command must not discard valid evidence); legacy requirements keep codeFingerprint.
+ */
+function verificationSnapshot(state: RequirementState, baseOverride?: string): string {
+  if (changeFingerprintMode(state) === "slots") {
+    const base = baseOverride ?? state.baseCommit;
+    try {
+      const fp = computeChangeFingerprints(
+        state.codeDir,
+        base,
+        stateChangeClassOptions(state),
+      );
+      return sha256(JSON.stringify({ behavior: fp.behavior, test: fp.test }));
+    } catch {
+      return "";
+    }
+  }
+  return baseOverride
+    ? codeFingerprint(state.codeDir, baseOverride)
+    : state.baseCommit
+      ? codeFingerprint(state.codeDir, state.baseCommit)
+      : codeFingerprint(state.codeDir);
+}
+
 /** Phase 3 (inside the lock): attach executed command results as evidence records. */
 function finalizeEvidence(
   state: RequirementState,
   executed: ExecutedCommand[],
   fingerprint: string,
   baseline: boolean,
+  fingerprints?: ChangeFingerprints,
 ): Array<{ id: string; name: string; exitCode: number; command: string }> {
+  const fp = fingerprints ?? changeFingerprintsOf(state);
   const results: Array<{ id: string; name: string; exitCode: number; command: string }> = [];
   for (const item of executed) {
     const id = nextEvidenceId(state);
@@ -260,6 +312,18 @@ function finalizeEvidence(
       ...(gitContext.gitHead ? { gitHead: gitContext.gitHead } : {}),
       ...(gitContext.gitBranch ? { gitBranch: gitContext.gitBranch } : {}),
       ...(gitContext.dirty !== undefined ? { dirty: gitContext.dirty } : {}),
+      slot: slotOfEvidenceKind(item.plan.kind, item.plan.scope),
+      ...(fp.behavior
+        ? {
+            fingerprints: {
+              behavior: fp.behavior,
+              test: fp.test,
+              doc: fp.doc,
+              rulesDigest: fp.rulesDigest,
+            },
+            changeClassVersion: fp.classifierVersion,
+          }
+        : {}),
     });
     state.codeFingerprint = fingerprint;
     results.push({
@@ -347,9 +411,7 @@ export async function startDevelopment(
     const configSnapshot = Object.fromEntries(
       commandNames.map((name) => [name, state.config.commands[name] ?? ""]),
     );
-    const fingerprint = baseCommit
-      ? codeFingerprint(state.codeDir, baseCommit)
-      : codeFingerprint(state.codeDir);
+    const fingerprint = verificationSnapshot({ ...state, baseCommit }, baseCommit);
     const expectedFailures = new Set(
       (input.baselineExpectedFailures ?? [])
         .map((name) => String(name ?? "").trim())
@@ -407,14 +469,21 @@ export async function startDevelopment(
           }
         }
         state.baseCommit = state.baseCommit ?? pre.baseCommit;
-        const currentFingerprint = state.baseCommit
-          ? codeFingerprint(state.codeDir, state.baseCommit)
-          : codeFingerprint(state.codeDir);
-        if (currentFingerprint !== pre.fingerprint) {
+        const currentSnapshot = verificationSnapshot(state, state.baseCommit);
+        if (currentSnapshot !== pre.fingerprint) {
           discardCandidates(executed);
           throw commandChangedError("代码/状态");
         }
-        const baseline = finalizeEvidence(state, executed, currentFingerprint, true);
+        const currentFingerprint = state.baseCommit
+          ? codeFingerprint(state.codeDir, state.baseCommit)
+          : codeFingerprint(state.codeDir);
+        const baseline = finalizeEvidence(
+          state,
+          executed,
+          currentFingerprint,
+          true,
+          changeFingerprintsOf(state),
+        );
         const failures = baseline
           .filter((item) => item.exitCode !== 0)
           .map((item) => {
@@ -561,7 +630,8 @@ export async function verify(
     if (input.defectId && !state.defects.some((defect) => defect.id === input.defectId)) {
       throw new Error(`缺陷不存在：${input.defectId}`);
     }
-    const snapshotFp = fingerprintOf(state);
+    const snapshotFp = verificationSnapshot(state);
+    const currentCodeFp = fingerprintOf(state);
     let plans: CommandPlan[];
     let commandNames: string[];
     let willRunGlobal = false;
@@ -601,7 +671,7 @@ export async function verify(
       willRunGlobal =
         input.scope === "global" || names.some((name) => name === "functional" || name === "test");
       if (willRunGlobal) {
-        const preflight = globalVerifyPreflightBlocker(state, snapshotFp);
+        const preflight = globalVerifyPreflightBlocker(state, currentCodeFp);
         if (preflight) throw new Error(preflight);
       }
       plans = names.map((name) => {
@@ -634,6 +704,7 @@ export async function verify(
       willRunGlobal,
       targets,
       snapshotFp,
+      currentCodeFp,
       scope: input.scope,
       defectId: input.defectId,
     };
@@ -675,7 +746,8 @@ export async function verify(
           throw commandChangedError("缺陷状态");
         }
         const currentFp = fingerprintOf(current);
-        if (currentFp !== pre.snapshotFp) {
+        const currentSnapshot = verificationSnapshot(current);
+        if (currentSnapshot !== pre.snapshotFp) {
           discardCandidates(executed);
           throw commandChangedError("代码/状态");
         }
@@ -686,7 +758,13 @@ export async function verify(
             throw new Error(preflight);
           }
         }
-        const results = finalizeEvidence(current, executed, currentFp, false);
+        const results = finalizeEvidence(
+          current,
+          executed,
+          currentFp,
+          false,
+          changeFingerprintsOf(current),
+        );
         const failed = results.filter((item) => item.exitCode !== 0);
         if (pre.targetedRequested) {
           return [
@@ -738,6 +816,34 @@ export interface RegressionEvidence {
   targets?: string[];
   defectId?: string;
   baseline?: boolean;
+  fingerprints?: { behavior: string; test: string; doc: string; rulesDigest: string };
+  slot?: string;
+}
+
+/**
+ * Slot-aware freshness for the pure regression helpers: with a slots-mode SlotContext an evidence
+ * record that carries `fingerprints` is compared on the slot's dependency classes; a legacy-format
+ * record (no class fingerprints) falls back to its whole-repository fingerprint. No context keeps
+ * the old exact `fingerprint === current` comparison.
+ */
+function evidenceSlotFresh(
+  item: {
+    fingerprint: string;
+    fingerprints?: { behavior: string; test: string; doc: string; rulesDigest: string };
+  },
+  slot: string,
+  current: string,
+  slotCtx?: SlotContext,
+): boolean {
+  if (!slotCtx) return item.fingerprint === current;
+  if (slotCtx.mode === "slots" && item.fingerprints) {
+    if (item.fingerprints.rulesDigest !== slotCtx.current.rulesDigest) return false;
+    return slotDependencies(slot).every(
+      (cls) => item.fingerprints![cls] === slotCtx.current[cls],
+    );
+  }
+  if (slotCtx.mode === "slots") return item.fingerprint === slotCtx.codeFingerprint;
+  return item.fingerprint === current;
 }
 
 /**
@@ -815,6 +921,7 @@ function localTargetedBlocker(
   defect: DefectRegressionSubject,
   evidence: RegressionEvidence[],
   current: string,
+  slotCtx?: SlotContext,
 ): string | undefined {
   const fixedAt = defect.fixedAt ?? "";
   const required = localRequiredTests(defect);
@@ -826,7 +933,7 @@ function localTargetedBlocker(
       (item) =>
         !item.baseline &&
         evidenceScope(item) === "targeted" &&
-        item.fingerprint === current &&
+        evidenceSlotFresh(item, "targeted", current, slotCtx) &&
         (!fixedAt || item.at >= fixedAt),
     ),
   );
@@ -859,6 +966,7 @@ export function defectRegressionLayeredBlocker(
   evidence: RegressionEvidence[],
   current: string,
   baseCommit?: string,
+  slotCtx?: SlotContext,
 ): string | undefined {
   if (!baseCommit) {
     return "缺少 base commit，无法验证回归。请先在开发入口记录基线（req_dev_start）。";
@@ -866,10 +974,10 @@ export function defectRegressionLayeredBlocker(
   const fixedAt = defect.fixedAt ?? "";
   const inRound = (item: RegressionEvidence) =>
     !item.baseline &&
-    item.fingerprint === current &&
+    evidenceSlotFresh(item, "functional", current, slotCtx) &&
     (!fixedAt || item.at >= fixedAt);
   if ((defect.impactScope ?? "global") === "local") {
-    const localBlocker = localTargetedBlocker(defect, evidence, current);
+    const localBlocker = localTargetedBlocker(defect, evidence, current, slotCtx);
     if (localBlocker) return localBlocker;
     const legal = byTime(evidence.filter((item) => inRound(item)));
     const local = byTime(legal.filter((item) => evidenceScope(item) === "targeted")).at(-1)!;
@@ -903,7 +1011,7 @@ export function defectRegressionLayeredBlocker(
   if (latest.exitCode !== 0) {
     return `回归证据 ${latest.id} 退出码为 ${latest.exitCode}，请修复后重新运行。`;
   }
-  if (latest.fingerprint !== current) {
+  if (!evidenceSlotFresh(latest, "functional", current, slotCtx)) {
     return `回归证据 ${latest.id} 不是针对当前代码；请提交修复后重新运行 req_verify。`;
   }
   if (defect.fixedAt && latest.at < defect.fixedAt) {
@@ -921,8 +1029,15 @@ export function defectRegressionBlocker(
   latest: RegressionEvidence | undefined,
   current: string,
   baseCommit?: string,
+  slotCtx?: SlotContext,
 ): string | undefined {
-  return defectRegressionLayeredBlocker(defect, latest ? [latest] : [], current, baseCommit);
+  return defectRegressionLayeredBlocker(
+    defect,
+    latest ? [latest] : [],
+    current,
+    baseCommit,
+    slotCtx,
+  );
 }
 
 /**
@@ -933,6 +1048,12 @@ export function globalVerifyPreflightBlocker(
   state: RequirementState,
   current: string,
 ): string | undefined {
+  let slotCtx: SlotContext | undefined;
+  try {
+    slotCtx = changeFingerprintMode(state) === "slots" ? slotContextForState(state) : undefined;
+  } catch {
+    slotCtx = undefined;
+  }
   for (const defect of state.defects) {
     if (defect.status !== "fixed" || !defect.fixedAt) continue;
     const subject: DefectRegressionSubject = {
@@ -943,7 +1064,7 @@ export function globalVerifyPreflightBlocker(
       affectedTests: defect.affectedTests,
     };
     if ((defect.impactScope ?? "global") === "local") {
-      const localBlocker = localTargetedBlocker(subject, state.evidence, current);
+      const localBlocker = localTargetedBlocker(subject, state.evidence, current, slotCtx);
       if (localBlocker) {
         return `缺陷 ${defect.id} 为局部修复，尚不能执行全局验证：${localBlocker}`;
       }
@@ -952,7 +1073,7 @@ export function globalVerifyPreflightBlocker(
       (item) =>
         !item.baseline &&
         evidenceScope(item) === "global" &&
-        item.fingerprint === current &&
+        evidenceSlotFresh(item, "functional", current, slotCtx) &&
         item.at >= defect.fixedAt!,
     );
     if (globals.length > 0) {
@@ -983,9 +1104,12 @@ export function defectNfrEvidenceBlocker(
     fingerprint: string;
     at: string;
     baseline?: boolean;
+    fingerprints?: { behavior: string; test: string; doc: string; rulesDigest: string };
+    slot?: string;
   }>,
   current: string,
   required: boolean,
+  slotCtx?: SlotContext,
 ): string | undefined {
   if (!required) return undefined;
   const fixedAt = defect.fixedAt ?? "";
@@ -994,7 +1118,7 @@ export function defectNfrEvidenceBlocker(
       !item.baseline &&
       item.kind === "nfr" &&
       item.exitCode === 0 &&
-      item.fingerprint === current &&
+      evidenceSlotFresh(item, "nfr", current, slotCtx) &&
       (!fixedAt || item.at >= fixedAt),
   );
   if (valid.length === 0) {
@@ -1126,13 +1250,26 @@ export async function defectAction(
             throw new Error(`无法计算代码指纹，不能验证回归：${(error as Error).message}`);
           }
         }
-        const blocker = defectRegressionLayeredBlocker(defect, state.evidence, current, baseCommit);
+        let slotCtx: SlotContext | undefined;
+        try {
+          slotCtx = changeFingerprintMode(state) === "slots" ? slotContextForState(state) : undefined;
+        } catch {
+          slotCtx = undefined;
+        }
+        const blocker = defectRegressionLayeredBlocker(
+          defect,
+          state.evidence,
+          current,
+          baseCommit,
+          slotCtx,
+        );
         if (blocker) throw new Error(blocker);
         const nfrBlocker = defectNfrEvidenceBlocker(
           defect,
           state.evidence,
           current,
           defectRequiresNfrEvidence(state, defect),
+          slotCtx,
         );
         if (nfrBlocker) throw new Error(nfrBlocker);
         defect.status = "verified";
@@ -1142,7 +1279,12 @@ export async function defectAction(
           .filter(
             (item) =>
               !item.baseline &&
-              item.fingerprint === current &&
+              evidenceSlotFresh(
+                item,
+                evidenceScope(item) === "targeted" ? "targeted" : "functional",
+                current,
+                slotCtx,
+              ) &&
               (!defect.fixedAt || item.at >= defect.fixedAt),
           )
           .sort((a, b) => a.at.localeCompare(b.at));

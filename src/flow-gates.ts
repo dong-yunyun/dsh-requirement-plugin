@@ -98,8 +98,16 @@ export function branchAndCleanBlockers(
       } catch {
         headNow = undefined;
       }
+      // TODO 91: in `slots` mode evidence validity is decided by the slot fingerprints (gates),
+      // so a later doc/test/evidence-log commit moving HEAD no longer invalidates delivery; the
+      // recorded HEAD is kept for audit. Legacy requirements keep the strict HEAD comparison.
+      const slotsMode = state.changeFingerprintMode === "slots";
       if (latest.gitHead) {
-        if (headNow && latest.gitHead !== headNow) {
+        if (slotsMode && headNow && latest.gitHead !== headNow) {
+          warnings.push(
+            `证据 ${latest.id} 记录的 HEAD（${latest.gitHead.slice(0, 12)}）与当前 HEAD（${headNow.slice(0, 12)}）不同；slots 模式以槽位指纹判定证据有效性（仅记录供审计）。`,
+          );
+        } else if (!slotsMode && headNow && latest.gitHead !== headNow) {
           add(
             "ERR-GIT-011",
             {

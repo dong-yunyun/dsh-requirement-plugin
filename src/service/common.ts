@@ -45,7 +45,8 @@ import {
   validateTestPlan,
 } from "../validation.js";
 import { deriveBlockedReasons } from "../blocked-on.js";
-import { isLegacyRequirement, legacyWorkflowWarning } from "../workflow-version.js";
+import { isLegacyRequirement, isWorkflowV2, legacyWorkflowWarning } from "../workflow-version.js";
+import { nfrTableForState } from "../nfr-registry.js";
 import { redactSecrets } from "../redact.js";
 
 export interface ActorContext {
@@ -578,6 +579,11 @@ export function briefText(state: RequirementState, role: Role): string {
     `- 流程版本：${isLegacyRequirement(state) ? "legacy（v1，旧规则兼容）" : "v2（当前规则）"}`,
     ...(blockedReasons.length ? [`- 等待真人：${blockedReasons.join("、")}`] : []),
     ...(legacyWarning ? [`- 警告：${legacyWarning}`] : []),
+    ...(String(role).includes("reviewer")
+      ? [
+          "- 评审清单（J1）：核心项禁止 NA；可 NA 项由插件按结构化适用性事实（ApplicabilityFacts）判定，必须填写 naReason 与引用结构化事实的 applicabilityBasis（如 facts:uiRequirement=no 或 factsDigest 前缀）；批准要求全部 required 项 pass；v2 高风险项零发现时建议提供 counterEvidence 反证说明。",
+        ]
+      : []),
     `- 阶段任务：${stageBrief}`,
     `- 代码目录：${state.codeDir}`,
     `- 设计归档：${state.controlDir}/docs/${state.id}`,
@@ -746,7 +752,7 @@ export function traceabilityMarkdown(state: RequirementState): string {
 
   const reqs = simpleData
     ? ((simpleData.data?.requirements as string[] | undefined) ?? [])
-    : ((validateClarification(clarification).data?.requirements as string[] | undefined) ?? []);
+    : ((validateClarification(clarification, undefined, state).data?.requirements as string[] | undefined) ?? []);
   const p1Data = validateP1(p1, clarification);
   const fps = simpleData
     ? ((simpleData.data?.fps as string[] | undefined) ?? [])
@@ -904,27 +910,47 @@ export function traceabilityMarkdown(state: RequirementState): string {
       );
     }
   }
-  const nfrIndicators = simpleData
-    ? ((simpleData.data?.nfrIndicators as string[] | undefined) ?? [])
-    : ((validateClarification(clarification).data?.nfrIndicators as string[] | undefined) ?? []);
+  const nfrTable = nfrTableForState(state);
+  const nfrRows = nfrTable.rows.filter((row) => row.applicable);
   lines.push("", "## NFR / DFX → 实现 → 验证", "");
   if (simpleDesign) {
     lines.push("（简易模式：DFX 与代码级实现都在 `simple-design` 中，「一阶段 DFX」「二阶段实现」同源。）", "");
   }
-  lines.push("| NFR 指标 | 一阶段 DFX | 二阶段实现 | 测试计划验证 | 状态 |", "|---|---|---|---|---|");
-  for (const indicator of nfrIndicators) {
-    const inP1 = (simpleDesign || p1).includes(indicator);
-    const inP2 = (simpleDesign || p2).includes(indicator);
-    const inTest = testPlan.includes(indicator);
+  const containsToken = (text: string, token: string) =>
+    new RegExp(`\\b${token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(text);
+  if (nfrTable.hasIdColumn && isWorkflowV2(state)) {
     lines.push(
-      `| ${indicator} | ${inP1 ? "有" : "缺口"} | ${inP2 ? "有" : "缺口"} | ${inTest ? "有" : "缺口"} | ${inP1 && inP2 && inTest ? "闭合" : "缺口"} |`,
+      "| NFR-ID | 指标（可润色） | 一阶段 DFX | 二阶段实现 | 测试计划验证 | 状态 |",
+      "|---|---|---|---|---|---|",
     );
+    for (const row of nfrRows) {
+      const id = row.nfrId ?? "(缺 ID)";
+      const inP1 = containsToken(simpleDesign || p1, id);
+      const inP2 = containsToken(simpleDesign || p2, id);
+      const inTest = containsToken(testPlan, id);
+      lines.push(
+        `| ${id} | ${row.indicator || "—"} | ${inP1 ? "有" : "缺口"} | ${inP2 ? "有" : "缺口"} | ${inTest ? "有" : "缺口"} | ${inP1 && inP2 && inTest ? "闭合" : "缺口"} |`,
+      );
+    }
+  } else {
+    lines.push("| NFR 指标 | 一阶段 DFX | 二阶段实现 | 测试计划验证 | 状态 |", "|---|---|---|---|---|");
+    for (const row of nfrRows) {
+      const indicator = row.indicator;
+      if (!indicator) continue;
+      const inP1 = (simpleDesign || p1).includes(indicator);
+      const inP2 = (simpleDesign || p2).includes(indicator);
+      const inTest = testPlan.includes(indicator);
+      lines.push(
+        `| ${indicator} | ${inP1 ? "有" : "缺口"} | ${inP2 ? "有" : "缺口"} | ${inTest ? "有" : "缺口"} | ${inP1 && inP2 && inTest ? "闭合" : "缺口"} |`,
+      );
+    }
   }
+  const nfrIndicatorCount = nfrRows.filter((row) => row.indicator).length;
   lines.push(
     "",
     "## 统计",
     "",
-    `- REQ：${reqs.length} / FP：${fps.length} / TP：${tps.length} / NFR：${nfrIndicators.length}`,
+    `- REQ：${reqs.length} / FP：${fps.length} / TP：${tps.length} / NFR：${nfrRows.length || nfrIndicatorCount}`,
     `- MOD：${mods.length} / WB：${wbs.length} / DTC：${dtcs.length} / TC：${tcs.length}`,
   );
   lines.push("");

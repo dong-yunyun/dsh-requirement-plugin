@@ -59,6 +59,10 @@ export function normalizeState(raw: Record<string, unknown>): RequirementState {
   if (state.workflowVersion !== 2 && state.workflowVersion !== 1) {
     state.workflowVersion = LEGACY_WORKFLOW_VERSION;
   }
+  // TODO 91: absent changeFingerprintMode keeps the legacy whole-repository fingerprint rule.
+  if (state.changeFingerprintMode !== "slots" && state.changeFingerprintMode !== "legacy") {
+    state.changeFingerprintMode = undefined;
+  }
   state.questions = asArray(state.questions);
   state.reviews = asArray(state.reviews);
   state.defects = asArray(state.defects);

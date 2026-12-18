@@ -192,7 +192,34 @@
 | `ERR-STORE-011` | error | STORE | 需求目录已存在，拒绝覆盖 | `需求目录已存在，拒绝覆盖：{id}` |
 | `ERR-SEC-001` | error | SEC | 路径越界或非法 | `非法路径（ERR-SEC-001）：{candidate}。路径必须是根目录内的相对路径，不允许绝对路径、盘符/UNC、NUL、.. 或 symlink 逃逸。` |
 | `ERR-EVID-005` | error | EVID | 验证期间代码/状态变化，证据已丢弃 | `验证期间代码/状态发生变化（ERR-EVID-005），本次证据已丢弃，请重新运行验证命令。` |
+| `ERR-ART-001` | error | ART | req-artifact 结构块不是合法 JSON 或非对象 | `req-artifact 结构块不是合法 JSON 对象（ERR-ART-001）：{detail}` |
+| `ERR-ART-002` | error | ART | 交付件含多个 req-artifact 结构块 | `交付件含 {count} 个 req-artifact 结构块（ERR-ART-002）：只能保留唯一一个。` |
+| `ERR-ART-003` | error | ART | 结构块 kind 与交付件类型不符 | `req-artifact 结构块 kind=「{found}」与交付件类型「{expected}」不符（ERR-ART-003）。` |
+| `ERR-ART-004` | error | ART | 结构块 schemaVersion 不受支持 | `req-artifact 结构块 schemaVersion={found} 不受支持（ERR-ART-004）：当前只支持 {expected}。` |
+| `ERR-ART-005` | error | ART | 结构块 payload 缺少必填字段或形状非法 | `req-artifact 结构块 payload 形状非法（ERR-ART-005）：{detail}` |
+| `ERR-ART-006` | error | ART | 结构块与 Markdown 语义不一致 | `req-artifact 结构块与 Markdown 语义不一致（ERR-ART-006）：{detail}` |
+| `ERR-ART-007` | error | ART | data 与 content 语义不一致或两者都缺失 | `data 与 content 语义不一致或两者都未提供（ERR-ART-007）：{detail}` |
+| `ERR-ART-008` | error | ART | structured 模式下交付件缺少 req-artifact 结构块 | `structured 模式下交付件「{kind}」缺少 req-artifact 结构块（ERR-ART-008）。` |
+| `ERR-ART-009` | error | ART | 生成区被手改（生成标记语义哈希不一致） | `生成区被手改：生成标记 semanticHash 与 payload 重算结果不一致（ERR-ART-009）。` |
+| `ERR-ART-010` | warning | ART | 遗留交付件未带 req-artifact 结构块 | `遗留交付件「{kind}」未带 req-artifact 结构块（ERR-ART-010）：新需求将要求结构化块。` |
 | `ERR-ART-020` | error | ART | 交付件文件与状态注册不一致 | `交付件文件与状态注册不一致（ERR-ART-020）：{kind}。请重新提交该交付件（req_artifact）以恢复一致。` |
 | `ERR-ART-021` | error | ART | 交付件提交阶段已变化 | `交付件提交阶段已变化（ERR-ART-021）：入口阶段 {from}，当前阶段 {to}，交付件 {kind} 在当前阶段不被接受。` |
+| `ERR-REV-050` | error | REV | 核心检查项不允许 NA | `检查项 {id} 为核心项，不允许 NA（ERR-REV-050）：{item}` |
+| `ERR-REV-051` | error | REV | NA 缺少理由或结构化事实依据 | `检查项 {id} 填 NA 但缺少具体理由或结构化事实依据（ERR-REV-051）：{detail}` |
+| `ERR-REV-052` | error | REV | 批准时存在 required 项未 pass | `批准时以下 required 检查项未 pass（ERR-REV-052）：{ids}` |
+| `ERR-REV-053` | error | REV | 评审证据不可核查 | `检查项 {id} 缺少可核查证据（ERR-REV-053）：请引用文件、章节、行号、实体 ID 或指纹。` |
+| `ERR-REV-054` | error | REV | 高风险零发现缺少反证说明 | `批准且零发现时缺少高风险反证说明（ERR-REV-054）：{detail}` |
+| `ERR-REV-055` | error | REV | 结构化适用性事实缺失或与当前交付件不一致 | `结构化适用性事实缺失或与当前交付件不一致（ERR-REV-055）：{detail}` |
+| `ERR-REV-056` | error | REV | 按结构化事实该项必需，不允许 NA | `按当前结构化事实检查项 {id} 为必需，不允许 NA（ERR-REV-056）：{detail}` |
+| `ERR-REV-057` | error | REV | 提交自报的适用性事实与重算结果不一致 | `提交自报的适用性依据与插件重算的事实不一致（ERR-REV-057）：{detail}` |
 | `ERR-REV-061` | error | REV | 评审提交期间阶段/材料变化 | `评审提交期间阶段或材料发生变化（ERR-REV-061）：请重新取材料后提交。` |
+| `ERR-NFR-030` | error | NFR | NFR-ID 缺失/非法/重复 | `NFR-ID 缺失/非法/重复（ERR-NFR-030）：{detail}` |
+| `ERR-NFR-031` | error | NFR | NFR 指标表缺少 NFR-ID 列 | `NFR 指标表缺少 NFR-ID 列（ERR-NFR-031）：新需求必须为每个 NFR 指标分配 NFR-NNN，例如 {example}。` |
+| `ERR-NFR-032` | error | NFR | 同类别重复 NFR 指标名 | `同类别存在重复 NFR 指标名（ERR-NFR-032）：{detail}` |
+| `ERR-NFR-033` | error | NFR | NFR-ID 复用/类别变更/已退役 ID 重现 | `NFR-ID 复用/类别变更/已退役 ID 重现（ERR-NFR-033）：{detail}` |
+| `ERR-NFR-034` | error | NFR | NFR 缺少设计响应/实现细化，或删除指标未走 CR | `NFR 追踪不完整（ERR-NFR-034）：{detail}` |
+| `ERR-NFR-035` | error | NFR | 引用了不存在的 NFR-ID | `引用了不存在的 NFR-ID（ERR-NFR-035）：{detail}` |
+| `ERR-CHG-001` | error | CHG | 变更分类规则摘要变化，旧证据需复核 | `变更分类规则摘要已变化（ERR-CHG-001）：{detail}` |
+| `ERR-CHG-003` | error | CHG | 拒绝以需求级接受项把行为类路径降级为文档类 | `拒绝以需求级接受项把行为类路径降级为文档类（ERR-CHG-003）：{detail}` |
+| `ERR-CHG-004` | error | CHG | slots 模式证据缺少槽位指纹 | `slots 模式证据缺少槽位指纹（ERR-CHG-004）：{detail}` |
 | `ERR-GEN-001` | error | GEN | 通用校验错误（迁移期未标注码的遗留错误） | `校验错误：{message}` |

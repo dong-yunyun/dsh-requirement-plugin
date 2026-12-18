@@ -271,6 +271,16 @@ export async function escalateAction(
         );
       }
       const acceptedItems = [...new Set(rawItems.filter((item) => item.length > 0))];
+      // TODO 91 anti-bypass: a demand-level acceptance can upgrade a path to behavior, never
+      // demote source/runtime paths to doc.
+      const rejectedDowngrades = acceptedItems
+        .filter((item) => item.startsWith("change-class:doc:"))
+        .map((item) => item);
+      if (rejectedDowngrades.length > 0) {
+        throw new Error(
+          `[ERR-CHG-003] 拒绝变更分类降级：${rejectedDowngrades.join("、")}；需求级 acceptedItems 不能把 behavior 降为 doc，只能使用 change-class:behavior:<path> 升级。`,
+        );
+      }
       const acceptedItemKeys = [
         ...new Set(
           acceptedItems

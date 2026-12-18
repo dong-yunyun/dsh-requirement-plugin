@@ -26,6 +26,8 @@ export type IssueDomain =
   | "ART"
   | "POL"
   | "ESC"
+  | "NFR"
+  | "CHG"
   | "GEN";
 
 export interface IssueCodeDefinition {
@@ -238,9 +240,36 @@ export const ISSUE_CODES = {
   // ---------------------------------------------------------------- security / atomicity
   "ERR-SEC-001": { domain: "SEC", severity: "error", summary: "路径越界或非法", messageKey: "sec.path" },
   "ERR-EVID-005": { domain: "EVID", severity: "error", summary: "验证期间代码/状态变化，证据已丢弃", messageKey: "evid.changedDuringRun" },
+  "ERR-ART-001": { domain: "ART", severity: "error", summary: "req-artifact 结构块不是合法 JSON 或非对象", messageKey: "art.badJson" },
+  "ERR-ART-002": { domain: "ART", severity: "error", summary: "交付件含多个 req-artifact 结构块", messageKey: "art.duplicateBlock" },
+  "ERR-ART-003": { domain: "ART", severity: "error", summary: "结构块 kind 与交付件类型不符", messageKey: "art.kindMismatch" },
+  "ERR-ART-004": { domain: "ART", severity: "error", summary: "结构块 schemaVersion 不受支持", messageKey: "art.versionMismatch" },
+  "ERR-ART-005": { domain: "ART", severity: "error", summary: "结构块 payload 缺少必填字段或形状非法", messageKey: "art.payloadShape" },
+  "ERR-ART-006": { domain: "ART", severity: "error", summary: "结构块与 Markdown 语义不一致", messageKey: "art.semanticMismatch" },
+  "ERR-ART-007": { domain: "ART", severity: "error", summary: "data 与 content 语义不一致或两者都缺失", messageKey: "art.dataContentMismatch" },
+  "ERR-ART-008": { domain: "ART", severity: "error", summary: "structured 模式下交付件缺少 req-artifact 结构块", messageKey: "art.blockRequired" },
+  "ERR-ART-009": { domain: "ART", severity: "error", summary: "生成区被手改（生成标记语义哈希不一致）", messageKey: "art.generatedTampered" },
+  "ERR-ART-010": { domain: "ART", severity: "warning", summary: "遗留交付件未带 req-artifact 结构块", messageKey: "art.legacyWarning" },
   "ERR-ART-020": { domain: "ART", severity: "error", summary: "交付件文件与状态注册不一致", messageKey: "art.consistency" },
   "ERR-ART-021": { domain: "ART", severity: "error", summary: "交付件提交阶段已变化", messageKey: "art.stageChanged" },
+  "ERR-REV-050": { domain: "REV", severity: "error", summary: "核心检查项不允许 NA", messageKey: "rev.naNotAllowedCore" },
+  "ERR-REV-051": { domain: "REV", severity: "error", summary: "NA 缺少理由或结构化事实依据", messageKey: "rev.naReasonMissing" },
+  "ERR-REV-052": { domain: "REV", severity: "error", summary: "批准时存在 required 项未 pass", messageKey: "rev.requiredNotPass" },
+  "ERR-REV-053": { domain: "REV", severity: "error", summary: "评审证据不可核查", messageKey: "rev.evidenceUnverifiable" },
+  "ERR-REV-054": { domain: "REV", severity: "error", summary: "高风险零发现缺少反证说明", messageKey: "rev.counterEvidenceMissing" },
+  "ERR-REV-055": { domain: "REV", severity: "error", summary: "结构化适用性事实缺失或与当前交付件不一致", messageKey: "rev.factsMissing" },
+  "ERR-REV-056": { domain: "REV", severity: "error", summary: "按结构化事实该项必需，不允许 NA", messageKey: "rev.naForbiddenByFacts" },
+  "ERR-REV-057": { domain: "REV", severity: "error", summary: "提交自报的适用性事实与重算结果不一致", messageKey: "rev.factsMismatch" },
   "ERR-REV-061": { domain: "REV", severity: "error", summary: "评审提交期间阶段/材料变化", messageKey: "rev.stageChanged" },
+  "ERR-NFR-030": { domain: "NFR", severity: "error", summary: "NFR-ID 缺失/非法/重复", messageKey: "nfr.badId" },
+  "ERR-NFR-031": { domain: "NFR", severity: "error", summary: "NFR 指标表缺少 NFR-ID 列", messageKey: "nfr.missingIdColumn" },
+  "ERR-NFR-032": { domain: "NFR", severity: "error", summary: "同类别重复 NFR 指标名", messageKey: "nfr.duplicateIndicator" },
+  "ERR-NFR-033": { domain: "NFR", severity: "error", summary: "NFR-ID 复用/类别变更/已退役 ID 重现", messageKey: "nfr.idReuse" },
+  "ERR-NFR-034": { domain: "NFR", severity: "error", summary: "NFR 缺少设计响应/实现细化，或删除指标未走 CR", messageKey: "nfr.missingResponse" },
+  "ERR-NFR-035": { domain: "NFR", severity: "error", summary: "引用了不存在的 NFR-ID", messageKey: "nfr.unknownId" },
+  "ERR-CHG-001": { domain: "CHG", severity: "error", summary: "变更分类规则摘要变化，旧证据需复核", messageKey: "chg.rulesDigest" },
+  "ERR-CHG-003": { domain: "CHG", severity: "error", summary: "拒绝以需求级接受项把行为类路径降级为文档类", messageKey: "chg.downgradeRejected" },
+  "ERR-CHG-004": { domain: "CHG", severity: "error", summary: "slots 模式证据缺少槽位指纹", messageKey: "chg.missingFingerprints" },
 
   // ---------------------------------------------------------------- generic / reserved future codes
   "ERR-GEN-001": { domain: "GEN", severity: "error", summary: "通用校验错误（迁移期未标注码的遗留错误）", messageKey: "gen.unknown" },

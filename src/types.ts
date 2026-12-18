@@ -78,6 +78,12 @@ export interface ArtifactRecord {
   submittedAt: string;
   submittedBy: string;
   version: number;
+  /** Deliverable format (OPT-01); absent on legacy records means `markdown`. */
+  format?: "structured" | "markdown";
+  /** Structured payload schema version when `format === "structured"`. */
+  schemaVersion?: number;
+  /** Generation marker recorded when the plugin rendered the Markdown from payload data. */
+  generated?: { schemaVersion: number; semanticHash: string };
 }
 
 export interface Question {
@@ -116,6 +122,13 @@ export interface ReviewChecklistItem {
   item: string;
   result: ChecklistResult;
   evidence: string;
+  /** Applicability recomputed server-side from structured facts (J1/TODO 65). */
+  required?: boolean;
+  naReason?: string;
+  applicabilityBasis?: string;
+  naFactKey?: string;
+  factValue?: string;
+  factsDigest?: string;
 }
 
 export interface ReviewSubmission {
@@ -133,6 +146,12 @@ export interface ReviewSubmission {
   checklist: ReviewChecklistItem[];
   /** Digest of the plugin-delivered review material this decision was made from. */
   inputDigest?: string;
+  /** Counter-evidence explanation required when approving with zero findings (J1). */
+  counterEvidence?: string;
+  /** Applicability facts digest the checklist was evaluated against. */
+  factsDigest?: string;
+  /** Material digest/version the decision was made from (J6). */
+  materialVersion?: string;
 }
 
 /**
@@ -197,6 +216,84 @@ export interface ReviewCycle {
   updatedAt: string;
 }
 
+/**
+ * Structured applicability facts (TODO 65 / J1): deterministically derived by the plugin from
+ * structured deliverable payloads, the design registry and structured state fields — never from
+ * Markdown keywords or reviewer free text.
+ */
+export interface ApplicabilityFacts {
+  schemaVersion: 1;
+  requirementId: string;
+  workflowVersion: 1 | 2;
+  mode: "standard" | "simple";
+  requirementType: "normal" | "hotfix";
+  stage: Stage;
+  reviewStage?: Stage;
+  source: "structured" | "legacy-markdown";
+  sourceRefs: string[];
+  missingStructured: string[];
+  factsDigest: string;
+  uiRequirement: {
+    declared: "yes" | "no" | undefined;
+    isUi: boolean;
+    applicableKnown: boolean;
+    uiElementIds: string[];
+    hasFrontendAssetChange: boolean;
+    frontendAssetRefs: string[];
+  };
+  scope: {
+    requirementCount: number;
+    reqIds: string[];
+    inScopeCount: number;
+    outOfScopeCount: number;
+    notDoByAngleCount: number;
+    openChangeRequest?: string;
+  };
+  contracts: {
+    ifCount: number;
+    fieldCount: number;
+    frameCount: number;
+    uiCount: number;
+    total: number;
+    entryIds: string[];
+    from: "registry" | "design-graph" | "structured-payload" | "none";
+    digest: string;
+  };
+  nfr: {
+    mode: "legacy" | "zero" | "some" | "unknown";
+    confirmed: boolean;
+    zeroConfirmed: boolean;
+    applicableCount: number;
+    evidenceIndicatorsCount: number;
+    recordHash?: string;
+    priorityConfirmed?: boolean;
+  };
+  asyncLifecycle: {
+    declared: boolean;
+    refs: string[];
+    known: boolean;
+  };
+  buildToolchain: {
+    declared: boolean;
+    hasBuildScript: boolean;
+    hasLockfile: boolean;
+    refs: string[];
+  };
+  manualReview: {
+    requiredCount: number;
+    acceptedItems: string[];
+    allAccepted: boolean;
+  };
+  improvements: { count: number; gaAnalysisKind?: "analyst" | "failed_recorded" | "no-findings" };
+  availability: {
+    hasPersistence: boolean;
+    hasExternalInterface: boolean;
+    hasConcurrency: boolean;
+    reliabilityApplicable?: boolean;
+  };
+  unknownFacts: string[];
+}
+
 export type VerifyScope = "targeted" | "global";
 
 export interface Evidence {
@@ -223,6 +320,33 @@ export interface Evidence {
   gitBranch?: string;
   /** True when the working tree was dirty while the evidence was recorded (allowed for tests). */
   dirty?: boolean;
+  /** Behavior/test/doc fingerprints at generation time (TODO 91, slots mode). */
+  fingerprints?: {
+    behavior: string;
+    test: string;
+    doc: string;
+    rulesDigest: string;
+  };
+  /** Canonical verification slot the evidence belongs to. */
+  slot?: string;
+  /** Change classifier version recorded with the evidence. */
+  changeClassVersion?: string;
+}
+
+/** NFR-ID ledger entry (TODO 52 / H2): IDs are never reused, indicator text may be polished. */
+export interface NfrIdLedgerEntry {
+  id: string;
+  category: string;
+  indicatorAliases: string[];
+  status: "active" | "retired";
+  firstSeenAt: string;
+  retiredAt?: string;
+  retiredByCr?: string;
+}
+
+export interface NfrIdLedger {
+  schemaVersion: 1;
+  entries: NfrIdLedgerEntry[];
 }
 
 export interface Defect {
@@ -326,6 +450,10 @@ export type VerificationCommandName =
 export interface RequirementConfig {
   commands: Record<string, string>;
   autoDetected: boolean;
+  /** OPT-01 deliverable format policy (`auto` default keeps legacy Markdown working). */
+  artifactFormat?: "auto" | "structured" | "markdown";
+  /** OPT-01 migration warning policy for legacy deliverables without a structured block. */
+  artifactLegacyWarning?: "off" | "warn" | "error";
 }
 
 export interface GaAnalysis {
@@ -420,6 +548,15 @@ export interface RequirementState {
   developmentStartedAt?: string;
   codeFingerprint?: string;
   testCodeFingerprint?: string;
+  /**
+   * Evidence fingerprint mode (TODO 91): `slots` = behavior/test/doc fingerprints per slot (new
+   * requirements); absent/`legacy` keeps the old whole-repository codeFingerprint comparison.
+   */
+  changeFingerprintMode?: "legacy" | "slots";
+  /** Operator-only change classification overrides (never written by AI tools). */
+  changeClasses?: { runtimePaths?: string[] };
+  /** NFR-ID ledger (TODO 52); absent on legacy states = legacy indicator matching. */
+  nfrIdLedger?: NfrIdLedger;
   gaAnalysis: GaAnalysis;
   autoDrive: AutoDriveState;
   history: Array<{

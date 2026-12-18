@@ -31,6 +31,8 @@ const DOMAINS = new Set([
   "ART",
   "POL",
   "ESC",
+  "NFR",
+  "CHG",
   "GEN",
 ]);
 

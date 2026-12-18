@@ -25,6 +25,27 @@ import {
   uiDeliveryFileRows,
   uiMappingRows,
 } from "./ui-design.js";
+import { parseNfrRows } from "./nfr-registry.js";
+import { parseStructuredArtifact } from "./artifact-parse.js";
+import { renderArtifact } from "./artifact-render.js";
+
+/**
+ * OPT-01: when a design deliverable carries a valid `req-artifact` structured block, the registry
+ * is built from the payload-derived canonical Markdown (single source = payload) instead of
+ * scraping the hand-written body.
+ */
+function designMarkdown(kind: "clarification" | "design-p1" | "design-p2" | "simple-design", markdown: string): string {
+  if (!markdown || !markdown.includes("```json req-artifact")) return markdown;
+  const parsed = parseStructuredArtifact(markdown, kind);
+  if (!parsed.envelope) return markdown;
+  try {
+    return renderArtifact(kind, parsed.envelope.payload as never, {
+      includeStructuredBlock: false,
+    });
+  } catch {
+    return markdown;
+  }
+}
 
 export type DesignEntryKind =
   | "REQ"
@@ -36,7 +57,8 @@ export type DesignEntryKind =
   | "DTC"
   | "FIELD"
   | "FRAME"
-  | "UI";
+  | "UI"
+  | "NFR";
 
 export type DesignSource = "clarification" | "design-p1" | "design-p2" | "simple-design";
 
@@ -51,6 +73,7 @@ export const DESIGN_ENTRY_KINDS: DesignEntryKind[] = [
   "FIELD",
   "FRAME",
   "UI",
+  "NFR",
 ];
 
 /** Kinds whose wiring is a contract (interface entry, interface field, frame field, UI element). */
@@ -63,12 +86,23 @@ export const CONTRACT_ENTRY_KINDS: DesignEntryKind[] = ["IF", "FIELD", "FRAME", 
  */
 export const EXISTENCE_ENTRY_KINDS: DesignEntryKind[] = ["FP", "MOD", "IF", "FIELD", "FRAME", "UI"];
 
+export interface DesignEntryNfr {
+  category: string;
+  indicator: string;
+  priority?: string;
+  targetValue?: string;
+  measureMethod?: string;
+  applicable?: boolean;
+}
+
 export interface DesignEntry {
   id: string;
   kind: DesignEntryKind;
   source: DesignSource;
   section: string;
   refs: string[];
+  /** NFR metric metadata (only for kind === "NFR"). */
+  nfr?: DesignEntryNfr;
 }
 
 /**
@@ -98,8 +132,8 @@ export interface DesignRegistryInput {
   simpleDesignMarkdown?: string;
 }
 
-const DESIGN_ID_TOKEN = /\b(REQ|FP|TP|MOD|IF|WB|DTC|FIELD|FRAME|UI)-(\d+)\b/g;
-const DESIGN_ID_FORMAT = /^(REQ|FP|TP|MOD|IF|WB|DTC|FIELD|FRAME|UI)-\d{3}$/;
+const DESIGN_ID_TOKEN = /\b(REQ|FP|TP|MOD|IF|WB|DTC|FIELD|FRAME|UI|NFR)-(\d+)\b/g;
+const DESIGN_ID_FORMAT = /^(REQ|FP|TP|MOD|IF|WB|DTC|FIELD|FRAME|UI|NFR)-\d{3}$/;
 const KIND_PREFIXES = new Set<string>(DESIGN_ENTRY_KINDS);
 
 /** All design-ID-shaped tokens in a piece of text (malformed digit counts are kept so callers can reject them). */
@@ -631,17 +665,56 @@ function finalizeRegistry(builder: RegistryBuilder): DesignRegistry {
   return { entries: builder.entries, files: builder.files, errors: builder.errors, counts };
 }
 
+/**
+ * Register NFR metric rows that carry an NFR-ID (TODO 52 / H2). Legacy tables without the ID
+ * column register nothing here; the NFR validators report the missing column with the proper
+ * legacy/enforced mode policy.
+ */
+function extractNfrEntries(
+  markdown: string,
+  source: DesignSource,
+  kind: "clarification" | "simple-design",
+  builder: RegistryBuilder,
+): void {
+  const table = parseNfrRows(markdown, kind);
+  if (!table.sectionFound || !table.tableFound || !table.hasIdColumn) return;
+  for (const row of table.rows) {
+    if (!row.nfrId) continue;
+    addEntry(builder, {
+      id: row.nfrId,
+      kind: "NFR",
+      source,
+      section: kind === "clarification" ? "非功能指标" : "NFR 与设计响应",
+      refs: [],
+      nfr: {
+        category: row.category,
+        indicator: row.indicator,
+        ...(row.priority ? { priority: row.priority } : {}),
+        ...(row.targetValue ? { targetValue: row.targetValue } : {}),
+        ...(row.measureMethod ? { measureMethod: row.measureMethod } : {}),
+        applicable: row.applicable,
+      },
+    });
+  }
+}
+
 /** Build the design-entry registry for one mode from the upstream deliverables present. */
 export function buildDesignRegistry(input: DesignRegistryInput): DesignRegistry {
   const builder = createBuilder();
   if (input.mode === "simple") {
-    const simple = input.simpleDesignMarkdown ?? "";
-    if (simple.trim()) extractSimple(simple, builder);
+    const simple = designMarkdown("simple-design", input.simpleDesignMarkdown ?? "");
+    if (simple.trim()) {
+      extractSimple(simple, builder);
+      extractNfrEntries(simple, "simple-design", "simple-design", builder);
+    }
   } else {
-    const clarification = input.clarificationMarkdown ?? "";
-    const p1 = input.p1Markdown ?? "";
-    const p2 = input.p2Markdown ?? "";
-    if (clarification.trim()) extractRequirementEntries(clarification, "clarification", builder);
+    const clarification = designMarkdown("clarification", input.clarificationMarkdown ?? "");
+    const p1 = designMarkdown("design-p1", input.p1Markdown ?? "");
+    const p2 = designMarkdown("design-p2", input.p2Markdown ?? "");
+    if (clarification.trim()) {
+      extractRequirementEntries(clarification, "clarification", builder);
+      extractNfrEntries(clarification, "clarification", "clarification", builder);
+    }
     if (p1.trim()) extractP1(p1, builder);
     if (p2.trim()) extractP2(p2, builder, isUiRequirement(clarification));
   }
@@ -654,4 +727,9 @@ export function entriesOfKinds(
   kinds: DesignEntryKind[],
 ): DesignEntry[] {
   return registry.entries.filter((entry) => kinds.includes(entry.kind));
+}
+
+/** NFR entries view (H2): the same entries array filtered to kind NFR (no second source). */
+export function nfrEntries(registry: DesignRegistry): DesignEntry[] {
+  return registry.entries.filter((entry) => entry.kind === "NFR");
 }

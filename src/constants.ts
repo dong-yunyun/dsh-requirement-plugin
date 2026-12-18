@@ -418,9 +418,18 @@ const TEMPLATES_BASE: Record<string, string> = {
 
 ### 7.8 NFR/DFX 设计响应
 
-| 指标 | 设计措施 | 验证方式 |
-|---|---|---|
-| 澄清件中的每个适用 NFR 指标 | 对应设计措施 | 测试或测量方式 |
+> 按 NFR-ID 逐条响应（ID 来自澄清件 §7 非功能指标表；不能只堆可靠性/性能/安全等关键词）。每条适用 NFR 写清：实现机制、作用模块、失败/降级行为、权衡与验证方式。
+
+| NFR-ID | 指标（可润色） | 设计措施（机制/作用模块/失败与降级/权衡） | 验证方式 |
+|---|---|---|---|
+| NFR-001 | 单次操作耗时 | src/example.js 同步计算无 IO；失败返回错误不阻塞；权衡后不引入缓存 | 命令行计时 + 证据 |
+| NFR-002 | 失败恢复 | src/example.js 输入校验失败即返回错误，不破坏已有产物；失败可重跑 | 故障注入/重跑 |
+| NFR-003 | 输入校验 | src/example.js 入口类型与范围校验，拒绝非法输入不降级 | 负面用例 |
+| NFR-004 | 插件边界 | src/example.js 单模块职责单一，不修改内核；权衡后不拆子模块 | 代码评审 |
+| NFR-005 | 可注入依赖 | src/example.js 纯函数，无外部依赖，可直接单元测试 | 测试设计评审 |
+| NFR-006 | 阶段结果 | src/example.js 错误信息含阶段/插件标识，失败可定位 | 运行输出 |
+| NFR-007 | 运行环境 | src/example.js 仅使用标准库，声明支持的运行时版本 | 环境矩阵 |
+| NFR-008 | 错误提示 | src/example.js 错误包含下一步建议，失败信息明确 | 人工检查 |
 
 ## 8. 功能测试点
 
@@ -431,7 +440,7 @@ const TEMPLATES_BASE: Record<string, string> = {
 ## 9. 追踪矩阵
 
 - REQ-001 → FP-001 → TP-001
-- NFR 指标 → DFX 设计 → 验证方式
+- NFR-ID → DFX 设计 → 验证方式
 
 ## 10. 明确不涉及代码级实现
 
@@ -568,9 +577,18 @@ const TEMPLATES_BASE: Record<string, string> = {
 
 ## 8. NFR/DFX 实现细化
 
-| 指标 | 实现措施 | 验证方式 |
-|---|---|---|
-| 澄清件中的每个适用 NFR 指标 | 代码级实现措施 | 测试或测量方式 |
+> 按 NFR-ID 关联到代码级实现位置（MOD-ID 或文件路径）、接口/配置、失败/降级行为与验证方式；只引用指标全文不算追踪。
+
+| NFR-ID | 指标（可润色） | 实现位置（MOD-ID/文件路径） | 接口/配置 | 失败/降级行为 | 验证方式 |
+|---|---|---|---|---|---|
+| NFR-001 | 单次操作耗时 | MOD-001 / src/example.js | 入口函数 | 超时/异常返回错误 | 命令行计时 + 证据 |
+| NFR-002 | 失败恢复 | MOD-001 / src/example.js | 入口函数 | 异常回滚不破坏已有产物 | 故障注入/重跑 |
+| NFR-003 | 输入校验 | MOD-001 / src/example.js | 入口参数校验 | 拒绝非法输入不降级 | 负面用例 |
+| NFR-004 | 插件边界 | MOD-001 / src/example.js | 模块导出 | 不修改内核 | 代码评审 |
+| NFR-005 | 可注入依赖 | MOD-001 / src/example.js | 纯函数入口 | 无外部依赖 | 单元测试 |
+| NFR-006 | 阶段结果 | MOD-001 / src/example.js | 错误/日志字段 | 错误含阶段与插件标识 | 运行输出 |
+| NFR-007 | 运行环境 | MOD-001 / src/example.js | 配置项 | 不兼容时明确报错 | 环境矩阵 |
+| NFR-008 | 错误提示 | MOD-001 / src/example.js | 错误消息 | 包含下一步建议 | 人工检查 |
 
 ## 9. 白盒测试设计
 
@@ -840,12 +858,12 @@ ${BUILD_TOOLCHAIN_DESIGN_TEMPLATE}
 
 ## 6. NFR 与设计响应
 
-| 类别 | 指标 | 目标值 | 测量方法 | 设计措施 |
-|---|---|---|---|---|
-| 性能/容量 | 响应时间 | 单次 < 100ms | 计时 | 纯计算，无 IO |
-| 安全 | 输入校验 | 拒绝非法输入 | 负面用例 | 类型与范围校验 |
-| 可维护性 | 模块边界 | 单函数职责清晰 | 代码评审 | 模块拆分 |
-| 可测试性 | 可注入依赖 | 纯函数可直接测试 | 单元测试 | 无外部依赖 |
+| NFR-ID | 类别 | 指标 | 目标值 | 测量方法 | 设计措施 |
+|---|---|---|---|---|---|
+| NFR-001 | 性能/容量 | 响应时间 | 单次 < 100ms | 计时 | 纯计算，无 IO |
+| NFR-002 | 安全 | 输入校验 | 拒绝非法输入 | 负面用例 | 类型与范围校验 |
+| NFR-003 | 可维护性 | 模块边界 | 单函数职责清晰 | 代码评审 | 模块拆分 |
+| NFR-004 | 可测试性 | 可注入依赖 | 纯函数可直接测试 | 单元测试 | 无外部依赖 |
 
 > ≥4 类即可；不适用项写“不适用 + 理由”。
 
@@ -857,6 +875,7 @@ ${BUILD_TOOLCHAIN_DESIGN_TEMPLATE}
 ## 8. 追踪与冻结声明
 
 - REQ-001 → FP-001 → TP-001（可只列主路径）。
+- NFR-ID → 设计措施 → 验证方式（如 NFR-001 → 纯计算无 IO → 计时/单元测试）。
 - 范围冻结声明：本简易设计经统一评审通过后冻结；后续变更走 CR。
 
 ## 9. 界面示意与元素清单（界面类需求时填；非界面类需求写「不适用：非界面类需求」）
@@ -925,6 +944,14 @@ export const TEMPLATES: Record<string, string> = { ...TEMPLATES_BASE, ...GENERAT
 export interface ChecklistItem {
   id: string;
   item: string;
+  /** Required for approval (default true). */
+  required?: boolean;
+  /** NA is allowed only when structured ApplicabilityFacts prove it is not applicable. */
+  naAllowed?: boolean;
+  /** Applicability fact key bound to this item (J1); no key = never NA. */
+  naFactKey?: string;
+  /** High-risk item: zero-finding approval needs counter-evidence. */
+  counterProof?: boolean;
 }
 
 export const NFR_CATEGORIES = [

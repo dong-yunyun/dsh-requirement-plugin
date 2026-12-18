@@ -25,6 +25,14 @@ import { reconciliationBlockers } from "./reconcile.js";
 import { reviewScopeBlockers, reviewScopeHash } from "./review-scope.js";
 import { deriveBlockedReasons } from "./blocked-on.js";
 import { branchAndCleanBlockers } from "./flow-gates.js";
+import { slotContextForState, slotEvidenceBlockers } from "./slot-matrix.js";
+import { rejectedChangeClassDowngrades } from "./change-class.js";
+import {
+  assertFactsBoundToCurrentArtifacts,
+  checklistItemApplicability,
+  deriveApplicabilityFacts,
+} from "./applicability-facts.js";
+import { isWorkflowV2 } from "./workflow-version.js";
 
 // `executionMode` lives in `util` so the validator can share it without importing `gates`.
 export { executionMode };
@@ -153,6 +161,43 @@ function reviewGate(
   if (stage === "clarification_review" && !state.feasibility.confirmedByReviewer) {
     out.blockers.push("可行性尚未由澄清评审人确认。");
   }
+  // J1 (TODO 65): for new requirements the stored approvals must still satisfy the checklist
+  // invariants against the CURRENT structured facts (defends against stale/injected data).
+  if (isWorkflowV2(state)) {
+    let facts;
+    try {
+      facts = deriveApplicabilityFacts(state);
+      assertFactsBoundToCurrentArtifacts(facts, state);
+    } catch (error) {
+      out.blockers.push((error as Error).message);
+      return;
+    }
+    for (const reviewer of requiredReviewers) {
+      const submissions = review.submissions
+        .filter((submission) => submission.reviewer === reviewer)
+        .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
+      const latest = submissions[submissions.length - 1];
+      if (!latest || latest.decision !== "approved") continue;
+      for (const item of latest.checklist ?? []) {
+        if (item.result === "na") {
+          if (!item.naReason || !item.applicabilityBasis) {
+            out.blockers.push(
+              `[ERR-REV-051] 检查项 ${item.id} 批准记录中的 NA 缺少理由或适用性依据。`,
+            );
+          } else if (checklistItemApplicability(item.id, facts) === "required") {
+            out.blockers.push(
+              `[ERR-REV-056] 检查项 ${item.id} 批准记录中的 NA 与当前结构化事实矛盾（事实要求该项必需）；请重新评审提交。`,
+            );
+          }
+        }
+        if (item.required === true && item.result !== "pass") {
+          out.blockers.push(
+            `[ERR-REV-052] 检查项 ${item.id} 为 required 但结果不是 pass（${item.result}）。`,
+          );
+        }
+      }
+    }
+  }
 }
 
 function requireArtifact(
@@ -217,28 +262,23 @@ function agentsGuideConsistency(state: RequirementState, out: AdvanceCheck): voi
   if (blocker) out.blockers.push(blocker);
 }
 
+/**
+ * Slot-aware evidence check (TODO 91): the legacy whole-repository fingerprint comparison for old
+ * requirements, behavior/test/doc class fingerprints per slot for new requirements.
+ */
 function evidenceFingerprint(
   state: RequirementState,
   kinds: string[],
-  current: string,
+  _current: string,
   out: AdvanceCheck,
 ): void {
-  const candidates = state.evidence.filter(
-    (item) => !item.baseline && kinds.includes(item.kind),
-  );
-  const latest = candidates[candidates.length - 1];
-  if (!latest) {
-    out.blockers.push(`缺少证据：${kinds.join(" / ")}。请调用 req_verify。`);
-    return;
-  }
-  if (latest.exitCode !== 0) {
-    out.blockers.push(`证据 ${latest.id}（${latest.kind}）退出码为 ${latest.exitCode}。`);
-  }
-  if (latest.fingerprint !== current) {
-    out.blockers.push(
-      `证据 ${latest.id}（${latest.kind}）不是针对当前代码；请重新运行 req_verify。`,
-    );
-  }
+  const slot = kinds.includes("functional") || kinds.includes("test") ? "functional" : kinds[0];
+  if (!slot) return;
+  const result = slotEvidenceBlockers(state, [slot], {
+    ctx: slotContextForState(state),
+  });
+  out.blockers.push(...result.blockers);
+  out.warnings.push(...result.warnings);
 }
 
 /**
@@ -252,7 +292,7 @@ export function nfrIndicatorsFor(state: RequirementState): string[] {
     return (validation.data?.nfrIndicators as string[] | undefined) ?? [];
   }
   const clarification = readArtifact(state.controlDir, state.id, "clarification") ?? "";
-  const validation = validateClarification(clarification);
+  const validation = validateClarification(clarification, undefined, state);
   return (validation.data?.nfrIndicators as string[] | undefined) ?? [];
 }
 
@@ -326,6 +366,15 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
   for (const reason of deriveBlockedReasons(state)) {
     out.blockers.push(`当前等待真人处理：${reason}`);
   }
+  // TODO 91 anti-bypass: an author/human acceptance may only upgrade a path to `behavior`
+  // (`change-class:behavior:<path>`); any `change-class:doc:<source>` attempt is rejected.
+  for (const escalation of state.escalations ?? []) {
+    for (const rejected of rejectedChangeClassDowngrades(escalation.acceptedItems ?? [])) {
+      out.blockers.push(
+        `[ERR-CHG-003] 拒绝将路径降级为文档类：${rejected.item}（${rejected.path}）；需求级接受项不能把 behavior 降为 doc，只能使用 change-class:behavior:<path> 升级。`,
+      );
+    }
+  }
   deliverableAuditGate(state, out);
   // Delivery exits require the requirement branch, a clean working tree and evidence consistent
   // with the committed HEAD (dirty trees may run tests, never deliver). Legacy requirements keep
@@ -390,7 +439,7 @@ export function canAdvance(state: RequirementState): AdvanceCheck {
         out.blockers.push("有条件可行的前置条件尚未被需求提出人接受。");
       }
       const clarification = readArtifact(state.controlDir, state.id, "clarification") ?? "";
-      const check = validateClarification(clarification);
+      const check = validateClarification(clarification, undefined, state);
       out.blockers.push(...check.errors);
       out.warnings.push(...check.warnings);
       break;

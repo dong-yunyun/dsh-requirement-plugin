@@ -7,6 +7,7 @@ import {
   EXISTENCE_ENTRY_KINDS,
 } from "../lib/design-registry.js";
 import { validateSimpleDesign } from "../lib/validation.js";
+import { parseNfrRows } from "../lib/nfr-registry.js";
 import { testPlanCoverage, testPlanTraversal } from "./fixtures.mjs";
 
 export function simplePlanFor(design, options = {}) {
@@ -39,9 +40,18 @@ export function simplePlanFor(design, options = {}) {
   );
   const existence = entriesOfKinds(registry, EXISTENCE_ENTRY_KINDS).map((entry) => entry.id);
   const contract = entriesOfKinds(registry, CONTRACT_ENTRY_KINDS).map((entry) => entry.id);
-  const nfrRows = nfrIndicators
-    .map((indicator) => `| ${indicator} | 测量 | 测试脚本 | 通过 |`)
-    .join("\n");
+  const nfrTable = parseNfrRows(design, "simple-design");
+  const nfrApplicable = nfrTable.rows.filter((row) => row.applicable);
+  const nfrHeader = nfrTable.hasIdColumn
+    ? "| NFR-ID | 指标 | 验证方法 | 工具/数据 | 通过标准 |\n|---|---|---|---|---|"
+    : "| 指标 | 验证方法 | 工具/数据 | 通过标准 |\n|---|---|---|---|";
+  const nfrRows = nfrTable.hasIdColumn
+    ? nfrApplicable
+        .map((row) => `| ${row.nfrId} | ${row.indicator} | 测量 | 测试脚本 | 通过 |`)
+        .join("\n")
+    : nfrIndicators
+        .map((indicator) => `| ${indicator} | 测量 | 测试脚本 | 通过 |`)
+        .join("\n");
   const plan = `# 测试计划
 
 ## 1. 独立设计
@@ -54,8 +64,7 @@ export function simplePlanFor(design, options = {}) {
 
 ## 3. NFR 验证方案
 
-| 指标 | 验证方法 | 工具/数据 | 通过标准 |
-|---|---|---|---|
+${nfrHeader}
 ${nfrRows || "| 无 | 不适用：无 NFR | — | — |"}
 
 ## 4. 测试用例

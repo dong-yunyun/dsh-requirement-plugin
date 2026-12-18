@@ -852,7 +852,14 @@ label（规范化后全等，≥2 字符）或完整通配项 `*`/`全部`。提
   `.requirements/` 下目录名 + `.sequence.json` 求 `max+1`（不解析 state），并发 `req_create` 用控制目录文件锁原子分配；
   `createRequirementState` 对已存在目录抛 `ERR-STORE-011`。
 
-## 15. 安全与信任边界（OPT-12 / TODO 30）
+## 15. 结构化交付件、NFR-ID、变更槽位与适用性事实（第 2A-1 组）
+
+- **结构化交付件（OPT-01）**：交付件末尾可带唯一 `json req-artifact` 围栏块（`schemaVersion:1`、`kind`、`payload`）。`req_artifact` 支持 `content`、`data` 或两者（至少一个）：只传 `data` 由 `renderArtifact` 单向生成 Markdown+结构块+生成标记；同传时比较完整语义模型（`ERR-ART-007`）；结构化路径下正文与 payload 完整语义深比较（`ERR-ART-006`，列出字段路径）、生成标记哈希校验（`ERR-ART-009`）；解析错误 `ERR-ART-001..005`。无结构块仍走旧 Markdown 校验，`state.config.artifactFormat` 可回退（`markdown`）或强制（`structured` → `ERR-ART-008`），`artifactLegacyWarning` 输出 `ERR-ART-010`。`ArtifactRecord.format/schemaVersion/generated` 记录格式信息；设计注册表优先读结构块。
+- **NFR-ID（H2）**：澄清 §7 / 简易设计 §6 NFR 表首列 `NFR-ID`（`NFR-NNN`）；设计注册表新增 `NFR` kind；P1 DFX、P2 NFR/DFX 实现、test-plan §3、test-report §4、追踪矩阵按 NFR-ID 追踪（`ERR-NFR-030..035`）；`state.nfrIdLedger` 保留指标别名并禁止 ID 复用，删除指标须走 CR；旧表 legacy 兼容 + warning。
+- **变更指纹与槽位（TODO 91）**：`change-class` 按路径位置分类（behavior/test/doc/artifact），`change-fingerprint` 计算三指纹，`slot-matrix` 定义槽位依赖（build←behavior；unit/functional/smoke/nfr/targeted 依赖见矩阵）；新需求 `changeFingerprintMode:"slots"`，证据新增 `fingerprints`/`slot`/`changeClassVersion`；`gates`/`smoke`/缺陷回归/NFR 证据按槽位判定，旧需求与旧证据保持 `codeFingerprint` 兼容；`change-class:doc:` 降级被拒（`ERR-CHG-003`），规则摘要变化要求复核（`ERR-CHG-001`）。
+- **适用性事实与 J1（TODO 65）**：`ApplicabilityFacts` 仅来自结构化来源；检查项元数据 `required/naAllowed/naFactKey/counterProof` 由 `spec/checklists.json` 生成；评审提交在状态锁内重算事实，忽略提交自报；核心 NA `ERR-REV-050`、NA 理由/依据 `ERR-REV-051`、required 未 pass `ERR-REV-052`、证据不可核查 `ERR-REV-053`、事实缺失/过期 `ERR-REV-055`、事实不允许 NA `ERR-REV-056`、自报依据不一致 `ERR-REV-057`；评审门禁复查已存批准与当前事实一致；v2 高风险零发现缺 `counterEvidence` 目前为 warning（保留既有测试兼容，见 TODO 65 记录）。
+
+## 16. 安全与信任边界（OPT-12 / TODO 30）
 
 **信任等级**：
 

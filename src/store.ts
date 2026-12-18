@@ -371,6 +371,7 @@ export function createRequirementState(input: {
     schemaVersion: SCHEMA_VERSION,
     workflowVersion: CURRENT_WORKFLOW_VERSION,
     escalationRefMode: "structured",
+    changeFingerprintMode: "slots",
     id: input.id,
     title: input.title,
     description: input.description,

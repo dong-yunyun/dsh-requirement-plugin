@@ -47,7 +47,7 @@ function reviewChecklist(stage) {
   return CLARIFICATION_CHECKLIST[stage].map((id) => ({
     id,
     result: 'pass',
-    evidence: 'fixture: 见澄清件',
+    evidence: 'clarification.md#§1 已核对',
   }))
 }
 

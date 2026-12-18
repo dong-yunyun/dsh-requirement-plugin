@@ -82,6 +82,17 @@ export function validateSpec(spec) {
       throw new Error(`spec/checklists.json ${row.id} 的前缀 ${row.prefix} 与 ID 前缀 ${prefix} 不一致`)
     }
     if (!row.group) throw new Error(`spec/checklists.json ${row.id} 缺少 group`)
+    for (const flag of ['required', 'naAllowed', 'counterProof']) {
+      if (row[flag] !== undefined && typeof row[flag] !== 'boolean') {
+        throw new Error(`spec/checklists.json ${row.id} 的 ${flag} 必须是布尔值`)
+      }
+    }
+    if (row.naAllowed === true && (typeof row.naFactKey !== 'string' || !row.naFactKey.trim())) {
+      throw new Error(`spec/checklists.json ${row.id} naAllowed=true 必须声明非空 naFactKey`)
+    }
+    if (row.naFactKey !== undefined && (typeof row.naFactKey !== 'string' || !row.naFactKey.trim())) {
+      throw new Error(`spec/checklists.json ${row.id} 的 naFactKey 必须是非空字符串`)
+    }
     if (!byGroup.has(row.group)) byGroup.set(row.group, { prefix, rows: [] })
     const group = byGroup.get(row.group)
     if (group.prefix !== prefix) {
@@ -160,16 +171,33 @@ function expandChecklistTokens(text, meta) {
     })
 }
 
+function checklistMetaFields(row) {
+  const out = { id: row.id, item: row.item }
+  if (typeof row.required === 'boolean') out.required = row.required
+  if (typeof row.naAllowed === 'boolean') out.naAllowed = row.naAllowed
+  if (typeof row.naFactKey === 'string') out.naFactKey = row.naFactKey
+  if (typeof row.counterProof === 'boolean') out.counterProof = row.counterProof
+  return out
+}
+
 function renderChecklists(spec, meta) {
   const grouped = {}
   for (const row of spec.checklists) {
     if (!grouped[row.group]) grouped[row.group] = []
-    grouped[row.group].push({ id: row.id, item: row.item })
+    grouped[row.group].push(checklistMetaFields(row))
   }
   return `// 由 scripts/gen-spec.mjs 生成，不要手改（改 spec/ 后运行 npm run gen:spec）
 export interface ChecklistItem {
   id: string;
   item: string;
+  /** Required for approval (default true). */
+  required?: boolean;
+  /** NA is allowed only when structured ApplicabilityFacts prove it is not applicable. */
+  naAllowed?: boolean;
+  /** Applicability fact key bound to this item (J1); no key = never NA. */
+  naFactKey?: string;
+  /** High-risk item: zero-finding approval needs counter-evidence. */
+  counterProof?: boolean;
 }
 
 export const CHECKLISTS: Record<string, ChecklistItem[]> = ${JSON.stringify(grouped, null, 2)};

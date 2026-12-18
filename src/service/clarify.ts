@@ -28,6 +28,17 @@ import {
   validateClarification,
   validateFeasibility,
 } from "../validation.js";
+import { parseNfrRows, nfrCurrentEntries, syncNfrIdLedger } from "../nfr-registry.js";
+import { renderArtifact } from "../artifact-render.js";
+import {
+  diffArtifactSemantics,
+  formatSemanticDiffs,
+  parseGeneratedMarkers,
+  parseStructuredArtifact,
+  parseArtifactMarkdown,
+} from "../artifact-parse.js";
+import { bodyWithoutStructuredParts } from "../artifact-consistency.js";
+import { validatePayloadShape } from "../artifact-schema.js";
 import {
   assertLeadSession,
   assertRole,
@@ -181,7 +192,7 @@ export async function confirmScope(
           `仍有 ${open.length} 个阻塞澄清问题未回答，不能冻结范围：${open.map((q) => q.id).join("、")}`,
         );
       }
-      const clarificationCheck = validateClarification(clarification);
+      const clarificationCheck = validateClarification(clarification, undefined, state);
       if (clarificationCheck.errors.length > 0) {
         throw new Error(`澄清件未通过校验：\n${formatValidation(clarificationCheck)}`);
       }
@@ -303,12 +314,20 @@ function allowedArtifacts(stage: RequirementState["stage"]): ArtifactKind[] {
   }
 }
 
-/** Validate author, stage allow-list, content non-empty and the artifact validator for a state. */
+/**
+ * Validate author, stage allow-list, content/data and the artifact validator for a state.
+ *
+ * OPT-01 branches:
+ * - only `content`: validated as-is (a structured block triggers deep consistency + marker checks);
+ * - only `data`: validated as a payload and rendered Markdown+block by the plugin;
+ * - both: the full semantic model of `content` (structured block payload, or legacy Markdown parse)
+ *   is deep-compared with `data` (`ERR-007`), not just ID sets.
+ */
 function validateSubmission(
   state: RequirementState,
   context: { agent: string; sessionID: string },
-  input: { kind: ArtifactKind; content: string },
-): ReturnType<typeof validateArtifact> {
+  input: { kind: ArtifactKind; content?: string; data?: unknown },
+): { validation: ReturnType<typeof validateArtifact>; content: string } {
   const author = STAGE_META[state.stage].author;
   if (!author) throw new Error(`当前阶段 ${state.stage} 不接收交付件。`);
   assertRole(context, [author]);
@@ -319,12 +338,52 @@ function validateSubmission(
       `当前阶段 ${state.stage} 只允许提交：${allowed.join("、") || "(无)"}；收到 ${input.kind}。`,
     );
   }
-  if (!input.content?.trim()) throw new Error("交付件内容不能为空。");
-  const validation = validateArtifact(input.kind, input.content, state);
+  const hasData = input.data !== undefined && input.data !== null;
+  const hasContent = typeof input.content === "string" && input.content.trim().length > 0;
+  if (!hasData && !hasContent) {
+    throw new Error(
+      "[ERR-ART-007] 交付件必须提供 content（Markdown）或 data（结构化 payload）至少一个。",
+    );
+  }
+  if (hasData && (typeof input.data !== "object" || Array.isArray(input.data))) {
+    throw new Error("[ERR-ART-005] data 必须是结构化 payload 对象（对应 kind 的 payload）。");
+  }
+  let content = hasContent ? (input.content as string) : "";
+  if (hasData) {
+    const data = input.data as Record<string, unknown>;
+    if (hasContent) {
+      const block = parseStructuredArtifact(content, input.kind);
+      if (block.present && block.issues.length > 0) {
+        throw new Error(
+          `[${block.issues[0].code}] ${block.issues[0].message}`,
+        );
+      }
+      const contentModel = block.envelope
+        ? block.envelope.payload
+        : parseArtifactMarkdown(input.kind, bodyWithoutStructuredParts(content));
+      const diffs = diffArtifactSemantics(
+        input.kind,
+        contentModel as never,
+        data as never,
+      );
+      if (diffs.length > 0) {
+        throw new Error(
+          `[ERR-ART-007] data 与 content 语义不一致（比较完整语义模型，非仅 ID）：${formatSemanticDiffs(diffs)}`,
+        );
+      }
+    } else {
+      const shape = validatePayloadShape(input.kind, data);
+      if (shape.length > 0) {
+        throw new Error(`[ERR-ART-005] data 形状非法：${shape.join("；")}`);
+      }
+      content = renderArtifact(input.kind, data as never);
+    }
+  }
+  const validation = validateArtifact(input.kind, content, state);
   if (validation.errors.length > 0) {
     throw new Error(formatValidation(validation));
   }
-  return validation;
+  return { validation, content };
 }
 
 export async function artifactAction(
@@ -333,7 +392,8 @@ export async function artifactAction(
   input: {
     requirementId?: string;
     kind: ArtifactKind;
-    content: string;
+    content?: string;
+    data?: unknown;
     dryRun?: boolean;
   },
 ): Promise<string> {
@@ -341,8 +401,9 @@ export async function artifactAction(
   const entry = loadState(controlDir, id);
   if (input.dryRun) {
     // dry-run is read-only: validate against the current state without taking the write lock.
-    const validation = validateSubmission(entry, context, input);
-    return `校验通过（dry-run，未写入）。\n${formatValidation(validation)}`;
+    const prepared = validateSubmission(entry, context, input);
+    const structured = parseStructuredArtifact(prepared.content, input.kind).present;
+    return `校验通过（dry-run，未写入）。\n- 格式：${structured ? "structured（payload schemaVersion=1）" : "markdown（遗留）"}\n${formatValidation(prepared.validation)}`;
   }
   const entryStage = entry.stage;
   let rollback: (() => void) | undefined;
@@ -364,13 +425,14 @@ export async function artifactAction(
           `[ERR-ART-021] 交付件提交阶段已变化：入口阶段 ${entryStage}，当前阶段 ${current.stage}，交付件 ${input.kind} 在当前阶段不被接受。`,
         );
       }
-      const validation = validateSubmission(current, context, input);
+      const prepared = validateSubmission(current, context, input);
+      const { validation, content } = prepared;
       if (
         input.kind === "clarification" &&
         current.scope.frozen &&
         current.scope.clarificationHash
       ) {
-        const hash = sha256(input.content);
+        const hash = sha256(content);
         const openChange = current.changes.some((change) => change.status === "open");
         if (hash !== current.scope.clarificationHash && !openChange) {
           throw new Error(
@@ -409,11 +471,13 @@ export async function artifactAction(
       let written: { path: string; sha256: string };
       let writtenGuide: string | undefined;
       try {
-        written = writeArtifact(current.controlDir, current.id, input.kind, input.content);
+        written = writeArtifact(current.controlDir, current.id, input.kind, content);
         if (input.kind === "agents-guide") {
-          writtenGuide = writeAgentsGuide(current, input.content);
+          writtenGuide = writeAgentsGuide(current, content);
         }
         const old = current.artifacts[input.kind];
+        const parsedBlock = parseStructuredArtifact(content, input.kind);
+        const marker = parseGeneratedMarkers(content)[0];
         current.artifacts[input.kind] = {
           kind: input.kind,
           path: written.path,
@@ -421,7 +485,26 @@ export async function artifactAction(
           submittedAt: nowIso(),
           submittedBy: context.agent,
           version: (old?.version ?? 0) + 1,
+          format: parsedBlock.present ? "structured" : "markdown",
+          ...(parsedBlock.present ? { schemaVersion: 1 } : {}),
+          ...(marker
+            ? {
+                generated: {
+                  schemaVersion: marker.schemaVersion,
+                  semanticHash: marker.semanticHash,
+                },
+              }
+            : {}),
         };
+        if (input.kind === "clarification" || input.kind === "simple-design") {
+          // TODO 52: sync the NFR-ID ledger under the same lock (IDs are never reused; indicator
+          // text changes extend aliases; deletions without a CR stay active and fail validation).
+          const nfrKind = input.kind === "simple-design" ? "simple-design" : "clarification";
+          const nfrTable = parseNfrRows(content, nfrKind);
+          if (nfrTable.hasIdColumn) {
+            syncNfrIdLedger(current, nfrCurrentEntries(nfrTable.rows));
+          }
+        }
         if (input.kind === "test-plan" && current.baseCommit) {
           try {
             current.testCodeFingerprint = testCodeFingerprint(
@@ -453,6 +536,7 @@ export async function artifactAction(
         `- 路径：${written.path}`,
         `- 哈希：${written.sha256}`,
         `- 版本：${version}`,
+        `- 格式：${parseStructuredArtifact(content, input.kind).present ? "structured（payload schemaVersion=1）" : "markdown（遗留）"}`,
         current.stage !== entryStage
           ? `- 阶段已变化：${entryStage} → ${current.stage}（已按当前阶段重新校验）`
           : "",

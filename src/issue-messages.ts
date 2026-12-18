@@ -275,4 +275,39 @@ export const ISSUE_MESSAGES: Record<string, string> = {
   "art.stageChanged":
     "交付件提交阶段已变化（ERR-ART-021）：入口阶段 {from}，当前阶段 {to}，交付件 {kind} 在当前阶段不被接受。",
   "rev.stageChanged": "评审提交期间阶段或材料发生变化（ERR-REV-061）：请重新取材料后提交。",
+
+  // ---------------------------------------------------------------- structured artifacts (OPT-01)
+  "art.badJson": "req-artifact 结构块不是合法 JSON 对象（ERR-ART-001）：{detail}",
+  "art.duplicateBlock": "交付件含 {count} 个 req-artifact 结构块（ERR-ART-002）：只能保留唯一一个。",
+  "art.kindMismatch": "req-artifact 结构块 kind=「{found}」与交付件类型「{expected}」不符（ERR-ART-003）。",
+  "art.versionMismatch": "req-artifact 结构块 schemaVersion={found} 不受支持（ERR-ART-004）：当前只支持 {expected}。",
+  "art.payloadShape": "req-artifact 结构块 payload 形状非法（ERR-ART-005）：{detail}",
+  "art.semanticMismatch": "req-artifact 结构块与 Markdown 语义不一致（ERR-ART-006）：{detail}",
+  "art.dataContentMismatch": "data 与 content 语义不一致或两者都未提供（ERR-ART-007）：{detail}",
+  "art.blockRequired": "structured 模式下交付件「{kind}」缺少 req-artifact 结构块（ERR-ART-008）。",
+  "art.generatedTampered": "生成区被手改：生成标记 semanticHash 与 payload 重算结果不一致（ERR-ART-009）。",
+  "art.legacyWarning": "遗留交付件「{kind}」未带 req-artifact 结构块（ERR-ART-010）：新需求将要求结构化块。",
+
+  // ---------------------------------------------------------------- review applicability (J1)
+  "rev.naNotAllowedCore": "检查项 {id} 为核心项，不允许 NA（ERR-REV-050）：{item}",
+  "rev.naReasonMissing": "检查项 {id} 填 NA 但缺少具体理由或结构化事实依据（ERR-REV-051）：{detail}",
+  "rev.requiredNotPass": "批准时以下 required 检查项未 pass（ERR-REV-052）：{ids}",
+  "rev.evidenceUnverifiable": "检查项 {id} 缺少可核查证据（ERR-REV-053）：请引用文件、章节、行号、实体 ID 或指纹。",
+  "rev.counterEvidenceMissing": "批准且零发现时缺少高风险反证说明（ERR-REV-054）：{detail}",
+  "rev.factsMissing": "结构化适用性事实缺失或与当前交付件不一致（ERR-REV-055）：{detail}",
+  "rev.naForbiddenByFacts": "按当前结构化事实检查项 {id} 为必需，不允许 NA（ERR-REV-056）：{detail}",
+  "rev.factsMismatch": "提交自报的适用性依据与插件重算的事实不一致（ERR-REV-057）：{detail}",
+
+  // ---------------------------------------------------------------- NFR-ID registry (H2)
+  "nfr.badId": "NFR-ID 缺失/非法/重复（ERR-NFR-030）：{detail}",
+  "nfr.missingIdColumn": "NFR 指标表缺少 NFR-ID 列（ERR-NFR-031）：新需求必须为每个 NFR 指标分配 NFR-NNN，例如 {example}。",
+  "nfr.duplicateIndicator": "同类别存在重复 NFR 指标名（ERR-NFR-032）：{detail}",
+  "nfr.idReuse": "NFR-ID 复用/类别变更/已退役 ID 重现（ERR-NFR-033）：{detail}",
+  "nfr.missingResponse": "NFR 追踪不完整（ERR-NFR-034）：{detail}",
+  "nfr.unknownId": "引用了不存在的 NFR-ID（ERR-NFR-035）：{detail}",
+
+  // ---------------------------------------------------------------- change classification (TODO 91)
+  "chg.rulesDigest": "变更分类规则摘要已变化（ERR-CHG-001）：{detail}",
+  "chg.downgradeRejected": "拒绝以需求级接受项把行为类路径降级为文档类（ERR-CHG-003）：{detail}",
+  "chg.missingFingerprints": "slots 模式证据缺少槽位指纹（ERR-CHG-004）：{detail}",
 };

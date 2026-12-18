@@ -53,6 +53,21 @@ import {
   escalationAcceptsText as matchAcceptsText,
   parseEscalationRef,
 } from "./escalation-match.js";
+import {
+  parseNfrRows,
+  nfrLedgerIssues,
+  NFR_ID_PATTERN,
+  type NfrMetricRow,
+} from "./nfr-registry.js";
+import { isWorkflowV2 } from "./workflow-version.js";
+import {
+  artifactFormatPolicy,
+  bodyWithoutStructuredParts,
+  checkArtifactGeneratedMarker,
+  checkArtifactSemanticConsistency,
+  legacyFormatPolicyIssue,
+} from "./artifact-consistency.js";
+import { parseStructuredArtifact } from "./artifact-parse.js";
 
 export { issue, pushIssue };
 export type { ValidationIssue };
@@ -960,9 +975,152 @@ export function checkSimpleDesignAngles(markdown: string, out: ValidationResult)
   checkClarificationAngles(markdown, out);
 }
 
+/** Whether the NFR-ID column is mandatory (new v2 requirements) or legacy-compatible. */
+function nfrEnforced(state?: RequirementState): boolean {
+  return Boolean(state && isWorkflowV2(state));
+}
+
+function normalizedNfrHeader(header: string): string {
+  return normalizeTitle(header).toLowerCase().replace(/[\s_-]/g, "");
+}
+
+function hasNfrIdColumn(table: MarkdownTable): boolean {
+  return table.headers.some((header) => {
+    const value = normalizedNfrHeader(header);
+    return value === "nfrid" || value === "nfr编号" || value === "nfrmetricid" || value === "nfr指标id";
+  });
+}
+
+function nfrIdOfRow(row: Record<string, string>): string {
+  const key = Object.keys(row).find((header) => {
+    const value = normalizedNfrHeader(header);
+    return value === "nfrid" || value === "nfr编号" || value === "nfrmetricid" || value === "nfr指标id";
+  });
+  return key ? row[key]?.trim() ?? "" : "";
+}
+
+function containsIdToken(text: string, id: string): boolean {
+  return new RegExp(`\\b${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(text);
+}
+
+function unknownNfrIdsIn(text: string, known: string[]): string[] {
+  const found = new Set<string>();
+  for (const match of text.matchAll(/\bNFR-\d{3}\b/g)) found.add(match[0]);
+  return [...found].filter((id) => !known.includes(id)).sort();
+}
+
+/**
+ * Validate the NFR metric table ID column/rows and the NFR-ID ledger (TODO 52 / H2).
+ *
+ * `enforced` (v2 requirements): NFR-ID column, unique well-formed NFR-IDs and unique indicator
+ * names per category are errors; `legacy` (old requirements / unit calls without state): the old
+ * table passes, missing IDs are warning only when an explicit legacy state is provided. The
+ * caller still performs the existing category/target/measure checks on each row.
+ */
+function checkNfrIdRules(
+  markdown: string,
+  kind: "clarification" | "simple-design",
+  label: string,
+  table: MarkdownTable,
+  enforced: boolean,
+  state: RequirementState | undefined,
+  out: ValidationResult,
+  applicableIds: string[],
+): void {
+  const hasIdColumn = hasNfrIdColumn(table);
+  if (!hasIdColumn) {
+    if (enforced) {
+      pushIssue(
+        out,
+        "ERR-NFR-031",
+        { example: "NFR-001" },
+        `${label}#NFR 指标表`,
+      );
+    } else if (state) {
+      out.warnings.push(
+        `[ERR-NFR-031] 旧 NFR 表缺少 NFR-ID 列（legacy 兼容）：请补「NFR-ID」列（如 NFR-001）以按稳定主键追踪。`,
+      );
+    }
+  }
+  const seenIds = new Set<string>();
+  const seenIndicators = new Map<string, string>();
+  if (hasIdColumn) {
+    for (const row of table.rows) {
+      const category = cell(row, "类别").trim();
+      const indicator = cell(row, "指标").trim();
+      const id = nfrIdOfRow(row);
+      if (!id) {
+        pushIssue(
+          out,
+          "ERR-NFR-030",
+          { detail: `第 ${table.rows.indexOf(row) + 1} 行（类别：${category || "(空)"}）缺少 NFR-ID。` },
+          `${label}#NFR 指标表`,
+        );
+      } else if (!NFR_ID_PATTERN.test(id)) {
+        pushIssue(
+          out,
+          "ERR-NFR-030",
+          { detail: `NFR-ID「${id}」非法，期望 NFR-001 形式（NFR-3 位数字）。` },
+          `${label}#NFR 指标表`,
+        );
+      } else if (seenIds.has(id)) {
+        pushIssue(
+          out,
+          "ERR-NFR-030",
+          { detail: `NFR-ID ${id} 重复出现。` },
+          `${label}#NFR 指标表`,
+        );
+      } else {
+        seenIds.add(id);
+        const applicabilityCell =
+          cell(row, "适用性/理由").trim() ||
+          cell(row, "适用性").trim() ||
+          cell(row, "理由").trim();
+        const responseCell =
+          cell(row, "设计措施").trim() || cell(row, "设计响应").trim();
+        const applicable =
+          !/不适用/.test(applicabilityCell) &&
+          !(kind === "simple-design" && /不适用/.test(responseCell));
+        if (applicable) applicableIds.push(id);
+      }
+      if (indicator) {
+        const key = `${category}::${indicator}`;
+        if (seenIndicators.has(key)) {
+          if (enforced) {
+            pushIssue(
+              out,
+              "ERR-NFR-032",
+              { detail: `类别「${category}」重复指标名「${indicator}」；同类别指标名必须唯一。` },
+              `${label}#NFR 指标表`,
+            );
+          } else if (state) {
+            out.warnings.push(
+              `[ERR-NFR-032] 类别「${category}」重复指标名「${indicator}」（legacy 兼容 warning）。`,
+            );
+          }
+        } else {
+          seenIndicators.set(key, id);
+        }
+      }
+    }
+  }
+  if (state?.nfrIdLedger) {
+    const parsed = parseNfrRows(markdown, kind);
+    for (const item of nfrLedgerIssues(state, parsed)) {
+      if (!out.issues) out.issues = [];
+      out.issues.push(item);
+      if (item.severity === "warning") out.warnings.push(item.message);
+      else out.errors.push(item.message);
+    }
+  }
+}
+
 export interface ClarificationData {
   requirements: string[];
   nfrIndicators: string[];
+  /** Applicable NFR stable IDs (empty for legacy tables without an NFR-ID column). */
+  nfrIds: string[];
+  nfrRows: NfrMetricRow[];
   /** Capabilities the clarification explicitly judged 不做/下期 (the §10 candidate table). */
   notDoCapabilities: string[];
   /** Per-angle not-do rows of §10.1, the richer source for design inheritance checks. */
@@ -1411,8 +1569,10 @@ function checkConstraintInheritance(
 export function validateClarification(
   markdown: string,
   denylist = DEFAULT_TECH_STACK_DENYLIST,
+  state?: RequirementState,
 ): ValidationResult {
   const out = result();
+  const enforcedNfr = nfrEnforced(state);
   requireSections(
     markdown,
     [
@@ -1482,6 +1642,8 @@ export function validateClarification(
   const nfrSection = findSection(markdown, ["非功能指标", "非功能约束", "非功能需求"]);
   const nfrTable = nfrSection ? parseFirstTable(nfrSection.body) : undefined;
   const nfrIndicators: string[] = [];
+  const nfrIds: string[] = [];
+  const nfrRows: NfrMetricRow[] = [];
   if (!nfrTable) {
     out.errors.push("NFR 分析表必须使用 Markdown 表格，包含类别、指标、目标值、测量方法、适用性/理由、优先级。");
   } else {
@@ -1490,6 +1652,17 @@ export function validateClarification(
         out.errors.push(`NFR 分析表缺少列：${header}`);
       }
     }
+    checkNfrIdRules(
+      markdown,
+      "clarification",
+      "澄清件",
+      nfrTable,
+      enforcedNfr,
+      state,
+      out,
+      nfrIds,
+    );
+    nfrRows.push(...parseNfrRows(markdown, "clarification").rows);
     const catalog = new Set<string>(NFR_CATEGORIES);
     const categories = new Set<string>();
     for (const row of nfrTable.rows) {
@@ -1545,6 +1718,8 @@ export function validateClarification(
   out.data = {
     requirements,
     nfrIndicators,
+    nfrIds,
+    nfrRows,
     notDoCapabilities: scopeBounding.candidates
       .filter((candidate) => candidate.verdict === "不做" || candidate.verdict === "下期")
       .map((candidate) => candidate.name),
@@ -1661,6 +1836,7 @@ export interface P1Data {
   fps: string[];
   tps: string[];
   nfrIndicators: string[];
+  nfrIds: string[];
   stateTransitions: StateTransition[];
   designRegistry: DesignRegistry;
 }
@@ -1687,11 +1863,16 @@ export function validateP1(
     { missing: "ERR-DSGN-001", empty: "ERR-DSGN-002" },
   );
 
-  const clarification = validateClarification(clarificationMarkdown);
+  const clarification = validateClarification(
+    clarificationMarkdown,
+    DEFAULT_TECH_STACK_DENYLIST,
+    state,
+  );
   const requirements =
     (clarification.data?.requirements as string[] | undefined) ?? [];
   const nfrIndicators =
     (clarification.data?.nfrIndicators as string[] | undefined) ?? [];
+  const nfrIds = (clarification.data?.nfrIds as string[] | undefined) ?? [];
 
   const fpRows = requireTable(
     markdown,
@@ -1834,15 +2015,67 @@ export function validateP1(
   }
 
   const dfx = sectionText(markdown, ["DFX 设计", "DFX设计", "NFR/DFX 设计"]);
-  for (const keyword of ["可靠性", "性能", "安全", "可维护性", "可测试性", "可观测性", "兼容性"]) {
-    if (!dfx.includes(keyword)) {
-      out.errors.push(`DFX 设计缺少维度：${keyword}`);
+  if (nfrEnforced(state) && nfrIds.length > 0) {
+    // H2: only NFR-ID tokens count as a response (indicator text in prose no longer satisfies).
+    for (const id of nfrIds) {
+      if (!containsIdToken(dfx, id)) {
+        pushIssue(
+          out,
+          "ERR-NFR-034",
+          {
+            detail: `第一阶段设计 DFX 设计未按 NFR-ID 响应 ${id}；每条适用 NFR 须写明实现机制、作用模块、失败/降级行为、权衡与验证方式。`,
+          },
+          "第一阶段设计#DFX 设计",
+        );
+        continue;
+      }
+      const responseLine = dfx
+        .split(/\r?\n/)
+        .find((line) => containsIdToken(line, id));
+      if (!responseLine || responseLine.replace(new RegExp(`\\b${id}\\b`, "g"), "").trim().length < 8) {
+        pushIssue(
+          out,
+          "ERR-NFR-034",
+          {
+            detail: `NFR ${id} 只有 ID 引用、没有实现机制/作用模块/失败降级/权衡/验证方式的设计响应。`,
+          },
+          "第一阶段设计#DFX 设计",
+        );
+      }
+      const responseText = dfx;
+      if (
+        !/(机制|模块|降级|失败|权衡|验证|实现)/.test(responseText) ||
+        !/(MOD-\d{3}|[\w./-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|md)|模块|文件)/.test(responseText)
+      ) {
+        pushIssue(
+          out,
+          "ERR-NFR-034",
+          {
+            detail: `NFR ${id} 的 DFX 响应需写明作用模块/文件、失败或降级行为、权衡与验证方式。`,
+          },
+          "第一阶段设计#DFX 设计",
+        );
+      }
     }
-  }
-  if (nfrIndicators.length > 0) {
-    for (const indicator of nfrIndicators) {
-      if (!dfx.includes(indicator)) {
-        out.errors.push(`NFR 指标“${indicator}”未在 DFX 设计中明确响应。`);
+    for (const unknown of unknownNfrIdsIn(markdown, nfrIds)) {
+      pushIssue(
+        out,
+        "ERR-NFR-035",
+        { detail: `第一阶段设计引用了澄清件中不存在的 NFR-ID ${unknown}。` },
+        "第一阶段设计#NFR 追踪",
+      );
+    }
+  } else {
+    for (const keyword of ["可靠性", "性能", "安全", "可维护性", "可测试性", "可观测性", "兼容性"]) {
+      if (!dfx.includes(keyword)) {
+        out.errors.push(`DFX 设计缺少维度：${keyword}`);
+      }
+    }
+    if (nfrIndicators.length > 0) {
+      for (const indicator of nfrIndicators) {
+        if (!dfx.includes(indicator)) {
+          out.errors.push(`NFR 指标“${indicator}”未在 DFX 设计中明确响应。`);
+        }
       }
     }
   }
@@ -1860,7 +2093,14 @@ export function validateP1(
     p1Markdown: markdown,
   });
   out.errors.push(...designRegistry.errors);
-  out.data = { fps, tps, nfrIndicators, stateTransitions, designRegistry } satisfies P1Data;
+  out.data = {
+    fps,
+    tps,
+    nfrIndicators,
+    nfrIds,
+    stateTransitions,
+    designRegistry,
+  } satisfies P1Data;
   return out;
 }
 
@@ -1869,6 +2109,7 @@ export interface P2Data {
   wbs: string[];
   dtcs: string[];
   nfrIndicators: string[];
+  nfrIds: string[];
   designRegistry: DesignRegistry;
 }
 
@@ -1900,6 +2141,7 @@ export function validateP2(
   const fps = (p1.data?.fps as string[] | undefined) ?? [];
   const tps = (p1.data?.tps as string[] | undefined) ?? [];
   const nfrIndicators = (p1.data?.nfrIndicators as string[] | undefined) ?? [];
+  const nfrIds = (p1.data?.nfrIds as string[] | undefined) ?? [];
   const p1Transitions = (p1.data?.stateTransitions as StateTransition[] | undefined) ?? [];
 
   const modRows = requireTable(
@@ -2060,9 +2302,49 @@ export function validateP2(
   }
 
   const nfrImplementation = sectionText(markdown, ["NFR/DFX 实现", "NFR 实现", "DFX 实现"]);
-  for (const indicator of nfrIndicators) {
-    if (!nfrImplementation.includes(indicator)) {
-      out.errors.push(`NFR/DFX 实现细化缺少适用指标：“${indicator}”。`);
+  if (nfrEnforced(state) && nfrIds.length > 0) {
+    for (const id of nfrIds) {
+      if (!containsIdToken(nfrImplementation, id)) {
+        pushIssue(
+          out,
+          "ERR-NFR-034",
+          {
+            detail: `第二阶段设计 NFR/DFX 实现细化缺少 NFR ${id} 的实现映射（MOD-ID/文件路径、接口/配置、失败/降级行为、验证方式）。`,
+          },
+          "第二阶段设计#NFR/DFX 实现",
+        );
+        continue;
+      }
+      const line = nfrImplementation
+        .split(/\r?\n/)
+        .find((item) => containsIdToken(item, id));
+      if (
+        !line ||
+        !/(MOD-\d{3}|[\w./-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|md)|模块|文件|接口|配置)/.test(line)
+      ) {
+        pushIssue(
+          out,
+          "ERR-NFR-034",
+          {
+            detail: `NFR ${id} 的实现细化未关联任何 MOD/文件路径或接口/配置。`,
+          },
+          "第二阶段设计#NFR/DFX 实现",
+        );
+      }
+    }
+    for (const unknown of unknownNfrIdsIn(markdown, nfrIds)) {
+      pushIssue(
+        out,
+        "ERR-NFR-035",
+        { detail: `第二阶段设计引用了不存在的 NFR-ID ${unknown}。` },
+        "第二阶段设计#NFR 追踪",
+      );
+    }
+  } else {
+    for (const indicator of nfrIndicators) {
+      if (!nfrImplementation.includes(indicator)) {
+        out.errors.push(`NFR/DFX 实现细化缺少适用指标：“${indicator}”。`);
+      }
     }
   }
 
@@ -2081,7 +2363,7 @@ export function validateP2(
     p2Markdown: markdown,
   });
   out.errors.push(...designRegistry.errors);
-  out.data = { mods, wbs, dtcs, nfrIndicators, designRegistry } satisfies P2Data;
+  out.data = { mods, wbs, dtcs, nfrIndicators, nfrIds, designRegistry } satisfies P2Data;
   return out;
 }
 
@@ -2094,6 +2376,8 @@ export interface SimpleDesignData {
   fps: string[];
   tps: string[];
   nfrIndicators: string[];
+  nfrIds: string[];
+  nfrRows: NfrMetricRow[];
   designRegistry: DesignRegistry;
 }
 
@@ -2188,6 +2472,8 @@ export function validateSimpleDesign(
   ]);
   const nfrTable = nfrSection ? parseFirstTable(nfrSection.body) : undefined;
   const nfrIndicators: string[] = [];
+  const nfrIds: string[] = [];
+  const nfrRows: NfrMetricRow[] = [];
   if (!nfrTable) {
     out.errors.push("NFR 与设计响应必须使用 Markdown 表格，包含类别、指标、目标值、测量方法、设计措施。");
   } else {
@@ -2196,6 +2482,17 @@ export function validateSimpleDesign(
         out.errors.push(`NFR 与设计响应表缺少列：${header}`);
       }
     }
+    checkNfrIdRules(
+      markdown,
+      "simple-design",
+      "简易设计",
+      nfrTable,
+      nfrEnforced(state),
+      state,
+      out,
+      nfrIds,
+    );
+    nfrRows.push(...parseNfrRows(markdown, "simple-design").rows);
     const catalog = new Set<string>(NFR_CATEGORIES);
     const categories = new Set<string>();
     for (const row of nfrTable.rows) {
@@ -2271,6 +2568,8 @@ export function validateSimpleDesign(
     fps: extractIds(markdown, "FP"),
     tps: extractIds(markdown, "TP"),
     nfrIndicators,
+    nfrIds,
+    nfrRows,
     designRegistry,
   } satisfies SimpleDesignData;
   return out;
@@ -2342,6 +2641,7 @@ interface TestRegistry {
   requirements: string[];
   tps: string[];
   nfrIndicators: string[];
+  nfrIds: string[];
   registry: DesignRegistry;
 }
 
@@ -2361,6 +2661,7 @@ function testRegistry(
   p2Markdown: string,
   simpleDesignMarkdown: string | undefined,
   mode: ExecutionMode,
+  state?: RequirementState,
 ): TestRegistry {
   const registry = buildDesignRegistry({
     mode,
@@ -2372,14 +2673,21 @@ function testRegistry(
   const requirements = entriesOfKinds(registry, ["REQ"]).map((entry) => entry.id);
   const tps = entriesOfKinds(registry, ["TP"]).map((entry) => entry.id);
   let nfrIndicators: string[] = [];
+  let nfrIds: string[] = [];
   if (mode === "simple") {
-    const simple = validateSimpleDesign(simpleDesignMarkdown ?? "");
+    const simple = validateSimpleDesign(simpleDesignMarkdown ?? "", state);
     nfrIndicators = (simple.data?.nfrIndicators as string[] | undefined) ?? [];
+    nfrIds = (simple.data?.nfrIds as string[] | undefined) ?? [];
   } else {
-    const clarification = validateClarification(clarificationMarkdown);
+    const clarification = validateClarification(
+      clarificationMarkdown,
+      DEFAULT_TECH_STACK_DENYLIST,
+      state,
+    );
     nfrIndicators = (clarification.data?.nfrIndicators as string[] | undefined) ?? [];
+    nfrIds = (clarification.data?.nfrIds as string[] | undefined) ?? [];
   }
-  return { requirements, tps, nfrIndicators, registry };
+  return { requirements, tps, nfrIndicators, nfrIds, registry };
 }
 
 /**
@@ -2843,11 +3151,13 @@ export function validateTestPlan(
     p2Markdown,
     simpleDesignMarkdown,
     mode,
+    state,
   );
   const designRegistry = registryResult.registry;
   out.errors.push(...designRegistry.errors);
   const requirements = registryResult.requirements;
   const nfrIndicators = registryResult.nfrIndicators;
+  const nfrIds = registryResult.nfrIds;
   const tps = registryResult.tps;
   const fps = entriesOfKinds(designRegistry, ["FP"]).map((entry) => entry.id);
   const registryIds = new Set(designRegistry.entries.map((entry) => entry.id));
@@ -2970,7 +3280,11 @@ export function validateTestPlan(
           covered.add(id);
         }
       });
-      const missingEntries = designRegistry.entries.filter((entry) => !covered.has(entry.id));
+      // NFR entries are tracked by NFR-ID in §3 (measurement plan), not by this generic matrix.
+      const matrixEntries = designRegistry.entries.filter((entry) => entry.kind !== "NFR");
+      const matrixIds = new Set(matrixEntries.map((entry) => entry.id));
+      const coveredMatrix = new Set([...covered].filter((id) => matrixIds.has(id)));
+      const missingEntries = matrixEntries.filter((entry) => !covered.has(entry.id));
       if (missingEntries.length > 0) {
         pushIssue(
           out,
@@ -2979,14 +3293,14 @@ export function validateTestPlan(
           "测试计划#设计条目覆盖矩阵",
         );
       }
-      if (covered.size !== designRegistry.entries.length) {
+      if (coveredMatrix.size !== matrixEntries.length) {
         pushIssue(
           out,
           "ERR-TEST-004",
           {
-            total: designRegistry.entries.length,
-            covered: covered.size,
-            missing: designRegistry.entries.length - covered.size,
+            total: matrixEntries.length,
+            covered: coveredMatrix.size,
+            missing: matrixEntries.length - coveredMatrix.size,
           },
           "测试计划#设计条目覆盖矩阵",
         );
@@ -3045,7 +3359,9 @@ export function validateTestPlan(
           coveredExistence.add(id);
         }
       });
-      const requiredExistence = entriesOfKinds(designRegistry, EXISTENCE_ENTRY_KINDS);
+      const requiredExistence = entriesOfKinds(designRegistry, EXISTENCE_ENTRY_KINDS).filter(
+        (entry) => entry.kind !== "NFR",
+      );
       const missingExistence = requiredExistence.filter((entry) => !coveredExistence.has(entry.id));
       if (missingExistence.length > 0) {
         pushIssue(
@@ -3161,7 +3477,26 @@ export function validateTestPlan(
   }
 
   const nfrPlan = sectionText(markdown, ["NFR 验证方案", "NFR验证", "非功能验证"]);
-  if (nfrIndicators.length > 0) {
+  if (nfrEnforced(state) && nfrIds.length > 0) {
+    for (const id of nfrIds) {
+      if (!containsIdToken(nfrPlan, id)) {
+        pushIssue(
+          out,
+          "ERR-NFR-034",
+          { detail: `测试计划 §NFR 验证方案缺少适用 NFR ${id} 的测量场景。` },
+          "测试计划#NFR验证方案",
+        );
+      }
+    }
+    for (const unknown of unknownNfrIdsIn(markdown, nfrIds)) {
+      pushIssue(
+        out,
+        "ERR-NFR-035",
+        { detail: `测试计划引用了不存在的 NFR-ID ${unknown}。` },
+        "测试计划#NFR验证方案",
+      );
+    }
+  } else if (nfrIndicators.length > 0) {
     for (const indicator of nfrIndicators) {
       if (!nfrPlan.includes(indicator)) {
         pushIssue(out, "ERR-TEST-046", { indicator }, "测试计划#NFR验证方案");
@@ -3507,15 +3842,40 @@ export function validateTestReport(
     out.errors.push(`缺陷 ${defect.id} 未验证关闭（当前 ${defect.status}）。`);
   }
 
-  const nfrIndicators = testRegistry(
+  const testRegistryData = testRegistry(
     clarificationMarkdown,
     p1Markdown,
     p2Markdown,
     simpleDesignMarkdown,
     mode,
-  ).nfrIndicators;
+    state,
+  );
+  const nfrIndicators = testRegistryData.nfrIndicators;
+  const nfrIds = testRegistryData.nfrIds;
   const nfrSection = sectionText(markdown, ["NFR 验证结果"]);
-  if (nfrIndicators.length > 0) {
+  if (nfrEnforced(state) && nfrIds.length > 0) {
+    for (const id of nfrIds) {
+      if (!containsIdToken(nfrSection, id)) {
+        pushIssue(
+          out,
+          "ERR-NFR-034",
+          { detail: `测试报告 NFR 验证结果缺少 NFR ${id} 的结果行。` },
+          "测试报告#NFR验证结果",
+        );
+      }
+    }
+    for (const unknown of unknownNfrIdsIn(nfrSection, nfrIds)) {
+      pushIssue(
+        out,
+        "ERR-NFR-035",
+        { detail: `测试报告 NFR 验证结果引用了不存在的 NFR-ID ${unknown}。` },
+        "测试报告#NFR验证结果",
+      );
+    }
+    if (!/(通过|达标|pass|passed)/i.test(nfrSection)) {
+      pushIssue(out, "ERR-TEST-045", undefined, "测试报告#NFR验证结果");
+    }
+  } else if (nfrIndicators.length > 0) {
     for (const indicator of nfrIndicators) {
       if (!nfrSection.includes(indicator)) {
         pushIssue(out, "ERR-TEST-044", { indicator }, "测试报告#NFR验证结果");
@@ -3645,7 +4005,10 @@ export function checkChangeImpact(
   }
 }
 
-export function validateArtifact(
+/**
+ * Legacy Markdown validation (unchanged for deliverables without a structured block).
+ */
+function legacyValidateArtifact(
   kind: ArtifactKind,
   content: string,
   state: RequirementState,
@@ -3653,7 +4016,7 @@ export function validateArtifact(
   let out: ValidationResult;
   switch (kind) {
     case "clarification":
-      out = validateClarification(content);
+      out = validateClarification(content, DEFAULT_TECH_STACK_DENYLIST, state);
       break;
     case "feasibility":
       out = validateFeasibility(content);
@@ -3719,6 +4082,43 @@ export function validateArtifact(
   // requirement without an open CR is untouched.
   if (kind === "design-p1" || kind === "design-p2" || kind === "simple-design") {
     checkChangeImpact(content, state, out);
+  }
+  return out;
+}
+
+/**
+ * Validate one artifact (OPT-01 dual track):
+ * - no structured block: legacy Markdown validation (plus artifactFormat/legacyWarning policy);
+ * - structured block present: validate the human Markdown body with the legacy rules, run the
+ *   complete semantic consistency check against the payload (`ERR-ART-006`) and verify the
+ *   generation marker (`ERR-ART-009`); parse errors are `ERR-ART-001..005`.
+ */
+export function validateArtifact(
+  kind: ArtifactKind,
+  content: string,
+  state: RequirementState,
+): ValidationResult {
+  const policy = artifactFormatPolicy(state);
+  if (policy.format === "markdown") {
+    return legacyValidateArtifact(kind, content, state);
+  }
+  const parsed = parseStructuredArtifact(content, kind);
+  if (!parsed.present) {
+    const out = legacyValidateArtifact(kind, content, state);
+    legacyFormatPolicyIssue(kind, policy, out);
+    return out;
+  }
+  const body = bodyWithoutStructuredParts(content);
+  const out = legacyValidateArtifact(kind, body, state);
+  for (const value of parsed.issues) {
+    if (!out.issues) out.issues = [];
+    out.issues.push(value);
+    if (value.severity === "warning") out.warnings.push(value.message);
+    else out.errors.push(value.message);
+  }
+  if (parsed.envelope) {
+    checkArtifactSemanticConsistency(kind, content, parsed.envelope.payload, out);
+    checkArtifactGeneratedMarker(kind, content, parsed.envelope.payload, out);
   }
   return out;
 }
