@@ -182,7 +182,7 @@ test("a complete UI simple design validates; each missing UI chapter is an error
 
   const noMapping = validateSimpleDesign(
     UI_SIMPLE_DESIGN.replace(
-      /\| 元素ID \| 区域\/元素 \| DOM选择器\/CSS \| 文件 \| 接口字段\/帧字段 \| 状态 \|\n\|---\|---\|---\|---\|---\|---\|\n\| UI-001[^\n]*\n/,
+      /\| 元素ID \| 区域\/元素 \| DOM选择器\/CSS \| 文件 \| 接口字段\/帧字段 \| 状态 \| 关键操作 \| 反例 \|\n\|---\|---\|---\|---\|---\|---\|---\|---\|\n\| UI-001[^\n]*\n/,
       "",
     ),
   );

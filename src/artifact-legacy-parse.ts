@@ -327,9 +327,14 @@ function parseP1(markdown: string) {
   const nfrTable = firstTable(markdown, ["DFX 设计", "DFX设计", "NFR/DFX 设计"])?.rows;
   const dfxSection = findSection(markdown, ["DFX 设计", "DFX设计", "NFR/DFX 设计"]);
   const responseTable = dfxSection
-    ? parseAllTables(dfxSection.body).find((table) =>
-        table.headers.some((h) => /设计措施|设计响应|响应/.test(normalizeTitle(h))) &&
-        table.headers.some((h) => /验证/.test(normalizeTitle(h))),
+    ? parseAllTables(dfxSection.body).find(
+        (table) =>
+          table.headers.some((h) => {
+            const header = normalizeTitle(h);
+            return (header.includes("nfr-id") && !header.includes("关联")) || header === "指标";
+          }) &&
+          table.headers.some((h) => /设计措施|设计响应|响应/.test(normalizeTitle(h))) &&
+          table.headers.some((h) => /验证/.test(normalizeTitle(h))),
       )
     : undefined;
   const nfrDesign = (responseTable?.rows ?? []).map((row) => ({

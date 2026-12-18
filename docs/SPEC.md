@@ -81,7 +81,7 @@
   「技术栈（需求提出人确认）」（含确认人/确认时间）；需求与提出人答复未覆盖时，通过主控向提出人补问
   （给 2–4 个候选 + 推荐项与理由），不得默认沿用或自行选择。
 - **简易评审材料**：`req_review_input` 交付 `simple-design`（另含原始需求、问答与归档状态）；
-  评审人必须先取完全部页面，按 SM-01..SM-14 轻量核对（范围/验收可判定、原型完整、FP→TP 与追踪一致、
+  评审人必须先取完全部页面，按 SM-01..SM-16 轻量核对（范围/验收可判定、原型完整、FP→TP 与追踪一致、
   NFR ≥4 类有目标/测量/措施、设计要点足以编码、§1.1 技术栈由提出人确认且与实现一致、SM-08 澄清角度
   覆盖 ANG-01～ANG-14、SM-09 范围外继承、SM-10 逐角度不做项、SM-11 变更影响就地扩展、SM-12 界面类需求的
   示意图/元素清单/布局状态/元素映射与交付文件清单），**不要求**标准模式的
@@ -213,7 +213,7 @@
 | `clarifying` | 澄清人 | 澄清件+可行性校验、问题清零、范围冻结、技术栈已由需求提出人确认并记录、澄清角度覆盖表（ANG-01～ANG-14，CL-12）、范围框定（§10 候选能力清单 + §10.1 逐角度不做项 + §4 ≥5 条，CL-13/CL-14）、基线表格全量合并与声明条数一致、界面类需求声明与 §12 示意图/界面元素清单（CL-15） |
 | `clarification_review` | 质量评审人 | 评审材料取完、逐项证据（CL-01..CL-16）、批准、可行性确认、意见闭环 |
 | `simple_design` | 二阶段设计人 | 合并设计 `simple-design` 校验（REQ/原型/FP→TP/流程/MOD-IF/NFR/追踪/可行性/冻结声明/§1.1 技术栈确认/澄清角度覆盖 SM-08/范围框定与继承 SM-09、SM-10/界面类需求 SM-12/§14 构建与工具链：源码与缓存边界、版本锁定、build/ 脚本与清理命令、网络边界、忽略规则与文档；缺章节或关键要素 error） |
-| `simple_review` | 质量评审人（统一评审） | 材料取完、逐项证据（SM-01..SM-14，含 SM-08 澄清角度覆盖、SM-09 范围外继承、SM-10 逐角度不做项、SM-11 变更影响就地扩展、SM-12 界面类需求、SM-13 约束继承与新增、SM-14 验收口径语义）、批准、可行性确认、意见闭环；不要求范围冻结；作者可重交 `simple-design` |
+| `simple_review` | 质量评审人（统一评审） | 材料取完、逐项证据（SM-01..SM-16，含 SM-08 澄清角度覆盖、SM-09 范围外继承、SM-10 逐角度不做项、SM-11 变更影响就地扩展、SM-12 界面类需求、SM-13 约束继承与新增、SM-14 验收口径语义）、批准、可行性确认、意见闭环；不要求范围冻结；作者可重交 `simple-design` |
 | `design_p1` | 一阶段设计人 | REQ→FP→TP、DFX、流程与状态、现状/复用分析；CR 打开时 P1-11 变更影响与就地扩展；界面类需求 §11 线框/布局图与状态矩阵（P1-12） |
 | `design_p1_review` | 澄清人 + 一阶段评审人 | 双批准、哈希一致、意见闭环；CR 打开时核对 P1-11；界面类需求核对 P1-12 |
 | `design_p2` | 二阶段设计人 | FP→MOD→WB、TP→DTC、接口/异常、流程与状态细化；CR 打开时 P2-11 变更影响与就地扩展；界面类需求 §3.2 界面元素映射表与 §3.3 交付文件清单（P2-12）；§15 构建与工具链（同上五类要素；缺章节或关键要素 error） |
@@ -362,7 +362,7 @@ label（规范化后全等，≥2 字符）或完整通配项 `*`/`全部`。提
 - **检查项**：`clarification` 清单 CL-12「澄清角度覆盖表 ANG-01～ANG-14 齐全，每项有结论或
   『不适用：理由』」；简易评审清单 SM-08「简易设计已按 ANG-01～ANG-14 覆盖澄清角度（可集中在
   §1.1 澄清结论或 §7 假设），每项有结论或不适用+理由」。两份 brief 的清单范围分别写作
-  CL-01..CL-16 / SM-01..SM-14（CL-13/CL-14、SM-09/SM-10 见「范围框定」，SM-11 见「变更（CR）场景」，CL-15/SM-12 见「界面类需求的设计交付物」，CL-16/SM-13/SM-14 见「设计约束继承与验收口径语义」）。
+  CL-01..CL-16 / SM-01..SM-16（CL-13/CL-14、SM-09/SM-10 见「范围框定」，SM-11 见「变更（CR）场景」，CL-15/SM-12 见「界面类需求的设计交付物」，CL-16/SM-13/SM-14 见「设计约束继承与验收口径语义」）。
 - **软告警口径**（`checkClarificationAngles` / `checkSimpleDesignAngles`，接入
   `validateClarification` 与 `validateSimpleDesign` 末尾）：正文去重后没有任何 `ANG-\d{2}` 标记 →
   warning「未提供澄清角度覆盖表（ANG-01～ANG-14）」；去重计数 <14 → warning「澄清角度覆盖不完整：
@@ -411,7 +411,7 @@ label（规范化后全等，≥2 字符）或完整通配项 `*`/`全部`。提
 范围外；范围外 ≥5 条具体项」、CL-14「已按 ANG-01～ANG-14 逐角度向需求提出人确认不做项，澄清件 §10 逐角度
 记录（每行有内容或『不适用：理由』）」；`simple-design` 追加 SM-09「简易设计 §3 范围外 ⊇ 澄清结论中的不做项
 （或 ≥5 条具体不做项），且未把不做能力写进 §5.1 功能点」、SM-10「简易设计 §3 或 §1.1 已按 ANG 逐角度记录
-提出人确认的不做项」。brief 的清单范围同步为「CL-01..CL-16」「SM-01..SM-14」；评审 pass 这些项时必须给出
+提出人确认的不做项」。brief 的清单范围同步为「CL-01..CL-16」「SM-01..SM-16」；评审 pass 这些项时必须给出
 证据（引用 §10 表行 / 简易设计 §1.1、§3；SM-11 引用「## 变更影响」表行；CL-15/SM-12 引用界面示意图与元素清单表行）。
 
 ### 变更（CR）场景
@@ -642,8 +642,8 @@ label（规范化后全等，≥2 字符）或完整通配项 `*`/`全部`。提
 - **注册表联动**：`design-registry.ts` 从界面元素映射表注册 **UI** 条目（进入 test-plan §6/§7/§11 强制覆盖），
   并把 MOD 表路径、映射表「文件」列、交付文件清单抽取为 `files` 必需交付文件；标准模式由澄清件判定 UI，
   简易模式由 `simple-design` 自身判定。
-- **检查项**：CL-15（澄清）、P1-12、P2-12、SM-12；范围编号 `CL-01..CL-16`、`P1-01..P1-13`、
-  `P2-01..P2-13`、`SM-01..SM-14`；brief/persona 同步。
+- **检查项**：CL-15（澄清）、P1-12、P2-12、SM-12；范围编号 `CL-01..CL-16`、`P1-01..P1-15`、
+  `P2-01..P2-17`、`SM-01..SM-16`；brief/persona 同步。
 
 ### 界面类交付的真实入口冒烟（smoke）与设计—实现对账
 
@@ -984,3 +984,27 @@ label（规范化后全等，≥2 字符）或完整通配项 `*`/`全部`。提
 - analyst `submit`：锁内重建材料 + digest 复核（ERR-REV-060，GA 分析强制并需 materialVersion，缺 ERR-REV-062）；空列表需 `rationale`≥10 字符且绑定投递 digest（ERR-GA-002），写 `noFindingsBasis{rationale,materialDigest,materialVersion}`；每条尝试（submitted/empty/failed）append-only 写入 `gaAnalysisAttempts`，失败在抛错前持久化；fallback 目录写入时 `fallbackPending/fallbackItemIds`。
 - GA 文档：`## GA 通用改进分析` 输出 status（completed/failed_recorded）、尝试次数、提交时间、failure 类型/错误/记录、无改进项判断依据与素材摘要、改进项、fallback 待入正式索引；failed_recorded 且无条目时「通用改进项」节写“分析未完成（failed_recorded）”；输出未独立验证的高风险接受项/残余风险；v2 `deliverGa` 校验 ERR-GA-003，`ga_analysis` 门禁校验 ERR-GA-004。
 - 材料版本：`ReviewInputDelivery.materialVersion`（`packetVersion:questionsRevision:digest[:12]`）、`packetVersion`、`questionsRevision`；`assertReviewInput` 普通评审保留 artifactHash 并校验 digest，GA 分析强制 digest 且要求 materialVersion；材料变化（qa.md/接受豁免/观察/已有改进项/澄清包/交付件）→ 旧页失效需重新从 part 0 取；页宽（pageChars）仍固定不可中途修改。
+
+## 第 2B-3A 组补充规范（TODO 78/79/80/81/82）
+
+### 设计字段级契约与错误模型（L1/L4/L9）
+- MOD/IF/WB/DTC 字段 schema 由 `src/design-schema.ts` 集中判定：MOD 路径/职责/对应 FP/入口或「无独立入口：理由」/白盒测试策略；IF 签名/入参/出参/错误码/可见性/错误模型/兼容策略/调用方式/消费端；WB/DTC 覆盖点/方法/前置/步骤/可观察预期与反证条件（`hasObservableAnchor`：锚点+谓词或字面量）。占位符/模板残留/「同上」拒绝（ERR-DES-001..005），enforced 为 error、legacy 为 warning（非法路径/引用仍 error）。
+- IF 错误模型：`错误码` 列表（`CODE` 或 `<IF-xxx>:<CODE>`，`无` 仅与 `无错误分支：<理由>` 同用）+ `错误模型` 单元格 `CODE[type=validation|not_found|conflict|timeout|dependency|permission|internal|unknown; when=<条件>; retry=yes|no|idempotent; caller=<行为>; negative=WB-NNN,DTC-NNN]`；每个声明错误码须有模型、错误码作用域/重复/跨 IF 未限定冲突校验（ERR-DES-024）、错误分支负向 WB/DTC 必须存在且同模块/TP 链（ERR-DES-025）。
+- §12 兼容/迁移/配置/可观测性必须为结构化表 `类别 | 适用性 | 设计内容 | 触发/生效边界 | 回滚/默认值 | 验证`；兼容性始终适用；存在现有代码引用/既有改造/破坏性变更时迁移必须适用；声明配置项/环境变量时配置必须适用并写默认值/生效边界/非法值处理；IF 破坏性变更须与 §12 一致（ERR-DES-026）。
+- 路径：`src/design-paths.ts` 单一解析器保留 `rawPath`/`path`/`kind`；支持目录、无扩展名、点文件、长扩展名、反引号空格；非法/绝对/`..`/URL/控制字符/占位符产生 ERR-DES-006/007 且不清洗，registry/reconcile/UI 共用。
+
+### 开放问题（L2）
+- design-p2 §13、simple-design §15：`编号(OQ-NNN) | 问题 | 关联（Q-xxx/ESC-xxx） | 状态（已解决/未解决） | 处置/结论`；无开放问题仅精确写「无」（可带句号）。未解决/关联 Q 未答/处置非法/关联 ESC 未 resolved 或 `acceptedItems` 未精确含 `design-open:OQ-xxx` 或 `open:OQ-xxx` → ERR-DES-011；关联不存在/缺关联/已解决缺具体结论/与约束表矛盾 → ERR-DES-012；结构非法 → ERR-DES-010。只扫描该结构化节，正文「待定」不触发。
+
+### DesignGraph / 状态图 / DFX / WB（L3/L5/L7/L8/L10）
+- `buildDesignGraph`：节点 kind 包含 `REQ/FP/TP/MOD/IF/WB/DTC/FIELD/FRAME/UI/NFR/STATE/TRANSITION/RISK/DESIGN_RESPONSE/CONFIG/ERRBRANCH/FRAME_GROUP`；边规则 `EDGE.FP_REQ/TP_FP/MOD_FP/IF_MOD/FIELD_IF/FRAME_PARENT/UI_FIELD_FRAME/WB_MOD/DTC_TP/ERR_IF/ERR_NEGATIVE/STATE_TRANSITION/NFR_RESPONSE/RISK_RESPONSE/RESPONSE_IMPL`；`IF→MOD` 恰好 1、`FIELD→IF` 恰好 1、`FRAME→IF/已声明 FG` 恰好 1、`UI→FIELD/FRAME`（或 `静态：<理由>`）、`DTC→TP`；错误码 ERR-DES-020（kind 错误）/021（缺父/孤儿）/022（父子环）/023（契约端点）。`designRegistryFromGraph` 保持既有 registry 形状，`deriveTraceability`/`deriveFileReconciliation`/`deriveTestCoverage`/`diffDesignGraphs`（removedDownstream 引用者）/`detectParentCycles` 由图派生；`inputHashes`/`digest` 记录上游哈希与图摘要。
+- 状态图 `src/state-graph.ts`：P1 显式 `初始状态：`/`终态：`/`异常/超时/重复事件：`（或「无」）/`终态策略：`；同 `(current,event)` 多行须同 next 合并报 ERR-DES-031，不同 next 须每行有守卫+非确定说明；守卫/动作/处理/副作用为空须写「无守卫/无动作/无处理/无副作用：理由」（ERR-DES-035）；不可达/死路/无终态 ERR-DES-032；非法离开终态或迟到事件无自环无操作/策略 ERR-DES-033；P1→P2 每个 `(current,event)` 恰好覆盖且 next 一致、守卫变更须「守卫变更：理由」、补充迁移仅用已声明状态/事件 ERR-DES-034；P2 状态表 `所属模块` 为 MOD 引用。
+- 风险/DFX/流程：P1 §6 `编号(RISK-NNN) | 风险/故障 | 影响 | 设计措施 | 验证方式 | 适用性`（不适用须 ≥8 字具体理由）；P1 §7 七维度表 `维度 | 适用性 | 设计措施 | 关联 NFR-ID 或 RISK-NNN | 验证方式`（固定可靠性/性能/安全/可维护性/可测试性/可观测性/兼容性）；P2 §6 主流程≥1 表且异常/边界至少一个场景表，列 `步骤 | 输入 | 动作/处理 | 结果 | 副作用/错误`；P2 §8 按 NFR-ID 绑定实现位置与验证方式；错误码 ERR-DES-040/041/042。
+- WB＝白盒测试用例（不是工作包；工作包如需要另设 WP，不复用 WB ID）；`roles.js`/模板/检查项同步。
+
+### 代码引用（L6）
+- P1 §3/§4、P2 §4/§5：`引用类型(existing/new) | 路径 | 符号/入口 | 关系(calls/imports/implements/references/none) | 目标（路径#符号） | 说明` 与 `工具 | 可用性 | 调用/查询 | 结果摘要 | 降级说明`；existing 文件/符号必须存在（ERR-DES-044/045），new 路径必须不存在（ERR-DES-046），calls/imports/implements 缺少/未验证目标（ERR-DES-047）；无任何结构化引用且非「无现有实现：理由」→ ERR-DES-043；工具名本身不作为证据。符号解析 `src/symbol-resolve.ts` 三级：项目可选 TypeScript AST（`level=ast`）、文本启发式（`level=heuristic`）、文件级（`level=file`），降级写入 warnings/digest；代码目录不可用/无 AST 时显式降级而非静默通过。P2 存在现有代码改造时须记录受影响既有测试。
+
+### 评审深度与豁免（L11）
+- 双评审结构不变：`design_p1_review` = 澄清人 + 独立 P1 reviewer；`design_p2_review` = P1 作者 + 独立 P2 reviewer。P1 清单关注行为完整性/未知项/风险与状态（不查错误模型/契约父子等代码级细节）；P2 清单关注模块/接口/错误模型/契约/迁移/配置/代码引用/状态一致/开放问题。
+- `无独立 WB` 豁免：MOD 行 `白盒测试策略=无独立 WB：<理由>`（≥8 字、非占位）仅在低风险模块（无 IF 错误分支、非契约端点、无状态迁移、入口非路由/命令处理器）允许；否则 ERR-DES-060；未覆盖且无豁免 ERR-DES-021；FP/TP/契约/TP→DTC 覆盖仍强制。

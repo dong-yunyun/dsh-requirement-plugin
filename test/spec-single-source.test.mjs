@@ -68,7 +68,7 @@ test("generated checklists, ranges and brief/persona range text match the spec",
   assert.ok(STAGE_BRIEFS.code_review.includes(`CR-01..CR-18`));
   assert.ok(STAGE_BRIEFS.test_design.includes(`TS-01..TS-22`));
   assert.ok(personaFor("req-tester").includes(`TS-01..TS-22`));
-  assert.ok(personaFor("req-quality-reviewer").includes(`SM-01..SM-14`));
+  assert.ok(personaFor("req-quality-reviewer").includes(`SM-01..SM-16`));
   assert.ok(personaFor("req-code-reviewer").includes(`TR-01..TR-07`));
 });
 

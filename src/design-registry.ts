@@ -110,6 +110,8 @@ export interface DesignEntry {
   refs: string[];
   /** NFR metric metadata (only for kind === "NFR"). */
   nfr?: DesignEntryNfr;
+  /** Original table row (normalized columns) so the design graph can read field-level attributes. */
+  row?: Record<string, string>;
 }
 
 /**
@@ -356,7 +358,8 @@ function addUiDesignFiles(
         kind: "UI",
         source,
         section: mappingSection,
-        refs: [],
+        refs: extractDesignIds(row.fields),
+        row: row.raw,
       });
     }
     if (row.fileCell.trim()) builder.fileListDeclared = true;
@@ -453,6 +456,7 @@ function registerRows(
       source: spec.source,
       section: spec.section,
       refs: [...new Set(refs)],
+      row,
     });
   }
 }
@@ -575,7 +579,29 @@ function registerContractRows(
       );
       continue;
     }
-    addEntry(builder, { id, kind, source, section, refs: [] });
+    // Parent reference (所属接口/帧/界面) + three endpoints enter the registry refs so their
+    // existence is checked with the same rule as every other reference (TODO 80 L3).
+    const parentCell =
+      tableCell(row, "所属接口/帧/界面") ||
+      tableCell(row, "所属接口") ||
+      tableCell(row, "所属帧") ||
+      tableCell(row, "所属界面") ||
+      tableCell(row, "父接口") ||
+      tableCell(row, "父");
+    const refs = [
+      ...extractDesignIds(parentCell),
+      ...extractDesignIds(tableCell(row, "生产端")),
+      ...extractDesignIds(tableCell(row, "传输/承载")),
+      ...extractDesignIds(tableCell(row, "消费端")),
+    ];
+    addEntry(builder, {
+      id,
+      kind,
+      source,
+      section,
+      refs: [...new Set(refs)],
+      row,
+    });
   }
 }
 

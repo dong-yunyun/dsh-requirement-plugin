@@ -232,9 +232,45 @@
 | `ERR-PROTO-020` | error | PROTO | 文件清单简写基目录歧义 | `文件清单简写基目录歧义（ERR-PROTO-020）：{detail}` |
 | `ERR-PROTO-021` | error | PROTO | 文件清单目录/通配项无匹配 | `文件清单目录/通配项无匹配（ERR-PROTO-021）：{detail}` |
 | `ERR-PROTO-030` | error | PROTO | 验证命令文法不可解析 | `验证命令文法不可解析（ERR-PROTO-030）：{detail}` |
+| `ERR-DES-001` | error | DES | MOD 字段缺失/占位或对应 FP 无效 | `[ERR-DES-001] MOD 字段缺失/占位或对应 FP 无效：{detail}` |
+| `ERR-DES-002` | error | DES | IF 字段缺失/占位（签名/入参/出参/可见性/调用方式/消费端等） | `[ERR-DES-002] IF 字段缺失/占位：{detail}` |
+| `ERR-DES-003` | error | DES | WB 字段缺失/占位/无反证条件 | `[ERR-DES-003] 白盒测试用例字段缺失/占位/缺反证条件：{detail}` |
+| `ERR-DES-004` | error | DES | DTC 字段缺失/占位/无反证条件 | `[ERR-DES-004] 功能测试用例字段缺失/占位/缺反证条件：{detail}` |
+| `ERR-DES-005` | error | DES | 通用非空字段占位/空泛/模板残留 | `[ERR-DES-005] 字段为占位/空泛/模板残留：{detail}` |
 | `ERR-DES-006` | error | DES | 设计交付文件路径非法/越界/占位 | `设计交付文件路径非法/越界/占位（ERR-DES-006）：{detail}` |
 | `ERR-DES-007` | error | DES | 设计交付文件路径类型冲突 | `设计交付文件路径类型冲突（ERR-DES-007）：{detail}` |
+| `ERR-DES-010` | error | DES | 开放问题表结构非法（缺列/缺 ID/缺状态） | `[ERR-DES-010] 开放问题表结构非法：{detail}` |
+| `ERR-DES-011` | error | DES | 开放问题未解决或关联 Q/ESC 未决 | `[ERR-DES-011] 开放问题未解决或关联 Q/ESC 未决：{detail}` |
+| `ERR-DES-012` | error | DES | 开放问题关联无效、缺理由、与约束继承表矛盾 | `[ERR-DES-012] 开放问题关联无效/缺理由/与约束继承矛盾：{detail}` |
+| `ERR-DES-020` | error | DES | 设计引用 kind 错误（IF→非 MOD、FIELD→非 IF、UI→非 FIELD/FRAME 等） | `[ERR-DES-020] 设计引用 kind 错误：{detail}` |
+| `ERR-DES-021` | error | DES | 父引用缺失/孤儿引用 | `[ERR-DES-021] 父引用缺失/孤儿引用：{detail}` |
+| `ERR-DES-022` | error | DES | 父子引用环（DAG 检查） | `[ERR-DES-022] 父子引用环：{detail}` |
+| `ERR-DES-023` | error | DES | 契约端点为空/占位或引用不存在 | `[ERR-DES-023] 契约端点为空/占位或引用不存在：{detail}` |
+| `ERR-DES-024` | error | DES | 错误码作用域非法/冲突/未声明引用 | `[ERR-DES-024] 错误码作用域/冲突/未声明引用非法：{detail}` |
+| `ERR-DES-025` | error | DES | 错误分支未映射 WB/DTC 或映射类型错误 | `[ERR-DES-025] 错误分支未映射 WB/DTC 或映射类型错误：{detail}` |
+| `ERR-DES-026` | error | DES | 兼容/迁移/配置结构缺失、应适用未适用或与 IF 兼容策略冲突 | `[ERR-DES-026] 兼容/迁移/配置结构缺失、应适用未适用或与 IF 兼容策略冲突：{detail}` |
+| `ERR-DES-030` | error | DES | 状态/事件引用未声明 | `[ERR-DES-030] 状态/事件引用未声明：{detail}` |
+| `ERR-DES-031` | error | DES | 重复或非确定的 (current,event) 迁移 | `[ERR-DES-031] 重复或非确定的 (current,event) 迁移：{detail}` |
+| `ERR-DES-032` | error | DES | 无终态/不可达状态/死路（无法到达终态） | `[ERR-DES-032] 无终态/不可达状态/死路：{detail}` |
+| `ERR-DES-033` | error | DES | 非法离开终态或终态迟到事件无无操作声明 | `[ERR-DES-033] 非法离开终态或终态迟到事件无无操作声明：{detail}` |
+| `ERR-DES-034` | error | DES | P1/P2 状态迁移不一致、补充迁移非法 | `[ERR-DES-034] P1/P2 状态迁移不一致或补充迁移非法：{detail}` |
+| `ERR-DES-035` | error | DES | 守卫/动作/处理/副作用为空且无理由 | `[ERR-DES-035] 守卫/动作/处理/副作用为空且无理由：{detail}` |
+| `ERR-DES-040` | error | DES | 风险/DFX 结构缺失、空壳或不适用无理由 | `[ERR-DES-040] 风险/DFX 结构缺失、空壳或不适用无理由：{detail}` |
+| `ERR-DES-041` | error | DES | NFR 设计响应未绑定 NFR-ID/实现位置/测量 | `[ERR-DES-041] NFR 设计响应未绑定 NFR-ID/实现位置/测量：{detail}` |
+| `ERR-DES-042` | error | DES | 详细流程缺主流程/异常或边界场景或字段不全 | `[ERR-DES-042] 详细流程缺主流程/异常或边界场景或字段不全：{detail}` |
+| `ERR-DES-043` | error | DES | 现状/复用分析无结构化引用表 | `[ERR-DES-043] 现状/复用分析缺少结构化引用表：{detail}` |
+| `ERR-DES-044` | error | DES | 引用的现有文件不存在 | `[ERR-DES-044] 引用的现有文件不存在：{detail}` |
+| `ERR-DES-045` | error | DES | 引用符号/入口不存在（解析器可用） | `[ERR-DES-045] 引用符号/入口不存在：{detail}` |
+| `ERR-DES-046` | error | DES | new/existing 分类矛盾（声明新建但文件已存在等） | `[ERR-DES-046] new/existing 分类矛盾：{detail}` |
+| `ERR-DES-047` | error | DES | 调用/影响关系未验证且无降级记录 | `[ERR-DES-047] 调用/影响关系未验证且无降级记录：{detail}` |
+| `ERR-DES-050` | error | DES | DesignGraph 与 Markdown/结构化 payload 不一致或派生失败 | `[ERR-DES-050] DesignGraph 与设计件不一致或派生失败：{detail}` |
+| `ERR-DES-051` | error | DES | 删除节点仍有下游引用/未展示下游影响 | `[ERR-DES-051] 删除节点仍有下游引用或未展示下游影响：{detail}` |
+| `ERR-DES-052` | error | DES | 上游设计哈希过期或设计产物被手改未提交 | `[ERR-DES-052] 上游设计哈希过期或设计产物被手改未提交：{detail}` |
+| `ERR-DES-060` | error | DES | 无独立 WB 豁免理由缺失/不合规或结构判定为高风险模块 | `[ERR-DES-060] 无独立 WB 豁免不合规或模块结构判定为高风险：{detail}` |
 | `ERR-IMPL-001` | error | IMPL | 设计声明了文件清单但无可解析的合法文件 | `设计声明了文件清单但无可解析的合法文件（ERR-IMPL-001）：{detail}` |
+| `ERR-IMPL-002` | error | IMPL | MOD 入口/导出未声明、未找到或格式非法 | `[ERR-IMPL-002] MOD 入口/导出未声明、未找到或格式非法：{detail}` |
+| `ERR-IMPL-003` | error | IMPL | IF 符号/签名未实现或与设计不一致 | `[ERR-IMPL-003] IF 符号/签名未实现或与设计不一致：{detail}` |
+| `ERR-IMPL-004` | error | IMPL | 错误分支未实现或缺少负向证据 | `[ERR-IMPL-004] 错误分支未实现或缺少负向证据：{detail}` |
 | `ERR-EXEC-001` | error | EXEC | 可执行工具未解析（含已尝试路径/候选/修复示例） | `[ERR-EXEC-001] 验证命令「{name}」可执行工具未解析：{head}（可执行工具不存在或不可解析；请确认已在 PATH 中或改用可执行路径）。` |
 | `ERR-EXEC-002` | error | EXEC | 包装器本体未解析 | `[ERR-EXEC-002] 验证命令「{name}」的包装器本体未解析：{wrapper}（可执行工具不存在或不可解析；请确认已在 PATH 中或改用可执行路径）。` |
 | `ERR-EXEC-003` | error | EXEC | 包装器内本地脚本不存在 | `[ERR-EXEC-003] 验证命令「{name}」的本地脚本不存在：{target}（相对代码目录 {cwd}）。` |

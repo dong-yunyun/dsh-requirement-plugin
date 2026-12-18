@@ -127,13 +127,13 @@ export function designP2Payload(overrides = {}) {
       {
         id: "IF-001",
         module: "MOD-001",
-        signature: "subtract(a, b)",
+        signature: "subtract(a, b) -> number",
         input: "number, number",
         output: "number",
-        errorCodes: "TypeError",
+        errorCodes: "TYPE_ERROR",
       },
     ],
-    wbs: [{ id: "WB-001", module: "MOD-001", cover: "正常输入", method: "单测", expected: "返回差值" }],
+    wbs: [{ id: "WB-001", module: "MOD-001", cover: "正常输入", method: "单测断言返回值", expected: "返回差值 2" }],
     dtcs: [
       {
         id: "DTC-001",

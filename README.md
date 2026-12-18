@@ -91,7 +91,7 @@ DeepSeek Harness 插件（Host bundle），由 opencode 版 `opencode-requiremen
 - **检查项**：澄清清单新增 **CL-13**（§10 候选能力清单 ≥8 行、判定合法、不做/下期项已写入 §4、范围外 ≥5 条）
   与 **CL-14**（逐角度向提出人确认不做项，§10 逐角度记录）；简易评审清单新增 **SM-09**（§3 范围外继承且
   未把不做能力写进 §5.1）与 **SM-10**（§1.1 按 ANG 记录不做项）。两阶段 brief 的清单范围分别写作
-  CL-01..CL-16 / SM-01..SM-14，评审 pass 这些项时必须引用 §10（或简易设计 §1.1/§3）的对应表行；
+  CL-01..CL-16 / SM-01..SM-16，评审 pass 这些项时必须引用 §10（或简易设计 §1.1/§3）的对应表行；
   SM-11 引用「## 变更影响」表行；CL-15/SM-12 见「界面类需求的设计交付物」。
 
 ### 简易模式（小型需求）
@@ -107,7 +107,7 @@ DeepSeek Harness 插件（Host bundle），由 opencode 版 `opencode-requiremen
   **不做**标准模式的完整 DFX 七类细目、WB/DTC 用例集、逐接口错误码表、完整状态机表。
 - **仍然保留的质量门禁**：功能需求有 ID/验收/优先级、范围外明确、功能原型可判定、FP→TP 与追踪一致、
   NFR 有目标/测量/设计措施、设计要点足以直接编码、假设与风险已列出、§1.1 技术栈由需求提出人确认；
-  统一评审必须按 SM-01..SM-14 逐项给出证据（含 SM-08 澄清角度覆盖、SM-09 范围外继承、SM-10 逐角度不做项、
+  统一评审必须按 SM-01..SM-16 逐项给出证据（含 SM-08 澄清角度覆盖、SM-09 范围外继承、SM-10 逐角度不做项、
   SM-11 变更影响就地扩展、SM-12 界面类需求的示意图/元素清单/布局状态/元素映射与交付文件清单）
   并**确认可行性**（`feasibilityConfirmed=true`）后才能进入开发；之后的代码评审、测试设计、测试代码评审、
   测试执行、GA 与 AGENTS.md 一致性检查**完全不变**。
@@ -130,7 +130,7 @@ DeepSeek Harness 插件（Host bundle），由 opencode 版 `opencode-requiremen
 - **开 CR 的可执行清单**（`req_change(action="open")` 直接输出）：列出受影响的基线需求 ID 与新增 REQ ID；列出受影响的既有 FP、MOD、接口、状态/流程、测试点（可先粗列、评审时细化）；受影响模块必须在原设计件中**就地扩展**，接口签名、字段、状态、错误分支、数据表随新能力一并修改；新增能力与既有模块同域时必须扩展该模块，确需新建要写明「为何不能复用」；新增 REQ 影响验收时先重跑澄清并重新冻结范围，再重跑设计、评审与回归。
 - **设计件必须包含 `## 变更影响` 矩阵**：受影响条目（REQ/FP/MOD/接口/状态/测试点）| 既有内容摘要 | 变更后内容 | 兼容性（破坏/兼容）| 需更新的既有测试；同时写明对既有行为的保持/改变，并标注需要回归的既有用例。标准 p1/p2 与简易设计 brief 都带「## 变更场景（CR 打开时）」段。
 - **评审允许修改冻结件，但仅在 CR 范围内**：未在 CR 范围内的冻结件保持不变，其自身问题不属于本次评审对象；CR 范围内的冻结件必须由评审人检查是否已被正确扩展/修正。上游作者评审时，若被评审交付件没有就地扩展受影响模块、或没有「## 变更影响」小节，应提 major 意见。
-- **检查项**：`design-p1` 追加 P1-11、`design-p2` 追加 P2-11（变更影响矩阵 + 受影响模块就地扩展）；简易评审追加 SM-11（简易模式的变更影响已在 §1.1/§5.3 就地扩展既有模块）。brief 的清单范围同步为 `P1-01..P1-13` / `P2-01..P2-13` / `SM-01..SM-14`。
+- **检查项**：`design-p1` 追加 P1-11、`design-p2` 追加 P2-11（变更影响矩阵 + 受影响模块就地扩展）；简易评审追加 SM-11（简易模式的变更影响已在 §1.1/§5.3 就地扩展既有模块）。brief 的清单范围同步为 `P1-01..P1-15` / `P2-01..P2-17` / `SM-01..SM-16`。
 - **软告警口径**（`checkChangeImpact`，只在 CR 打开时对设计类交付件生效）：缺「变更影响」小节 → warning「CR 打开但设计件缺少『变更影响』小节」；有该小节但没有任何 `REQ-`/`FP-`/`MOD-` 标识 → warning「变更影响未列出受影响的 REQ/FP/MOD」；涉及 `MOD-`/文件路径但没写「就地/修改/扩展」→ warning「变更影响未说明既有模块如何被扩展」。**无 CR 打开时完全不产生 warning**，既有需求零影响。
 
 ### 开发角色的架构质量要求
@@ -279,7 +279,7 @@ persona、标准 `test_design` / `testing` 简报与简易 `test_design` 简报�
   - 设计注册表把映射表中的 UI-NNN 作为 **UI** 设计条目、把模块路径/映射文件/交付文件清单抽取为必需交付文件；
     测试计划 §6 设计条目覆盖矩阵、§7 存在性/负向测试、§11 契约接线矩阵必须覆盖每个 UI-NNN。
 - **检查项**：CL-15（澄清）、P1-12（一阶段设计）、P2-12（二阶段设计）、SM-12（简易设计）；
-  范围编号同步为 `CL-01..CL-16`、`P1-01..P1-13`、`P2-01..P2-13`、`SM-01..SM-14`。
+  范围编号同步为 `CL-01..CL-16`、`P1-01..P1-15`、`P2-01..P2-17`、`SM-01..SM-16`。
 - 非界面类需求不强制这些章节（模板默认写「界面类需求：否」）。
 
 ### 界面类交付的真实入口冒烟（smoke）
@@ -853,3 +853,16 @@ CI（`.github/workflows/ci.yml`）在 Node 22/24 × Windows/Ubuntu 运行 `npm c
 - **澄清语义硬化（K6/K7/K10）**：v2 角度覆盖表/逐角度不做项 14 行齐全且有结论或“不适用：理由”（ERR-CLAR-074）；可行性结论用严格枚举（feasible/conditional/not_feasible 或 可行/有条件可行/不可行 独立行），否定句不再误判，依据/风险正文实质校验（ERR-CLAR-072），conditional 条件需可验证完成标准（ERR-CLAR-073）；v2 取消候选/范围外/NFR 固定数量门槛，改为风险派生相关维度覆盖（ERR-CLAR-078）；澄清质量度量（未决语义/答案未接入/冻结后变更/后续结构 finding）显示在 status/brief。
 - **GA 分析证据（J5/J11）**：`req_improvement(action="fail")` 必须有真实 analyst 尝试记录或 analyst 完整读取材料 + attemptedAt + 具体错误详情（ERR-GA-001）；空列表提交需 `rationale` 并绑定素材摘要（ERR-GA-002）；`gaAnalysis` 记录 status/attempts/failure/noFindingsBasis/fallbackPending，GA 文档显式输出 `GA 通用改进分析` 节（状态、尝试次数、错误详情、残余风险、fallback 尚未入正式索引、未独立验证的高风险接受项）；v2 `ga_analysis` 门禁与 `req_ga` 校验记录矛盾（ERR-GA-003/004）。
 - **材料摘要复核（J6）**：评审/GA 分析投递记录携带 `materialVersion`/`packetVersion`/`questionsRevision`；`req_review_submit` 与 GA analyst 提交在锁内重建材料并比较 digest，取页后 qa.md/接受豁免/观察/已有改进项/澄清包变化都会拒绝（ERR-REV-060）；GA 分析强制 digest 且缺材料版本拒绝（ERR-REV-062）；材料变化后旧页失效需从 part 0 重取。
+
+## 第 2B-3A 组：两阶段设计一致性与实现契约（TODO 78/79/80/81/82）
+
+> 新需求（`workflowVersion=2`）强制新规则；在途旧需求保持 legacy（新字段缺失为 warning，非法路径/非法引用等安全不变量仍为 error），可通过 CR 重提设计件或显式迁移升级。
+
+- **字段级实施契约与错误模型（L1/L4/L9，TODO 78）**：`src/design-schema.ts` 集中校验 MOD（路径/职责/对应 FP/入口或「无独立入口：理由」/白盒测试策略）、IF（签名/入参/出参/错误码/可见性/错误模型/兼容策略/调用方式/消费端）、WB/DTC（覆盖点/方法/前置/步骤/可观察预期与反证条件）；占位符与模板残留拒绝（ERR-DES-001..005）。`src/design-contracts.ts` 解析 IF 错误模型 `CODE[type=...; when=...; retry=...; caller=...; negative=WB/DTC]`，校验错误码作用域/重复/冲突、错误分支负向 WB/DTC 映射与 §12 兼容/迁移/配置/可观测性结构化表（仅涉及旧数据/旧接口/既有改造时强制迁移/回滚/生效边界，配置项须默认值/生效边界/非法值处理）（ERR-DES-024/025/026）。路径沿用 `src/design-paths.ts`（`parsePathCell`/`validateDeclaredPath`，保留 `rawPath`，支持 `Dockerfile`/`.nvmrc`/目录/无扩展名/点文件，`..`/绝对路径/URL/占位显式报错，registry/reconcile 同一解析器）。
+- **开放问题结构化门禁（L2，TODO 79）**：design-p2 §13 与 simple-design §15 使用 `编号 | 问题 | 关联（Q-xxx/ESC-xxx） | 状态（已解决/未解决） | 处置/结论`；未解决、关联 Q 未答/处置非法、关联 ESC 未 resolved 或 `acceptedItems` 未精确接受 `design-open:OQ-xxx`/`open:OQ-xxx` 均阻断（ERR-DES-010..012），与约束继承表交叉校验冲突；确无开放问题只写「无」；正文普通「待定」措辞不触发；legacy 仅 warning。
+- **统一 DesignGraph 与状态图（L3/L5/L10，TODO 80）**：`src/design-graph.ts` 构建带类型节点/边（REQ/FP/TP/MOD/IF/WB/DTC/FIELD/FRAME/UI/NFR/STATE/TRANSITION/RISK/DESIGN_RESPONSE/ERRBRANCH/FRAME_GROUP）与规则 `EDGE.*`（类型错误 ERR-DES-020/孤儿 ERR-DES-021/环 ERR-DES-022/契约端点 ERR-DES-023），`designRegistryFromGraph`/`deriveTraceability`/`deriveTestCoverage`/`deriveFileReconciliation`/`diffDesignGraphs`/`detectParentCycles`；`design-registry.ts` 记录契约父引用/三端引用/UI 字段引用与原始行，供图与校验共享。`src/state-graph.ts` 将 P1/P2 状态表解析为图：显式初始/终态/异常超时重复事件、同 `(current,event)` 确定性（或守卫+非确定说明）、可达终态/死路、终态非法迁出与迟到事件吸收（自环无操作或终态策略）、P1→P2 next 一致与补充迁移（ERR-DES-030..035）。上游哈希/图摘要写入 `inputHashes`/`digest`，删除节点通过 `diffDesignGraphs` 报告下游影响；旧 Markdown 仍由注册表抽取兼容构建。
+- **风险/DFX/详细流程结构化与 WB 术语（L7/L8，TODO 80）**：P1 §6 风险表（编号 | 风险/故障 | 影响 | 设计措施 | 验证方式 | 适用性）、§7 七维度 DFX 表（维度 | 适用性 | 设计措施 | 关联 NFR-ID/RISK-NNN | 验证方式）、P2 §6 主流程+异常/边界结构化表（步骤 | 输入 | 动作/处理 | 结果 | 副作用/错误）、§8 按 NFR-ID 绑定实现位置/验证方式（ERR-DES-040/041/042）；不再按关键词数量判定。WB 统一为「白盒测试用例」（不是工作包，工作包如需要另设 WP），persona/模板/检查项/文档同步。
+- **结构化代码引用（L6，TODO 81）**：P1 §3/§4 与 P2 §4/§5 要求代码现状引用表（`引用类型 | 路径 | 符号/入口 | 关系 | 目标（路径#符号） | 说明`）与工具/降级表；`src/code-refs.ts` 校验 existing 文件/符号存在（`src/symbol-resolve.ts` 支持可选 TypeScript AST、内置文本启发式、文件级三级并记录 level/降级）、new 路径不存在、关系目标与文本/AST 验证；只写 grep/codegraph/read 工具名不再通过（ERR-DES-043..047）；P2 涉及既有改造时须记录受影响既有测试。
+- **双评审与按风险调整设计深度（L11，TODO 82）**：保留 P1（澄清人保真 + 独立结构评审）与 P2（P1 作者保真 + 独立实现评审）双评审及角色边界；`design_p1_review`/`design_p2_review` 清单分工（P1 关注行为完整性/未知项/风险与状态，P2 关注真实模块/接口/错误模型/契约/迁移/代码引用/开放问题），检查项新增 P1-14/15、P2-14..17、SM-15/16；低风险纯转发/声明式 MOD 可声明「无独立 WB：<理由>」（理由 ≥8 字，经评审复核），但拥有错误分支/契约端点/状态迁移/路由命令的高风险模块不可豁免（ERR-DES-060），FP/TP/契约覆盖仍必填。
+- **验证**：`test/design-field-contracts.test.mjs`、`test/design-open-questions.test.mjs`、`test/design-code-refs.test.mjs`、`test/design-state-graph.test.mjs`、`test/design-graph.test.mjs`、`test/design-review-depth.test.mjs` 覆盖正反例与 legacy 兼容；错误码登记 `src/issue-codes.ts`/`issue-messages.ts` 并生成 `docs/ISSUE-CODES.md`。
+- **已知边界**：DesignGraph 的删除影响当前通过 `diffDesignGraphs` API 提供，尚未在 `req_artifact`/CR 提交流程返回值中展示；OPT-01 结构化 payload 仍经既有渲染/深比较路径，不另建第三套事实源；符号解析 AST 仅当代码仓可解析到 `typescript` 时启用（插件不新增依赖），否则记录 heuristic 降级；P2 阶段开放问题在门禁推进时通过 `validateArtifact` 复核，不另建独立 gate。

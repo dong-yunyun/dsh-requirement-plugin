@@ -1097,7 +1097,9 @@
 
 ### 78. P2 字段级实施契约、错误模型与设计文件路径完整性（P1，L1/L4/L9，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 2B-3A 组；新需求 workflowVersion=2 强制，legacy warning/旧行为）
+- 实现位置：`src/design-schema.ts`（`isPlaceholderCell`/`hasObservableAnchor`/`checkModRow`/`checkIfRow`/`checkWbRow`/`checkDtcRow`：MOD/IF/WB/DTC 必填、占位/模板残留、可观察预期与反证条件）；`src/design-contracts.ts`（`parseIfErrorModel`/`checkIfErrorModels` 错误码作用域/冲突/负向 WB/DTC 映射 ERR-DES-024/025，`checkCompatSection` §12 兼容/迁移/配置/可观测性结构化表与 IF 兼容策略冲突 ERR-DES-026，`checkContractRows` 契约父子/三端 ERR-DES-020/021/023）；`src/design-paths.ts` 复用（`parsePathCell`/`validateDeclaredPath` 保留 rawPath，`Dockerfile`/`.nvmrc`/目录/无扩展名/点文件通过，`..`/绝对路径/URL/占位 ERR-DES-006/007，registry/reconcile 同一解析器）；`src/validation.ts`（validateP1/P2/simple 接入 schema/错误模型/兼容表/契约端点，legacy 降级 warning）；`src/constants.ts`/`spec/checklists.json`（模板列与检查项同步）；`src/issue-codes.ts`/`issue-messages.ts`/`docs/ISSUE-CODES.md`。
+- 测试：`test/design-field-contracts.test.mjs`（正反例：MOD/IF/WB/DTC 空/占位、IF 错误模型/负向映射/冲突、§12 迁移/配置要求、Dockerfile/.nvmrc/目录/非法路径 rawPath、legacy warning）；既有 `test/file-list-shorthand.test.mjs`、`test/artifact-structured.test.mjs`、`test/lifecycle.test.mjs` 更新夹具。
 - 问题/目标：MOD 只校验 ID/FP 引用，不校验路径/职责 → 空壳模块、registry.files 为空失对账；IF 只要求表存在有行不校验签名/入参/出参/错误码与引用类型；WB 不校验覆盖点/方法/预期、DTC 不校验前置/步骤/预期；`extractPathTokens` 只识别 1～8 位扩展名路径（Dockerfile/Makefile/.nvmrc/长扩展名/目录被忽略），`addFile` 对 `..`/绝对路径直接 return 不留 registry error；IF 错误模型/兼容迁移/配置设计无可执行内容。
 - 修复要求：
   - 为 MOD/IF/WB/DTC 分别建立字段级 schema：必填、占位符、引用类型逐项校验；DTC 至少可观察预期+反证条件（不满足"每 TP 一个 DTC ID"即可）。
@@ -1110,7 +1112,9 @@
 
 ### 79. P2 开放问题结构化接入门禁（P1，L2，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 2B-3A 组；新需求强制，legacy warning）
+- 实现位置：`src/design-structured.ts`（`parseOpenQuestions`/`checkOpenQuestions`：§13/§15 结构化表 `编号 | 问题 | 关联（Q-xxx/ESC-xxx） | 状态 | 处置/结论`，未解决/关联 Q 未答或处置非法/ESC 未 resolved 或 acceptedItems 未精确接受 `design-open:OQ-xxx`/`open:OQ-xxx` → ERR-DES-011，关联无效/缺理由/与约束表矛盾 → ERR-DES-012，结构非法/缺节/非「无」→ ERR-DES-010；仅扫描结构化节，普通正文「待定」不误伤）；`src/validation.ts`（P2/simple 接入，设计评审/门禁通过 validateArtifact 复核）；`src/constants.ts`（P2 §13 模板表、simple §15 模板）；`spec/checklists.json`（P2-08/P2-17/SM-15）。
+- 测试：`test/design-open-questions.test.mjs`（无问题「无」、缺节、未解决、Q 未答、ESC 未 resolved/未接受 design-open、已解决通过、正文待定不误伤、与约束表矛盾、simple 同规则、legacy 仅 warning）；`test/lifecycle.test.mjs` 夹具更新。
 - 问题/目标：P2 模板 §13「开放问题」未被 `validateP2` 读取，"重试策略待定"等不触发升级/阻断，成为 `checkConstraintInheritance` 旁路（待定项放约束表会被查，放开放问题没人管）。
 - 修复要求：
   - 开放问题逐行结构化，必须关联 Q-xxx 或 ESC-xxx；未回答/未解决即阻断（与第 73/74 项问题处置一致）；若确实无开放问题才允许写"无"。
@@ -1122,7 +1126,9 @@
 
 ### 80. DesignGraph/状态图语义/DFX 结构化/WB 术语与派生追踪（P1，L3/L5/L7/L8/L10，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 2B-3A 组：L3/L5/L7/L8 与 L10 图构建/派生/差异/环已落地；删除节点影响展示尚未接入 `req_artifact`/CR 提交返回值，上游哈希过期门禁属 TODO 83，OPT-01 仍经既有渲染/深比较路径不另建事实源）
+- 实现位置：`src/design-graph.ts`（`buildDesignGraph`/`designRegistryFromGraph`/`deriveTraceability`/`deriveTestCoverage`/`deriveFileReconciliation`/`diffDesignGraphs`/`detectParentCycles`/`EDGE` 边规则：类型/卡数/孤儿/环/契约端点/UI→FIELD/FRAME 或 `静态：理由`/ERRBRANCH 节点与负向边/WB 豁免 ERR-DES-060/上游哈希与 digest）；`src/design-registry.ts`（契约父引用+三端引用、UI 字段引用、行属性入 registry，保持返回形状）；`src/state-graph.ts`（`parseStateDeclarations`/`parseStateTable`/`analyzeStateGraph`/`checkP1P2StateConsistency`：初始/终态/异常事件、确定性、可达/终态、迟到事件自环/策略、P1→P2 一致、守卫/动作/处理理由 ERR-DES-030..035）；`src/design-structured.ts`（`checkP1Risks`/`checkP1Dfx`/`checkP2DetailedFlow`/`checkP2NfrImplementation` ERR-DES-040/041/042）；`src/design-contracts.ts`（`checkContractRows` 端点/父引用）；`src/validation.ts`（P1/P2/simple 接入图与状态图，P2 状态表所属模块/契约端点）；`roles.js`/`src/constants.ts`/`spec/checklists.json`/`README.md`/`docs/SPEC.md`（WB＝白盒测试用例文案统一、模板列、检查项 P1-15/P2-15/P2-17/SM-15/16）。
+- 测试：`test/design-graph.test.mjs`（节点/边计数、类型/孤儿/端点/UI 引用/差异下游/环/派生/上游哈希/registry 适配）、`test/design-state-graph.test.mjs`（重复/冲突/守卫说明、缺失声明、不可达/死路/无终态、终态迁出/迟到事件/自环、守卫动作理由、P1→P2 不一致、legacy warning）；`test/ui-design-deliverables.test.mjs`、`test/lifecycle.test.mjs` 夹具更新。
 - 问题/目标：契约项只查引用存在不查 kind（IF 的模块可写 FP-001），FIELD/FRAME/UI 的 `refs` 为空、父子关系与 UI→FIELD 引用未进注册表；状态表只核对 current/event 出现，nextState/守卫/处理/副作用可空或冲突，无可达/终态/确定迁移检查；DFX/可靠性/详细流程按关键词计数（标题本身即含词）；persona 称 WB 为工作包而模板/校验是白盒测试；追踪矩阵手工抄写、多表分散。
 - 修复要求：
   - 类型化边：`IF→MOD`、`FIELD→IF`、`FRAME→IF/FRAME_GROUP`、`UI→FIELD/FRAME`、`WB→MOD`、`DTC→TP`；父引用必填、类型错误/孤儿/循环在 P2 报错；契约生产端/承载/消费端单元格不得为空。
@@ -1137,7 +1143,9 @@
 
 ### 81. 现状/复用分析结构化代码引用与存在性校验（P1，L6，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：部分完成（2026-12-18，第 2B-3A 组：结构化引用表/工具降级表、存在性/符号/关系校验与降级记录已落地；CodeRef 作为 DesignGraph provenance 属性与 dev-report 架构事实对照属 TODO 84 M2/M3 未接入）
+- 实现位置：`src/code-refs.ts`（`parseCodeRefTables`/`verifyCodeRefs`/`checkCodeRefsForDesign`：existing 文件/符号存在 ERR-DES-044/045、new 不存在 ERR-DES-046、calls/imports/implements 目标与关系验证 ERR-DES-047、缺结构化引用/工具表 ERR-DES-043；工具表可用性/降级说明；无现有实现须理由；digest）；`src/symbol-resolve.ts`（`parserAvailability`/`resolveSymbol`/`listExports`/`resolveRelation`：项目可选 TypeScript AST → heuristic 文本扫描 → file 级三级并记录 level；插件不新增依赖）；`src/validation.ts`（P1/P2 接入；P2 存在现有改造须记录受影响既有测试）；`src/constants.ts`/`spec/checklists.json`（P1 §3/§4、P2 §4/§5 模板表与检查项 P1-14/P2-16）。
+- 测试：`test/design-code-refs.test.mjs`（existing 文件+符号通过并记录 heuristic 降级、缺文件/符号、new 已存在、关系未验证、只写 grep/read 不通过、工具不可用+降级记录通过、无现有实现理由、受影响既有测试、legacy 仅 warning/非法引用 error）。
 - 问题/目标：P1/P2 只要文本出现 codegraph/ast_search/grep/read 与"调用方/影响面/兼容"关键词即通过，不验证引用的文件/符号/入口存在，也无工具调用证据；设计变更不记录受影响既有测试。
 - 修复要求：
   - 现状/复用引用改为结构化 `{path, symbol, kind: existing|new, note}`；由可读代码仓做存在性校验（existing 必须存在，new 必须标明新建）。
@@ -1150,7 +1158,9 @@
 
 ### 82. 保留双评审并按风险调整设计深度（P2，L11，2026-12-18 新增）
 
-- 状态：待实施（已设计，可直接开工）
+- 状态：已完成（2026-12-18，第 2B-3A 组）
+- 实现位置：`src/design-graph.ts`（MOD `白盒测试策略=无独立 WB：<理由>` 低风险判定：无 IF 错误分支/非契约端点/无状态迁移/入口非路由命令，理由 ≥8 字，否则 ERR-DES-060；未覆盖无豁免 ERR-DES-021）；`src/design-schema.ts`（反证条件/预期可观察）；`src/constants.ts`（模板 §2/§9/§10 列与 P1/P2 评审关注点分离简报、检查项 P1-14/15、P2-14..17、SM-15/16）；`spec/checklists.json`（P1/P2/SM 分工与文案，保持 P1/P2 双评审角色结构 `STAGE_META` 不变）；`roles.js`（designer/reviewer persona：WB＝白盒测试不是工作包、P1 行为完整性 vs P2 可实现性分工）。
+- 测试：`test/design-review-depth.test.mjs`（纯转发低风险无 WB+理由通过、理由过短/无政策阻断、契约端点/IF 错误分支/路由命令高风险不可豁免、FP/TP 覆盖仍强制、WB 术语、双评审结构与 P1/P2 清单分工）；`test/spec-single-source.test.mjs`/`test/lifecycle.test.mjs`/`test/tech-stack-clarification.test.mjs` 同步清单范围 SM-01..SM-16。
 - 问题/目标："每个 MOD 必须有 WB、每个 TP 必须有 DTC"易让简单 getter/纯转发模块凑数用例；P1/P2 评审可能重复检查同一批关键词；全 NA 与形式批准会削弱 DesignGraph 效果。
 - 修复要求：
   - 保留 P1/P2 双评审（澄清人保真 + 独立结构/实现评审），不放宽角色边界。

@@ -164,7 +164,7 @@ test("semantic consistency compares full field values, not ID sets (acceptance/a
     ],
   });
   const p2Md = rendered("design-p2", p2);
-  const p2Tampered = p2Md.replace("| IF-001 | 接口 | 入口 | subtract 返回 | 返回值 | 调用方 |", "| IF-001 | 接口 | 入口 | 别的生产端 | 返回值 | 调用方 |");
+  const p2Tampered = p2Md.replace("| IF-001 | 接口 | 入口 | IF-001 | subtract 返回 | 返回值 | 调用方 |", "| IF-001 | 接口 | 入口 | IF-001 | 别的生产端 | 返回值 | 调用方 |");
   assert.notEqual(p2Tampered, p2Md);
   const p2State = v2State({ id: "REQ-20260101-001", controlDir: mkdtempSync(path.join(os.tmpdir(), "dsh-a-")), codeDir: mkdtempSync(path.join(os.tmpdir(), "dsh-c-")) });
   writeArtifact(p2State.controlDir, p2State.id, "clarification", rendered("clarification", clarificationPayload()));
